@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+*.user
+/out/
+/.ref/
+/scripts/win.local

@@ -1,0 +1,71 @@
+#!/bin/bash
+# 在 Windows 开发机上同步、构建、运行。连接配置在 scripts/win.local（不入库）：
+#   WIN_HOST=windows-pc                          ssh 主机名
+#   WIN_DIR=E:/Code/Personal/Projects/RfbDesk    Windows 上的工作区
+#   WIN_PROXY=http://127.0.0.1:7897              Windows 上 Codex 联网用的代理
+#
+#   scripts/win sync               把工作区镜像到 Windows，保留 bin/ obj/ out/
+#   scripts/win run <PowerShell>   同步后在 Windows 工作区里执行，退出码透传
+#   scripts/win codex <问题.md>    同步后让 Windows 上的 Codex 只读分析，回复写到 <问题>.out.md
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/win.local"
+# Windows 的 bsdtar 不肯穿过符号链接解压，而 TEMP 在 AppData 链接下，所以暂存放在用户目录。
+stage='$env:USERPROFILE\.rfbdesk\sync'
+
+# 从 stdin 读 PowerShell 脚本，在 Windows 上执行。编码后的命令放在 ssh 命令行里，脚本要短。
+ps() {
+  local enc
+  enc=$( { printf '%s\n' '$ProgressPreference="SilentlyContinue"' '[Console]::OutputEncoding=[Text.Encoding]::UTF8'; cat; } |
+    iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')
+  ssh -o BatchMode=yes "$WIN_HOST" "pwsh -NoProfile -NonInteractive -EncodedCommand $enc" 2>&1 |
+    { grep -v -e '^#< CLIXML' -e '^<Objs ' || [ $? -eq 1 ]; }
+}
+
+sync() {
+  ps <<<"Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage; New-Item -ItemType Directory $stage | Out-Null"
+  (cd "$root" && { git ls-files -z -co --exclude-standard; find .ref -type f -print0 2>/dev/null; } |
+    sort -zu | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done |
+    COPYFILE_DISABLE=1 tar -czf - --null -T -) |
+    ssh -o BatchMode=yes "$WIN_HOST" 'cmd /c "cd /d %USERPROFILE%\.rfbdesk\sync && tar -xzf -"'
+  ps <<EOF
+robocopy $stage "$WIN_DIR" /MIR /XD bin obj out .vs /NFL /NDL /NJH /NJS /NP | Out-Null
+if (\$LASTEXITCODE -ge 8) { "robocopy failed: \$LASTEXITCODE"; exit 1 }
+exit 0
+EOF
+}
+
+case ${1:-} in
+sync)
+  sync
+  ;;
+run)
+  shift
+  sync
+  ps <<EOF
+Set-Location "$WIN_DIR"
+& { $* }
+exit \$LASTEXITCODE
+EOF
+  ;;
+codex)
+  [ $# -eq 2 ] && [ -f "$2" ] || { sed -n '8,10p' "$0" | sed 's/^# *//' >&2; exit 2; }
+  sync
+  scp -q -o BatchMode=yes "$2" "$WIN_HOST:rfbdesk-ask.md"
+  ps <<EOF
+\$codex = (Get-AppxPackage OpenAI.Codex).InstallLocation + '\app\resources\codex.exe'
+\$env:HTTPS_PROXY = '$WIN_PROXY'; \$env:HTTP_PROXY = '$WIN_PROXY'
+Set-Location "$WIN_DIR"
+\$prompt = "这是讨论任务：读代码和资料，可以构建和运行来验证，但不要修改工作区里的文件。``n``n" + (Get-Content -Raw -Encoding utf8 ~\rfbdesk-ask.md)
+\$prompt | & \$codex exec --skip-git-repo-check -m gpt-6.2-astra -c 'model_reasoning_effort="xhigh"' -s danger-full-access -o ~\rfbdesk-ask.out.md - | Select-Object -First 3
+exit \$LASTEXITCODE
+EOF
+  scp -q -o BatchMode=yes "$WIN_HOST:rfbdesk-ask.out.md" "${2%.md}.out.md"
+  echo "reply: ${2%.md}.out.md"
+  ;;
+*)
+  sed -n '7,10p' "$0" | sed 's/^# *//' >&2
+  exit 2
+  ;;
+esac

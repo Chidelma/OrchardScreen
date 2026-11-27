@@ -1,0 +1,48 @@
+# RfbDesk
+
+An open-source, native Windows client for macOS Screen Sharing.
+
+Turn on Screen Sharing on the Mac, then connect from Windows by IP address or hostname (a Tailscale address works). Nothing gets installed on the Mac, and there are no accounts or relay servers. The goal is to make Windows-to-Mac feel like Mac-to-Mac: low-latency video, audio, keyboard and mouse control, automatic two-way clipboard sync, and virtual displays.
+
+## Protocol
+
+macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143)) and adds Apple's own extensions:
+
+| Layer | Contents |
+|---|---|
+| Standard RFB | TCP 5900, framebuffer updates, key and pointer events |
+| Apple extensions | macOS account authentication (SRP), AES-128 encrypted control channel, virtual displays, clipboard |
+| Apple media transport | HEVC 4:4:4 video and AAC-ELD audio over SRTP/UDP |
+
+RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
+
+## Stack
+
+| Part | Choice |
+|---|---|
+| Protocol, session | C# / .NET, no UI dependency |
+| UI | WinUI 3 |
+| Video | FFmpeg (LGPL build) decoding, Direct3D 11 rendering |
+| Audio | FDK AAC decoding (AAC-ELD-SBR), WASAPI playback |
+
+## Roadmap
+
+| Milestone | Delivers | Status |
+|---|---|---|
+| M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | In progress |
+| M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | |
+| M3 Media | HEVC video and audio over SRTP/UDP | |
+| M4 Native experience | Automatic clipboard sync, dynamic resolution | |
+| M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
+
+## Layout
+
+```
+src/RfbDesk.Protocol/         protocol library (net11.0)
+src/RfbDesk.Cli/              development CLI
+tests/RfbDesk.Protocol.Tests/
+```
+
+## License
+
+[MIT](LICENSE). Third-party codecs keep their own licenses.

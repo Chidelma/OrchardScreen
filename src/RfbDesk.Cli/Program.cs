@@ -1,0 +1,109 @@
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using RfbDesk.Protocol;
+
+internal static class Program
+{
+    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only]";
+
+    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly)
+    {
+        internal static Arguments Parse(string[] args)
+        {
+            if (args.Length == 0 || args[0].StartsWith('-')) throw new ArgumentException(Usage);
+            int port = 5900, width = 1920, height = 1080;
+            string? user = null;
+            string output = "out/frame.png";
+            bool trace = false, challengeOnly = false;
+            for (int i = 1; i < args.Length; i++)
+            {
+                string option = args[i];
+                string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {option}.");
+                switch (option)
+                {
+                    case "--trace": trace = true; break;
+                    case "--challenge-only": challengeOnly = true; break;
+                    case "--out": output = Value(); break;
+                    case "--user": user = Value(); break;
+                    case "--port":
+                        if (!int.TryParse(Value(), out port) || port is < 1 or > 65535) throw new ArgumentException("Port must be in 1..65535.");
+                        break;
+                    case "--size":
+                        var parts = Value().Split('x', 'X');
+                        if (parts.Length != 2 || !int.TryParse(parts[0], out width) || !int.TryParse(parts[1], out height) ||
+                            width is < 1 or > 65535 || height is < 1 or > 65535) throw new ArgumentException("Expected --size WIDTHxHEIGHT (1..65535).");
+                        break;
+                    default: throw new ArgumentException($"Unknown option {option}. {Usage}");
+                }
+            }
+            if (string.IsNullOrWhiteSpace(user)) throw new ArgumentException($"Missing --user. {Usage}");
+            return new(new(args[0], user, port, width, height, trace), output, challengeOnly);
+        }
+    }
+
+    private static async ValueTask<string?> Password(CancellationToken ct)
+    {
+        if (Environment.GetEnvironmentVariable("RFBDESK_PASSWORD") is string value) return value;
+        if (Console.IsInputRedirected) throw new IOException("Password requires a terminal or RFBDESK_PASSWORD.");
+        Console.Error.Write("Password: ");
+        var text = new StringBuilder();
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!Console.KeyAvailable) { await Task.Delay(40, ct); continue; }
+                var key = Console.ReadKey(intercept: true);
+                if (key.Key == ConsoleKey.Enter) return text.ToString();
+                if (key.Key == ConsoleKey.Backspace)
+                {
+                    if (text.Length > 0) text.Length--;
+                }
+                else if (!char.IsControl(key.KeyChar)) text.Append(key.KeyChar);
+            }
+        }
+        finally { Console.Error.WriteLine(); }
+    }
+
+    public static async Task<int> Main(string[] args)
+    {
+        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); return 0; }
+        try
+        {
+            var a = Arguments.Parse(args);
+            using var cancel = new CancellationTokenSource();
+            ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
+            Console.CancelKeyPress += interrupt;
+            await using var session = new RfbSession(a.Connection);
+            session.Log += Console.Error.WriteLine;
+            bool saved = false;
+            session.FrameUpdated += frame =>
+            {
+                if (!frame.Framebuffer.IsComplete) return;
+                var path = Path.GetFullPath(a.Output);
+                Png.Save(path, frame.Framebuffer);
+                Console.Error.WriteLine($"Saved {frame.Framebuffer.Width}x{frame.Framebuffer.Height} PNG to {path}");
+                saved = true;
+            };
+            try
+            {
+                await session.ConnectAsync(a.ChallengeOnly ? _ => ValueTask.FromResult<string?>(null) : Password, cancel.Token);
+                while (!saved) await session.ReadMessageAsync(cancel.Token);
+                return 0;
+            }
+            finally
+            {
+                Console.CancelKeyPress -= interrupt;
+                foreach (var (name, count) in session.Counts) Console.Error.WriteLine($"{name} count={count}");
+            }
+        }
+        catch (OperationCanceledException e) { Console.Error.WriteLine(e.Message); return 2; }
+        catch (Exception e) when (e is IOException or InvalidDataException or SocketException or ArgumentException
+            or CryptographicException or OverflowException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+    }
+}
