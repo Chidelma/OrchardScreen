@@ -3,7 +3,7 @@ using RfbDesk.Protocol;
 
 namespace RfbDesk.App.Remote;
 
-// One consumer keeps keys, button transitions, wheel pairs and moves in order.
+// One consumer keeps keys, button transitions, wheel runs and moves in order.
 internal sealed class InputSender : IDisposable
 {
     private readonly RfbSession session;
@@ -27,22 +27,15 @@ internal sealed class InputSender : IDisposable
             {
                 var m = await Queue.Next().ConfigureAwait(false);
                 if (m.Kind == InputKind.End) return;
-                if (m.Kind == InputKind.Key)
-                    await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
+                if (m.Kind == InputKind.Key) await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
                 else
                 {
                     var frame = session.Framebuffer;
-                    try
-                    {
-                        await session.SendPointerAsync(Math.Min(m.X, frame.Width - 1),
-                            Math.Min(m.Y, frame.Height - 1), m.Buttons).ConfigureAwait(false);
-                    }
+                    try { await SendPointer(m, frame).ConfigureAwait(false); }
+                    // The reader resized between reading Framebuffer and the send validation.
                     catch (ArgumentOutOfRangeException) when (session.Framebuffer != frame)
                     {
-                        // The reader resized between reading Framebuffer and the send validation.
-                        var resized = session.Framebuffer;
-                        await session.SendPointerAsync(Math.Min(m.X, resized.Width - 1),
-                            Math.Min(m.Y, resized.Height - 1), m.Buttons).ConfigureAwait(false);
+                        await SendPointer(m, session.Framebuffer).ConfigureAwait(false);
                     }
                 }
                 perf?.Written(m);
@@ -52,6 +45,13 @@ internal sealed class InputSender : IDisposable
         {
             // The session read loop owns disconnect reporting.
         }
+    }
+
+    private ValueTask SendPointer(InputMessage m, Framebuffer frame)
+    {
+        int x = Math.Min(m.X, frame.Width - 1), y = Math.Min(m.Y, frame.Height - 1);
+        return m.Kind == InputKind.Wheel ? session.SendScrollAsync(x, y, m.Buttons, m.Steps)
+            : session.SendPointerAsync(x, y, m.Buttons);
     }
 
     public void Dispose()

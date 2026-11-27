@@ -106,6 +106,24 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
     }
 
+    /// <summary>Send wheel steps: buttons holds the held buttons plus one scroll bit, and each step is
+    /// a press of that bit followed by its release. The Mac scrolls one pixel per step, so all steps
+    /// go out as consecutive records in a single write.</summary>
+    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default)
+    {
+        EnsureReady();
+        var frame = Framebuffer;
+        if ((uint)x >= frame.Width) throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= frame.Height) throw new ArgumentOutOfRangeException(nameof(y));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
+        const PointerButtons scroll = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
+            PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
+        byte[] press = Messages.PointerEvent(x, y, buttons), release = Messages.PointerEvent(x, y, buttons & ~scroll);
+        var bodies = new byte[2 * steps][];
+        for (int i = 0; i < bodies.Length; i += 2) (bodies[i], bodies[i + 1]) = (press, release);
+        return io.SendBatch("PointerEvent", bodies, ct);
+    }
+
     /// <summary>Fetch the Mac's current pasteboard. The Mac sends no change notifications to
     /// this client, so callers fetch when they need the latest content.</summary>
     public async Task<IReadOnlyList<PasteboardItem>> FetchClipboardAsync(CancellationToken ct = default)

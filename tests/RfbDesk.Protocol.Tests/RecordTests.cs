@@ -96,4 +96,43 @@ public class RecordTests
         Assert.Equal(new byte[] { 1, 2 }, await io.Bytes(2, ct));
         Assert.Equal(new byte[] { 3, 4, 5, 6 }, await io.Bytes(4, ct));
     }
+
+    [Fact]
+    public async Task BufferedTransportTransitionsFromCleartextToEncryptedAndWritesPairsContiguously()
+    {
+        using var sender = new RecordLayer(Wrap);
+        using var receiver = new RecordLayer(Wrap);
+        sender.Install(Rekey);
+        // Server writes cleartext prelude bytes immediately followed by encrypted records in one stream.
+        byte[] cleartext = [0xaa, 0xbb, 0xcc, 0xdd];
+        byte[] large = Enumerable.Range(0, 100_000).Select(i => (byte)(i * 31)).ToArray();
+        var wire = new MemoryStream();
+        wire.Write(cleartext);
+        for (int offset = 0; offset < large.Length; offset += RecordLayer.MaxBody)
+        {
+            int n = Math.Min(RecordLayer.MaxBody, large.Length - offset);
+            wire.Write(sender.Encrypt(large.AsSpan(offset, n)));
+        }
+        wire.Position = 0;
+
+        using var io = new Transport(wire, null) { Records = receiver };
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal(cleartext, await io.Bytes(cleartext.Length, ct));
+        await io.InstallRekey(Rekey, ct);
+        Assert.Equal(large, await io.Bytes(large.Length, ct));
+
+        using var outStream = new MemoryStream();
+        using var tx = new RecordLayer(Wrap);
+        using var rx = new RecordLayer(Wrap);
+        tx.Install(Rekey);
+        rx.Install(Rekey);
+        using var outIo = new Transport(outStream, null) { Records = tx };
+        await outIo.Send("first", [5, 8, 0, 1, 0, 2], ct, ("second", [5, 0, 0, 1, 0, 2]));
+        var written = outStream.ToArray();
+        int len1 = Wire.U16(written, 0);
+        int len2 = Wire.U16(written, 2 + len1);
+        Assert.Equal(2 + len1 + 2 + len2, written.Length);
+        Assert.Equal(new byte[] { 5, 8, 0, 1, 0, 2 }, rx.Decrypt(written.AsSpan(2, len1)));
+        Assert.Equal(new byte[] { 5, 0, 0, 1, 0, 2 }, rx.Decrypt(written.AsSpan(4 + len1, len2)));
+    }
 }

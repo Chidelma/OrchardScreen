@@ -204,15 +204,19 @@ public class InputTests
     }
 
     [Fact]
-    public void WheelFractionsReverseAndKeepRemainder()
+    public void WheelStepsArePixelsScaledByLinesKeepingFractionsUntilReversal()
     {
         WheelAccumulator wheel = new();
-        Assert.Equal(0, wheel.Add(90));
-        Assert.Equal(0, wheel.Add(-30));
-        Assert.Equal(-1, wheel.Add(-100));
-        Assert.Equal(-2, wheel.Add(-230));
-        Assert.Equal(0, wheel.Add(119));
-        Assert.Equal(1, wheel.Add(1));
+        Assert.Equal(100, wheel.Add(120, 3));
+        Assert.Equal(-33, wheel.Add(-120, 1)); // reversal drops the remainder; 1/3 px stays behind
+        Assert.Equal(-33, wheel.Add(-120, 1));
+        Assert.Equal(-34, wheel.Add(-120, 1)); // three notches at one line add up to 100 px
+        Assert.Equal(0, wheel.Add(120, 0));
+        // Touchpad deltas scale the same way: 12 x 10 = one notch.
+        WheelAccumulator touchpad = new();
+        int total = 0;
+        for (int i = 0; i < 12; i++) total += touchpad.Add(10, 3);
+        Assert.Equal(100, total);
     }
 
     [Theory]
@@ -220,16 +224,23 @@ public class InputTests
     [InlineData(false, -2, PointerButtons.ScrollDown)]
     [InlineData(true, -2, PointerButtons.ScrollLeft)]
     [InlineData(true, 2, PointerButtons.ScrollRight)]
-    public async Task WheelPulsesKeepHeldButtons(bool horizontal, int steps, PointerButtons bit)
+    public async Task WheelRunKeepsHeldButtonsAndJoinsOnlyMatchingBacklog(bool horizontal, int steps, PointerButtons bit)
     {
         var queue = new InputQueue();
         var held = PointerButtons.Left | PointerButtons.Right;
         queue.Wheel(3, 7, held, horizontal, steps);
-        for (int i = 0; i < 2; i++)
-        {
-            Assert.Equal(InputMessage.Pointer(3, 7, held | bit), await queue.Next());
-            Assert.Equal(InputMessage.Pointer(3, 7, held), await queue.Next());
-        }
+        queue.Wheel(3, 7, held, horizontal, steps);
+        queue.Wheel(3, 7, held, horizontal, 0);
+        queue.Wheel(3, 7, held, horizontal, -steps);
+        queue.Wheel(4, 7, held, horizontal, -steps);
+        queue.Add(InputMessage.Key('a', true));
+        queue.Wheel(4, 7, held, horizontal, -steps);
+        var reverse = (PointerButtons)((int)bit switch { 8 => 16, 16 => 8, 32 => 64, _ => 32 });
+        Assert.Equal(InputMessage.Wheel(3, 7, held | bit, 4), await queue.Next());
+        Assert.Equal(InputMessage.Wheel(3, 7, held | reverse, 2), await queue.Next());
+        Assert.Equal(InputMessage.Wheel(4, 7, held | reverse, 2), await queue.Next());
+        Assert.Equal(InputMessage.Key('a', true), await queue.Next());
+        Assert.Equal(InputMessage.Wheel(4, 7, held | reverse, 2), await queue.Next());
     }
 
     [Fact]

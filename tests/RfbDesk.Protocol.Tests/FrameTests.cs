@@ -147,4 +147,64 @@ public class FrameTests
             Assert.Equal(expected, frame.Bgra.Span.Slice(4 * v, 4).ToArray());
         }
     }
+
+    [Fact(Timeout = 5000)]
+    public async Task LargeZlibRectangleDecodesAcrossMultipleChunksAndRecords()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const int w = 320, h = 240; // 320*240*4 = 307,200 bytes (> 64 KB chunk scratch and > 1 record)
+        var raw = new byte[w * h * 4];
+        new Random(123).NextBytes(raw);
+        byte[] compressed;
+        using (var ms = new MemoryStream())
+        {
+            using (var z = new ZLibStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                z.Write(raw);
+                z.Flush();
+            }
+            compressed = ms.ToArray();
+        }
+        Assert.True(compressed.Length > RecordLayer.MaxBody);
+
+        // Build FramebufferUpdate with 1 zlib rectangle (encoding 6).
+        byte[] update = new byte[4 + 12 + 4 + compressed.Length];
+        Wire.Put16(update, 2, 1);
+        Wire.Put16(update, 8, w);
+        Wire.Put16(update, 10, h);
+        Wire.Put32(update, 12, 6);
+        Wire.Put32(update, 16, (uint)compressed.Length);
+        compressed.CopyTo(update, 20);
+
+        byte[] wrap = new byte[16], rekey = new byte[36];
+        using var server = new RecordLayer(wrap);
+        server.Install(rekey);
+        byte[] init = new byte[24];
+        Wire.Put16(init, 0, w);
+        Wire.Put16(init, 2, h);
+        Messages.SetPixelFormat.AsSpan(4, 16).CopyTo(init.AsSpan(4));
+        byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
+
+        var inbound = new MemoryStream();
+        inbound.Write(init);
+        inbound.Write(rekeyHeader);
+        inbound.Write(rekey);
+        for (int offset = 0; offset < update.Length; offset += RecordLayer.MaxBody)
+            inbound.Write(server.Encrypt(update.AsSpan(offset, Math.Min(RecordLayer.MaxBody, update.Length - offset))));
+
+        using var stream = new SinkMemoryStream(inbound.ToArray());
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
+        await session.ReadMessageAsync(ct);
+
+        Assert.True(session.Framebuffer.IsComplete);
+        var expected = raw.ToArray();
+        for (int i = 3; i < expected.Length; i += 4) expected[i] = 255;
+        Assert.Equal(expected, session.Framebuffer.Bgra.ToArray());
+    }
+
+    private sealed class SinkMemoryStream(byte[] inbound) : MemoryStream(inbound)
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => ValueTask.CompletedTask;
+    }
 }

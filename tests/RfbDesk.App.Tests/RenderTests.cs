@@ -9,6 +9,25 @@ namespace RfbDesk.App.Tests;
 public class RenderTests
 {
     [Fact]
+    public void DirtyRegionCoalescesContainedAndAdjacentStripsWhileKeepingDistantRectsSeparate()
+    {
+        // Stacked horizontal strips collapse into one upload with zero wasted pixels.
+        var strips = new List<Rectangle> { new(0, 0, 1920, 64), new(0, 64, 1920, 64), new(0, 128, 1920, 64) };
+        DirtyRegion.Coalesce(strips);
+        Assert.Equal([new Rectangle(0, 0, 1920, 192)], strips);
+
+        // Duplicate and contained rectangles collapse cleanly.
+        var overlap = new List<Rectangle> { new(10, 10, 100, 100), new(20, 20, 30, 30), new(10, 10, 100, 100), new(0, 0, 0, 5) };
+        DirtyRegion.Coalesce(overlap);
+        Assert.Equal([new Rectangle(10, 10, 100, 100)], overlap);
+
+        // Tiny rects at opposite corners stay separate instead of uploading the whole screen.
+        var distant = new List<Rectangle> { new(0, 0, 16, 16), new(1900, 1060, 16, 16) };
+        DirtyRegion.Coalesce(distant);
+        Assert.Equal(2, distant.Count);
+    }
+
+    [Fact]
     public void WarpUploadsDirtyRectanglesScalesAndRestoresFromShadow()
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
@@ -30,7 +49,7 @@ public class RenderTests
         using var batch = DirtyBatch.Copy(pixels, 4, [new Rectangle(0, 0, 2, 2), new Rectangle(3, 1, 1, 1)]);
         Array.Fill(pixels, (byte)0xff);
         frame.Remember(batch);
-        frame.Upload(gpu, batch);
+        Assert.Equal(20L, frame.Upload(gpu, [new Rectangle(0, 0, 2, 2), new Rectangle(3, 1, 1, 1)]));
 
         var fit = Viewport.Create(new(8, 8, 1, 1), 4, 2, ScaleMode.Fit, 0, 0);
         var image = ReadPixels(gpu, frame, fit);

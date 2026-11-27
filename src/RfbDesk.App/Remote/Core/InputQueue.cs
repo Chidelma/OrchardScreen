@@ -3,32 +3,41 @@ using RfbDesk.Protocol;
 
 namespace RfbDesk.App.Remote;
 
+// The Mac's Screen Sharing agent turns each RFB scroll press into a continuous 1-pixel scroll with
+// no acceleration (measured live), so one step here is one pixel. A notch scrolls about 33 px per
+// configured Windows line, about what a Windows browser scrolls. Touchpad deltas scale the same way.
 internal struct WheelAccumulator
 {
-    private int remainder;
-    public int Add(int delta)
+    private const int PixelsPerThreeLines = 100;
+    private long remainder; // in 1/360 px
+
+    public int Add(int delta, int lines)
     {
-        if (delta == 0) return 0;
+        if (delta == 0 || lines <= 0) return 0;
         if (Math.Sign(delta) != Math.Sign(remainder)) remainder = 0;
-        remainder += delta;
-        int steps = remainder / 120;
-        remainder %= 120;
+        remainder += (long)delta * lines * PixelsPerThreeLines;
+        int steps = (int)(remainder / (120 * 3));
+        remainder %= 120 * 3;
         return steps;
     }
 }
 
-internal enum InputKind { Key, Move, Pointer, End }
+internal enum InputKind { Key, Move, Pointer, Wheel, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
     public long Enqueued { get; init; }
     public WheelGesture? WheelPress { get; init; }
+    /// <summary>For <see cref="InputKind.Wheel"/>: how many press/release pulses of the scroll bit in Buttons.</summary>
+    public int Steps { get; init; }
 
     public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
         new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
+    public static InputMessage Wheel(int x, int y, PointerButtons buttons, int steps) =>
+        new(InputKind.Wheel, x, y, buttons, 0, false) { Steps = steps };
 }
 
-// All transitions share one FIFO. Only a consecutive run of moves can collapse.
+// All transitions share one FIFO. Only a consecutive run of moves, or of matching wheel steps, can collapse.
 internal sealed class InputQueue(bool measure = false)
 {
     private readonly LinkedList<InputMessage> pending = [];
@@ -51,12 +60,17 @@ internal sealed class InputQueue(bool measure = false)
 
     public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps, WheelGesture? gesture = null)
     {
+        if (steps == 0) return;
         var bit = horizontal ? (steps > 0 ? PointerButtons.ScrollRight : PointerButtons.ScrollLeft) :
             (steps > 0 ? PointerButtons.ScrollUp : PointerButtons.ScrollDown);
-        for (int i = 0; i < Math.Abs(steps); i++)
+        var message = InputMessage.Wheel(x, y, held | bit, Math.Abs(steps)) with { WheelPress = gesture };
+        lock (pending)
         {
-            Add(InputMessage.Pointer(x, y, held | bit) with { WheelPress = gesture });
-            Add(InputMessage.Pointer(x, y, held));
+            // Steps that pile up behind a write join the waiting run, so a fast spin costs one write.
+            if (pending.Last is { Value: { Kind: InputKind.Wheel } last } node && last.X == x && last.Y == y &&
+                last.Buttons == message.Buttons && last.WheelPress == gesture)
+                node.Value = last with { Steps = last.Steps + message.Steps };
+            else Add(message);
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using RfbDesk.Protocol;
 using SharpGen.Runtime;
 using Vortice.Direct3D;
@@ -117,6 +118,7 @@ internal sealed class RenderLoop : IDisposable
         int sourceDimensions = -1, sourceLayout = -1;
         // The shadow can collect batches across several Ready wakes before one Present.
         List<BatchTiming>? toPresent = perf is null ? null : [];
+        var dirty = new List<Rectangle>();
         long readyWait = 0;
         // A changed wake or timeout only interrupts this wait. Charge blocked time (excluding
         // uploads/drawing between wakes) once, when Ready grants the slot.
@@ -171,17 +173,20 @@ internal sealed class RenderLoop : IDisposable
                     {
                         source?.Dispose();
                         source = new(view.FrameWidth, view.FrameHeight);
+                        dirty.Clear();
                         toPresent?.Clear();
                         sourceDimensions = sizeGeneration;
                     }
                     foreach (var batch in batches)
                     {
                         source!.Remember(batch);
+                        foreach (var patch in batch.Patches) dirty.Add(patch.Area);
                         toPresent?.Add(batch.Timing);
                     }
                     if (view.Scale <= 0)
                     {
                         source!.Dispose(); // retain shadow while the panel has no drawable area
+                        dirty.Clear();
                         needsPresent = false;
                         continue;
                     }
@@ -194,17 +199,6 @@ internal sealed class RenderLoop : IDisposable
                             using var adapter = device.GetAdapter();
                             log.Adapter = adapter.Description.Description;
                         }
-                    }
-                    if (source!.View is null || sourceLayout != generation)
-                    {
-                        source.Bind(gpu);
-                        perf?.Uploaded((long)view.FrameWidth * view.FrameHeight * 4);
-                        sourceLayout = generation;
-                    }
-                    else foreach (var batch in batches)
-                    {
-                        source.Upload(gpu, batch);
-                        perf?.Uploaded(batch.ByteCount);
                     }
 
                     if (target is null)
@@ -227,6 +221,20 @@ internal sealed class RenderLoop : IDisposable
                     {
                         if (generation != layout || closed) continue;
                     }
+                    if (source!.View is null || sourceLayout != generation)
+                    {
+                        source.Bind(gpu);
+                        perf?.Uploaded((long)view.FrameWidth * view.FrameHeight * 4);
+                        sourceLayout = generation;
+                        dirty.Clear();
+                    }
+                    else if (dirty.Count > 0)
+                    {
+                        DirtyRegion.Coalesce(dirty);
+                        long uploaded = source.Upload(gpu, CollectionsMarshal.AsSpan(dirty));
+                        perf?.Uploaded(uploaded);
+                        dirty.Clear();
+                    }
                     gpu.Draw(target.Target, source.View!, view);
                     long presentStart = perf is null ? 0 : Stopwatch.GetTimestamp();
                     target.Chain.Present(1, PresentFlags.None).CheckError();
@@ -243,6 +251,7 @@ internal sealed class RenderLoop : IDisposable
                     source?.Dispose();
                     gpu.Dispose();
                     gpu = null;
+                    dirty.Clear();
                     readyWait = 0;
                     hasPermit = needsPresent = false;
                     changed.Set();

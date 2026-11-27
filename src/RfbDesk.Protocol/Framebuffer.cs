@@ -51,14 +51,14 @@ public sealed class Framebuffer
             }
     }
 
-    internal void Paint(Rectangle r, byte[] source, PixelFormat format)
+    internal void Paint(Rectangle r, ReadOnlySpan<byte> source, PixelFormat format)
     {
         Validate(r);
         int size = format.BytesPerPixel, stride = r.Width * size;
         for (int y = 0; y < r.Height; y++)
         {
             int first = (r.Y + y) * Width + r.X;
-            var row = source.AsSpan(y * stride, stride);
+            var row = source.Slice(y * stride, stride);
             var target = pixels.AsSpan(first * 4, r.Width * 4);
             if (format.IsBgrx) CopyOpaque(row, target);
             else if (format.IsRgb565) Expand565(row, target);

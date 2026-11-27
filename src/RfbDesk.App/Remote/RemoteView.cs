@@ -380,7 +380,8 @@ public sealed partial class RemoteView : UserControl
         DrainKeys();
         keys.FlushModifiers(SendKey);
         var p = point.Properties;
-        int steps = p.IsHorizontalMouseWheel ? wheelX.Add(p.MouseWheelDelta) : wheelY.Add(p.MouseWheelDelta);
+        int lines = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
+        int steps = p.IsHorizontalMouseWheel ? wheelX.Add(p.MouseWheelDelta, lines) : wheelY.Add(p.MouseWheelDelta, lines);
         this.sender.Queue.Wheel(x, y, buttons, p.IsHorizontalMouseWheel, steps, gesture);
         e.Handled = true;
     }

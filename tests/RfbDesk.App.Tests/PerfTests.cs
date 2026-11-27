@@ -76,14 +76,14 @@ public class PerfTests
         var row = perf.Take();
         Assert.Equal((3, -60L, 0), (row.Wheels[1].Events, row.Wheels[1].Delta, row.Wheels[1].Steps));
 
-        for (int i = 0; i < 6; i++) perf.Written(await queue.Next(), Tick(420 + i));
+        for (int i = 0; i < 2; i++) perf.Written(await queue.Next(), Tick(420 + i));
         row = perf.Take();
         Assert.Equal(2, row.Wheels[0].Steps);
         Assert.Equal(1, row.Wheels[1].Steps);
         Assert.Equal(1, row.Wheels[0].FirstStep.Count);
         Assert.Equal(405, row.Wheels[0].FirstStep.Percentile(50));
-        Assert.Equal(414, row.Wheels[1].FirstStep.Percentile(100));
-        Assert.Equal(6, row.Send.Count);
+        Assert.Equal(411, row.Wheels[1].FirstStep.Percentile(100));
+        Assert.Equal(2, row.Send.Count);
     }
 
     [Fact]

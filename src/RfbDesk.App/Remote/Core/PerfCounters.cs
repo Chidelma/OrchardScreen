@@ -108,7 +108,7 @@ internal sealed class PerfCounters
             if (message.WheelPress is { } gesture)
             {
                 var wheel = interval.Wheels[gesture.Touchpad ? 1 : 0];
-                wheel.Steps++;
+                wheel.Steps += message.Steps;
                 if (!gesture.Sent) wheel.FirstStep.Add(Ms(gesture.First, now));
                 gesture.Sent = true;
             }

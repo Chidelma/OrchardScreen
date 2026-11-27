@@ -33,9 +33,11 @@ public class InputTests
         internal readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Pause;
         internal readonly MemoryStream Sent = new();
+        internal int Writes;
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct = default)
         {
+            Interlocked.Increment(ref Writes);
             if (Pause)
             {
                 Entered.TrySetResult();
@@ -43,6 +45,35 @@ public class InputTests
             }
             lock (Sent) Sent.Write(bytes.Span);
         }
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ScrollStepsAlternatePressAndReleaseInOneWrite()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        byte[] wrap = new byte[16], rekey = new byte[36];
+        using var peer = new RecordLayer(wrap);
+        peer.Install(rekey);
+        byte[] bootstrap = Convert.FromHexString("010001002018000100FF00FF00FF10080000000000000000" +
+            "0000000100000000000000000000044F");
+        using var stream = new PausedWriteStream([.. bootstrap, .. rekey]);
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 0, PointerButtons.ScrollUp, 0, ct); });
+
+        int writes = stream.Writes;
+        await session.SendScrollAsync(10, 20, PointerButtons.Left | PointerButtons.ScrollDown, 3, ct);
+        Assert.Equal(writes + 1, stream.Writes);
+
+        var input = stream.Sent.ToArray().AsMemory(21);
+        var messages = new List<string>();
+        while (!input.IsEmpty)
+        {
+            int len = Wire.U16(input.Span);
+            messages.Add(Convert.ToHexString(peer.Decrypt(input.Span.Slice(2, len))));
+            input = input[(2 + len)..];
+        }
+        Assert.Equal(Enumerable.Repeat<string[]>(["0511000A0014", "0501000A0014"], 3).SelectMany(m => m), messages[^6..]);
     }
 
     [Fact(Timeout = 5000)]

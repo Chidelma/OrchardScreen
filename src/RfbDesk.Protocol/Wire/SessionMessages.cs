@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 
@@ -6,6 +7,9 @@ namespace RfbDesk.Protocol;
 public sealed partial class RfbSession
 {
     private long requested;
+    private readonly byte[] headerScratch = new byte[16];
+    private readonly byte[] pixelScratch = new byte[65536];
+    private readonly byte[] compressedScratch = new byte[65536];
 
     private async Task Negotiate(Transport io, CancellationToken ct)
     {
@@ -98,7 +102,8 @@ public sealed partial class RfbSession
     {
         long start = io.Received;
         bool fresh = !io.HasPending;
-        byte type = (await io.Bytes(1, ct))[0];
+        await io.ReadAsync(headerScratch.AsMemory(0, 1), ct);
+        byte type = headerScratch[0];
         long arrived = fresh ? io.RecordArrived : Stopwatch.GetTimestamp();
         string label = $"message 0x{type:x2}";
         Count(label);
@@ -107,8 +112,8 @@ public sealed partial class RfbSession
             case 0: await Update(arrived, ct); break;
             case 2: break; // Bell
             case 0x14:
-                var status = await io.Bytes(3, ct);
-                await io.Skip(Wire.U16(status, 1), ct);
+                await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
+                await io.Skip(Wire.U16(headerScratch, 1), ct);
                 break;
             case 0x1f:
                 var header = await io.Bytes(15, ct);
@@ -130,8 +135,8 @@ public sealed partial class RfbSession
                 reply?.TrySetResult(items);
                 break;
             case 3: // standard ServerCutText
-                var cut = await io.Bytes(7, ct);
-                await io.Skip(Wire.U32(cut, 3), ct);
+                await io.ReadAsync(headerScratch.AsMemory(0, 7), ct);
+                await io.Skip(Wire.U32(headerScratch, 3), ct);
                 break;
             default: throw new InvalidDataException($"Cannot determine length of server {label}.");
         }
@@ -141,8 +146,9 @@ public sealed partial class RfbSession
     private async Task Update(long arrived, CancellationToken ct)
     {
         long start = io.Received - 1, decode = 0, painted = 0, copied = 0;
-        int count = Wire.U16(await io.Bytes(3, ct), 1);
-        var regions = new List<Rectangle>();
+        await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
+        int count = Wire.U16(headerScratch, 1);
+        var regions = new List<Rectangle>(Math.Min(count, 64));
         long answered = Volatile.Read(ref requested);
         // The live Mac answers each request with one update and doesn't stream after 0x09, so
         // every update asks for the next. Asking before reading the rectangles lets the Mac
@@ -154,9 +160,9 @@ public sealed partial class RfbSession
         for (int i = 0; i < count; i++)
         {
             long rectangle = io.Received;
-            var header = await io.Bytes(12, ct);
-            var area = Metadata.Bounds(header);
-            uint encoding = Wire.U32(header, 8);
+            await io.ReadAsync(headerScratch.AsMemory(0, 12), ct);
+            var area = Metadata.Bounds(headerScratch);
+            uint encoding = Wire.U32(headerScratch, 8);
             string name = $"encoding 0x{encoding:x}";
             Count(name);
             if (encoding == 0xffffff20) // LastRect (-224)
@@ -169,12 +175,7 @@ public sealed partial class RfbSession
                 case 0:
                 case 6:
                     Framebuffer.Validate(area);
-                    int length = checked(area.Width * area.Height * format.BytesPerPixel);
-                    byte[] data = encoding == 0 ? await io.Bytes(length, ct)
-                        : await Blob32("zlib", length + (length / 100) + 65536, ct);
-                    long decoding = Stopwatch.GetTimestamp();
-                    Framebuffer.Paint(area, encoding == 0 ? data : inflater.Decode(data, length), format);
-                    decode += Stopwatch.GetTimestamp() - decoding;
+                    decode += encoding == 0 ? await PaintRaw(area, ct) : await PaintZlib(area, ct);
                     painted += (long)area.Width * area.Height;
                     regions.Add(area);
                     break;
@@ -199,19 +200,19 @@ public sealed partial class RfbSession
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
                 case 0x456: // DeviceInfo message_size counts bytes after its u16 prefix.
                 case 0x3f2: // Unrequested media announcement, §8.8.
-                    await io.Skip(Wire.U16(await io.Bytes(2, ct)), ct);
+                    await io.Skip(await ReadU16(ct), ct);
                     break;
                 case 1: // CopyRect
-                    var source = await io.Bytes(4, ct);
+                    await io.ReadAsync(headerScratch.AsMemory(0, 4), ct);
                     long copying = Stopwatch.GetTimestamp();
-                    Framebuffer.Copy(Wire.U16(source), Wire.U16(source, 2), area);
+                    Framebuffer.Copy(Wire.U16(headerScratch), Wire.U16(headerScratch, 2), area);
                     decode += Stopwatch.GetTimestamp() - copying;
                     copied += (long)area.Width * area.Height;
                     regions.Add(area);
                     break;
                 case 16: // ZRLE
                 case 0x3f3: // Bounded rectangle with an unadvertised pixel encoding.
-                    await io.Skip(Wire.U32(await io.Bytes(4, ct)), ct);
+                    await io.Skip(await ReadU32(ct), ct);
                     Framebuffer.Invalidate(area);
                     break;
                 default: throw new InvalidDataException($"Cannot determine rectangle length for {name}, rect {i + 1}/{count}.");
@@ -228,13 +229,90 @@ public sealed partial class RfbSession
             Stopwatch.GetElapsedTime(0, decode), Stopwatch.GetElapsedTime(delivering), io.Received - start, painted, copied, count));
     }
 
-    private async ValueTask<byte[]> Blob16(CancellationToken ct) => await io.Bytes(Wire.U16(await io.Bytes(2, ct)), ct);
+    private async ValueTask<long> PaintRaw(Rectangle area, CancellationToken ct)
+    {
+        if (area.Width == 0 || area.Height == 0) return 0;
+        int stride = checked(area.Width * format.BytesPerPixel);
+        byte[]? rented = stride <= pixelScratch.Length ? null : ArrayPool<byte>.Shared.Rent(stride);
+        byte[] chunkBuffer = rented ?? pixelScratch;
+        int rowsPerChunk = chunkBuffer.Length / stride;
+        long decode = 0;
+        try
+        {
+            for (int y = 0; y < area.Height;)
+            {
+                int rows = Math.Min(rowsPerChunk, area.Height - y);
+                int bytes = rows * stride;
+                await io.ReadAsync(chunkBuffer.AsMemory(0, bytes), ct);
+                long decoding = Stopwatch.GetTimestamp();
+                Framebuffer.Paint(new(area.X, area.Y + y, area.Width, rows), chunkBuffer.AsSpan(0, bytes), format);
+                decode += Stopwatch.GetTimestamp() - decoding;
+                y += rows;
+            }
+        }
+        finally { if (rented is not null) ArrayPool<byte>.Shared.Return(rented); }
+        return decode;
+    }
+
+    private async ValueTask<long> PaintZlib(Rectangle area, CancellationToken ct)
+    {
+        int stride = checked(area.Width * format.BytesPerPixel);
+        int length = checked(stride * area.Height);
+        int compressedLength = Wire.Size(await ReadU32(ct), length + (length / 100) + 65536, "zlib");
+        byte[]? rentedCompressed = compressedLength <= compressedScratch.Length ? null : ArrayPool<byte>.Shared.Rent(compressedLength);
+        byte[] compressed = rentedCompressed ?? compressedScratch;
+        byte[]? rentedPixels = stride <= pixelScratch.Length ? null : ArrayPool<byte>.Shared.Rent(stride);
+        byte[] chunkBuffer = rentedPixels ?? pixelScratch;
+        try
+        {
+            await io.ReadAsync(compressed.AsMemory(0, compressedLength), ct);
+            long decoding = Stopwatch.GetTimestamp();
+            inflater.Begin(compressed, 0, compressedLength);
+            try
+            {
+                if (length > 0)
+                {
+                    int rowsPerChunk = chunkBuffer.Length / stride;
+                    for (int y = 0; y < area.Height;)
+                    {
+                        int rows = Math.Min(rowsPerChunk, area.Height - y);
+                        var chunk = chunkBuffer.AsSpan(0, rows * stride);
+                        inflater.Read(chunk);
+                        Framebuffer.Paint(new(area.X, area.Y + y, area.Width, rows), chunk, format);
+                        y += rows;
+                    }
+                }
+                inflater.Finish();
+            }
+            finally { inflater.Clear(); }
+            return Stopwatch.GetTimestamp() - decoding;
+        }
+        finally
+        {
+            if (rentedPixels is not null) ArrayPool<byte>.Shared.Return(rentedPixels);
+            if (rentedCompressed is not null) ArrayPool<byte>.Shared.Return(rentedCompressed);
+        }
+    }
+
+    private async ValueTask<ushort> ReadU16(CancellationToken ct)
+    {
+        await io.ReadAsync(headerScratch.AsMemory(0, 2), ct);
+        return Wire.U16(headerScratch);
+    }
+
+    private async ValueTask<uint> ReadU32(CancellationToken ct)
+    {
+        await io.ReadAsync(headerScratch.AsMemory(0, 4), ct);
+        return Wire.U32(headerScratch);
+    }
+
+    private async ValueTask<byte[]> Blob16(CancellationToken ct) => await io.Bytes(await ReadU16(ct), ct);
     private async ValueTask<byte[]> Blob32(string name, int max, CancellationToken ct) =>
-        await io.Bytes(Wire.Size(Wire.U32(await io.Bytes(4, ct)), max, name), ct);
+        await io.Bytes(Wire.Size(await ReadU32(ct), max, name), ct);
 
     private async Task Cursor(Rectangle area, CancellationToken ct)
     {
-        uint id = Wire.U32(await io.Bytes(4, ct));
+        uint id = await ReadU32(ct);
         byte[] data = await Blob32("cursor", 16 << 20, ct);
         if (data.Length > 0)
         {
