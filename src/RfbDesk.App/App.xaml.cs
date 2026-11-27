@@ -1,0 +1,43 @@
+using Microsoft.UI.Xaml;
+using RfbDesk.Protocol;
+
+namespace RfbDesk.App;
+
+/// <summary>The launcher hides while a Mac is open. Closing the last window quits;
+/// Disconnect and Sign in bring the launcher back.</summary>
+public partial class App : Application
+{
+    private readonly List<ViewerWindow> viewers = [];
+    private LauncherWindow? launcher;
+
+    public App() => InitializeComponent();
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args) => ShowLauncher();
+
+    public void ShowLauncher(SavedHost? host = null, bool focusPassword = false)
+    {
+        if (launcher == null)
+        {
+            launcher = new LauncherWindow();
+            launcher.Closed += (_, _) => launcher = null;
+        }
+        if (host != null) launcher.Prefill(host, focusPassword);
+        launcher.AppWindow.Show();
+        launcher.Activate();
+    }
+
+    public void OpenViewer(RfbSession session, SavedHost host)
+    {
+        var viewer = new ViewerWindow(session, host);
+        viewers.Add(viewer);
+        viewer.Activate();
+        launcher?.AppWindow.Hide();
+    }
+
+    public void ViewerClosed(ViewerWindow viewer)
+    {
+        viewers.Remove(viewer);
+        // A hidden launcher would keep the process alive with no visible window.
+        if (viewers.Count == 0 && launcher is { AppWindow.IsVisible: false }) launcher.Close();
+    }
+}

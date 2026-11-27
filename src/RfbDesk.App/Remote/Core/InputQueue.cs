@@ -1,0 +1,68 @@
+using RfbDesk.Protocol;
+
+namespace RfbDesk.App.Remote;
+
+internal struct WheelAccumulator
+{
+    private int remainder;
+    public int Add(int delta)
+    {
+        if (delta == 0) return 0;
+        if (Math.Sign(delta) != Math.Sign(remainder)) remainder = 0;
+        remainder += delta;
+        int steps = remainder / 120;
+        remainder %= 120;
+        return steps;
+    }
+}
+
+internal enum InputKind { Key, Move, Pointer, End }
+internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
+{
+    public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
+    public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
+        new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
+}
+
+// All transitions share one FIFO. Only a consecutive run of moves can collapse.
+internal sealed class InputQueue
+{
+    private readonly LinkedList<InputMessage> pending = [];
+    private readonly SemaphoreSlim available = new(0);
+
+    public void Add(InputMessage message)
+    {
+        lock (pending)
+        {
+            if (message.Kind == InputKind.Move && pending.Last is { Value.Kind: InputKind.Move } last)
+                last.Value = message;
+            else
+            {
+                pending.AddLast(message);
+                available.Release();
+            }
+        }
+    }
+
+    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps)
+    {
+        var bit = horizontal ? (steps > 0 ? PointerButtons.ScrollRight : PointerButtons.ScrollLeft) :
+            (steps > 0 ? PointerButtons.ScrollUp : PointerButtons.ScrollDown);
+        for (int i = 0; i < Math.Abs(steps); i++)
+        {
+            Add(InputMessage.Pointer(x, y, held | bit));
+            Add(InputMessage.Pointer(x, y, held));
+        }
+    }
+
+    public async ValueTask<InputMessage> Next()
+    {
+        await available.WaitAsync().ConfigureAwait(false);
+        lock (pending)
+        {
+            var message = pending.First!.Value;
+            pending.RemoveFirst();
+            return message;
+        }
+    }
+}

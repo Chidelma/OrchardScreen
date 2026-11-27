@@ -4,12 +4,12 @@ namespace RfbDesk.Protocol;
 
 public sealed partial class RfbSession
 {
-    private async Task Negotiate(CancellationToken ct)
+    private async Task Negotiate(Transport io, CancellationToken ct)
     {
         var banner = await io.Bytes(12, ct);
         Report($"Server version {Encoding.ASCII.GetString(banner).TrimEnd()}");
         io.TraceRead("ProtocolVersion", 0);
-        if (!banner.AsSpan().SequenceEqual(Messages.Banner)) throw new InvalidDataException("Expected RFB 003.889.");
+        if (!banner.AsSpan().SequenceEqual(Messages.Banner)) throw new NotSupportedException("Expected RFB 003.889 (macOS Screen Sharing).");
         await io.Send("ProtocolVersion", Messages.Banner, ct);
         long start = io.Received;
         int count = (await io.Bytes(1, ct))[0];
@@ -17,20 +17,23 @@ public sealed partial class RfbSession
         var types = await io.Bytes(count, ct);
         io.TraceRead("security types", start);
         Report($"Server security types [{string.Join(", ", types)}]");
-        if (!types.Contains((byte)33)) throw new InvalidDataException("Server did not offer required security type 33.");
+        if (!types.Contains((byte)33)) throw new NotSupportedException("Server did not offer required security type 33.");
     }
 
-    private async Task Initialize(CancellationToken ct)
+    internal async Task Initialize(Transport transport, RecordLayer recordLayer, CancellationToken ct)
     {
+        io = transport;
+        io.Records = recordLayer;
         await io.Send("ClientInit", Messages.ClientInit, ct);
         long start = io.Received;
         var init = await io.Bytes(24, ct);
-        Framebuffer = new(Wire.U16(init), Wire.U16(init, 2));
+        framebuffer = new(Wire.U16(init), Wire.U16(init, 2));
         format = PixelFormat.Parse(init.AsSpan(4));
-        DesktopName = Encoding.UTF8.GetString(await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct));
+        DesktopName = Messages.DesktopName(await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct));
         io.TraceRead("ServerInit", start);
         Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format.Bits}bpp name={DesktopName}");
-        await io.Send("ViewerInfo", Messages.ViewerInfo(), ct);
+        // ViewerInfo (§5.5) is omitted: its byte format is unconfirmed, a guessed one
+        // stalls the rekey, and macOS rekeys and streams frames without it.
         await io.Send("SetEncryption(1)", Messages.Encryption1, ct);
 
         // Full duplex: accept the rekey immediately while finishing the cleartext
@@ -46,7 +49,7 @@ public sealed partial class RfbSession
             try { await rekey; } catch (Exception) { /* Preserve the write failure. */ }
             throw;
         }
-        InstallRekey(await rekey);
+        await InstallRekey(await rekey, ct);
         Count("message 0x00");
         Count("encoding 0x44f");
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
@@ -59,8 +62,9 @@ public sealed partial class RfbSession
             format = PixelFormat.Parse(Messages.SetPixelFormat.AsSpan(4));
         }
         format.Validate();
-        await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height), ct);
+        await RequestFullFrame(ct);
         await AutoUpdate(ct);
+        ready = true;
     }
 
     private async Task<byte[]> FirstRekey(CancellationToken ct)
@@ -74,7 +78,11 @@ public sealed partial class RfbSession
         return await io.Bytes(36, ct);
     }
 
-    private void InstallRekey(ReadOnlySpan<byte> data) => Report($"Rekey generation={records!.Install(data)}");
+    private async ValueTask InstallRekey(byte[] data, CancellationToken ct) =>
+        Report($"Rekey generation={await io.InstallRekey(data, ct)}");
+
+    private ValueTask RequestFullFrame(CancellationToken ct) =>
+        io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height), ct);
 
     private ValueTask AutoUpdate(CancellationToken ct) =>
         io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct);
@@ -135,19 +143,19 @@ public sealed partial class RfbSession
                     regions.Add(area);
                     break;
                 case 0x44f:
-                    InstallRekey(await io.Bytes(36, ct));
+                    await InstallRekey(await io.Bytes(36, ct), ct);
                     break;
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
                     var layout = Metadata.Layout(await Blob16(ct), area);
                     if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
                     {
-                        Framebuffer = new(layout.Width, layout.Height);
+                        framebuffer = new(layout.Width, layout.Height);
                         regions.Clear();
                     }
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
-                    await AutoUpdate(ct);
-                    await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height), ct);
+                    await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct,
+                        ("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height)));
                     LayoutChanged?.Invoke(layout);
                     break;
                 case 0x453: _ = Metadata.Keysyms(await Blob16(ct)); break;
@@ -169,6 +177,10 @@ public sealed partial class RfbSession
             }
             io.TraceRead(name, start);
         }
+        // The live Mac answers each request with one update and doesn't stream after 0x09,
+        // so every update asks for the next. The first update can carry only metadata.
+        await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height,
+            incremental: Framebuffer.IsComplete), ct);
         if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly()));
     }
 

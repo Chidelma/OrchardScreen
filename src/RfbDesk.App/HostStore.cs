@@ -1,0 +1,66 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace RfbDesk.App;
+
+/// <summary>A Mac the user has connected to. Passwords live in <see cref="CredentialStore"/>.</summary>
+public sealed record SavedHost(string Host, int Port, string User, DateTimeOffset LastConnected, string? Name = null)
+{
+    [JsonIgnore] public string Address => Port == 5900 ? Host : $"{Host}:{Port}";
+    [JsonIgnore] public string DisplayName => string.IsNullOrEmpty(Name) ? Address : Name;
+    [JsonIgnore] public string Login => $"{User}@{Address}";
+    [JsonIgnore] public string Key => $"{User}@{Host}:{Port}";
+}
+
+[JsonSerializable(typeof(List<SavedHost>))]
+[JsonSourceGenerationOptions(WriteIndented = true)]
+internal sealed partial class HostJson : JsonSerializerContext;
+
+/// <summary>Recent connections in %LOCALAPPDATA%\RfbDesk\hosts.json, newest first.</summary>
+public static class HostStore
+{
+    private static readonly string Path = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RfbDesk", "hosts.json");
+
+    public static List<SavedHost> Load()
+    {
+        if (!File.Exists(Path)) return [];
+        using var file = File.OpenRead(Path);
+        return [.. (JsonSerializer.Deserialize(file, HostJson.Default.ListSavedHost) ?? [])
+            .OrderByDescending(h => h.LastConnected)];
+    }
+
+    public static void Remember(SavedHost host) =>
+        Save([host, .. Load().Where(h => h.Key != host.Key)]);
+
+    public static void Forget(SavedHost host) => Save([.. Load().Where(h => h.Key != host.Key)]);
+
+    private static void Save(List<SavedHost> hosts)
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+        File.WriteAllText(Path, JsonSerializer.Serialize(hosts, HostJson.Default.ListSavedHost));
+    }
+
+    /// <summary>Parses "host", "host:port", "[v6]" or "[v6]:port".</summary>
+    public static bool TryParseAddress(string text, out string host, out int port)
+    {
+        text = text.Trim();
+        host = text;
+        port = 5900;
+        if (text.StartsWith('['))
+        {
+            int end = text.IndexOf(']');
+            if (end < 2) return false;
+            host = text[1..end];
+            string rest = text[(end + 1)..];
+            return rest.Length == 0 || rest[0] == ':' && int.TryParse(rest[1..], out port) && port is > 0 and < 65536;
+        }
+        int colon = text.LastIndexOf(':');
+        if (colon > 0 && text.IndexOf(':') == colon)
+        {
+            host = text[..colon];
+            if (!int.TryParse(text[(colon + 1)..], out port) || port is <= 0 or >= 65536) return false;
+        }
+        return host.Length > 0 && !host.Contains(' ');
+    }
+}

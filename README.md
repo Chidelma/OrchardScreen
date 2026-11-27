@@ -29,8 +29,8 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 
 | Milestone | Delivers | Status |
 |---|---|---|
-| M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | In progress |
-| M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | |
+| M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
+| M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | In progress |
 | M3 Media | HEVC video and audio over SRTP/UDP | |
 | M4 Native experience | Automatic clipboard sync, dynamic resolution | |
 | M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
@@ -40,8 +40,13 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 ```
 src/RfbDesk.Protocol/         protocol library (net11.0)
 src/RfbDesk.Cli/              development CLI
+src/RfbDesk.App/              WinUI 3 viewer (Windows only)
 tests/RfbDesk.Protocol.Tests/
+tests/RfbDesk.App.Tests/      viewer logic and offscreen D3D11 rendering (Windows only)
+scripts/win                   sync to a Windows machine and run commands there
 ```
+
+`dotnet test` at the root covers the protocol library and the CLI on any OS. Build the viewer on Windows with `dotnet build src/RfbDesk.App`. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
 
 ## License
 

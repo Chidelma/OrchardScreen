@@ -5,9 +5,9 @@ using RfbDesk.Protocol;
 
 internal static class Program
 {
-    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only]";
+    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input]";
 
-    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly)
+    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput)
     {
         internal static Arguments Parse(string[] args)
         {
@@ -15,13 +15,14 @@ internal static class Program
             int port = 5900, width = 1920, height = 1080;
             string? user = null;
             string output = "out/frame.png";
-            bool trace = false, challengeOnly = false;
+            bool trace = false, challengeOnly = false, probeInput = false;
             for (int i = 1; i < args.Length; i++)
             {
                 string option = args[i];
                 string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {option}.");
                 switch (option)
                 {
+                    case "--probe-input": probeInput = true; break;
                     case "--trace": trace = true; break;
                     case "--challenge-only": challengeOnly = true; break;
                     case "--out": output = Value(); break;
@@ -38,7 +39,10 @@ internal static class Program
                 }
             }
             if (string.IsNullOrWhiteSpace(user)) throw new ArgumentException($"Missing --user. {Usage}");
-            return new(new(args[0], user, port, width, height, trace), output, challengeOnly);
+            if (probeInput && (challengeOnly || !OperatingSystem.IsMacOS() ||
+                !System.Net.IPAddress.TryParse(args[0], out var address) || !System.Net.IPAddress.IsLoopback(address)))
+                throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
+            return new(new(args[0], user, port, width, height, trace), output, challengeOnly, probeInput);
         }
     }
 
@@ -78,18 +82,26 @@ internal static class Program
             await using var session = new RfbSession(a.Connection);
             session.Log += Console.Error.WriteLine;
             bool saved = false;
-            session.FrameUpdated += frame =>
+            void SaveFrame(FrameUpdate frame)
             {
                 if (!frame.Framebuffer.IsComplete) return;
                 var path = Path.GetFullPath(a.Output);
                 Png.Save(path, frame.Framebuffer);
                 Console.Error.WriteLine($"Saved {frame.Framebuffer.Width}x{frame.Framebuffer.Height} PNG to {path}");
                 saved = true;
-            };
+            }
             try
             {
                 await session.ConnectAsync(a.ChallengeOnly ? _ => ValueTask.FromResult<string?>(null) : Password, cancel.Token);
-                while (!saved) await session.ReadMessageAsync(cancel.Token);
+                if (a.ProbeInput)
+                {
+                    await InputProbe.Run(session, cancel.Token);
+                }
+                else
+                {
+                    session.FrameUpdated += SaveFrame;
+                    while (!saved) await session.ReadMessageAsync(cancel.Token);
+                }
                 return 0;
             }
             finally
@@ -100,7 +112,7 @@ internal static class Program
         }
         catch (OperationCanceledException e) { Console.Error.WriteLine(e.Message); return 2; }
         catch (Exception e) when (e is IOException or InvalidDataException or SocketException or ArgumentException
-            or CryptographicException or OverflowException or UnauthorizedAccessException)
+            or CryptographicException or OverflowException or UnauthorizedAccessException or ObjectDisposedException)
         {
             Console.Error.WriteLine(e.Message);
             return 1;

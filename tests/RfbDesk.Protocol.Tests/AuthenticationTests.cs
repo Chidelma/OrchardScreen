@@ -37,6 +37,13 @@ public class AuthenticationTests
         Assert.Contains("M2 mismatch", Assert.Throws<InvalidDataException>(() => Type33.Verify(packet, m2)).Message);
     }
 
+    [Fact]
+    public void EmptyFinalProofMeansTheMacRejectedTheCredentials()
+    {
+        // Live wrong password: the final-proof packet is total=2 followed by 00 00.
+        Assert.Throws<System.Security.Authentication.AuthenticationException>(() => Type33.Verify(new byte[2], new byte[64]));
+    }
+
     [Fact(Timeout = 5000)]
     public async Task MissingType33ClosesWithoutSendingASelector()
     {
@@ -52,7 +59,7 @@ public class AuthenticationTests
         await stream.ReadExactlyAsync(banner, ct);
         Assert.Equal("RFB 003.889\n", Encoding.ASCII.GetString(banner));
         await stream.WriteAsync(new byte[] { 2, 30, 36 }, ct);
-        Assert.Contains("did not offer required security type 33", (await Assert.ThrowsAsync<InvalidDataException>(() => connect)).Message);
+        Assert.Contains("did not offer required security type 33", (await Assert.ThrowsAsync<NotSupportedException>(() => connect)).Message);
         Assert.Equal(0, await stream.ReadAsync(new byte[1], ct));
     }
 }

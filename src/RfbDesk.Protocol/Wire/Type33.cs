@@ -116,6 +116,9 @@ internal static class Type33
 
     internal static void Verify(byte[] packet, byte[] expected)
     {
+        // macOS answers a wrong user name or password with an empty final proof.
+        if (packet.Length == 2 && packet[0] == 0 && packet[1] == 0)
+            throw new System.Security.Authentication.AuthenticationException("The Mac rejected the user name or password.");
         var f = new Fields(Inner(packet));
         var m2 = f.Opaque();
         if (!CryptographicOperations.FixedTimeEquals(m2, expected))

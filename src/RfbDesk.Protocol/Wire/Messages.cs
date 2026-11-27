@@ -6,21 +6,13 @@ internal static class Messages
 {
     internal static byte[] Banner => "RFB 003.889\n"u8.ToArray();
     internal static byte[] ClientInit => [0xc1];
+
+    /// <summary>macOS puts a binary block before the UTF-8 computer name in the ServerInit
+    /// name field (seen live: 21 bytes ending in NULs), so the name is the text after the last NUL.</summary>
+    internal static string DesktopName(ReadOnlySpan<byte> field) =>
+        System.Text.Encoding.UTF8.GetString(field[(field.LastIndexOf((byte)0) + 1)..]);
     internal static byte[] Encryption1 => [0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1];
     internal static byte[] Encryption2 => [0x12, 0, 0, 2, 0, 1, 0, 0];
-
-    internal static byte[] ViewerInfo()
-    {
-        // §5.5 does not specify the version-string encoding. Use empty strings
-        // (two zero lengths) and leave the capability bitmap at the end.
-        byte[] b = new byte[44];
-        b[0] = 0x21;
-        Wire.Put16(b, 2, b.Length - 4);
-        Wire.Put16(b, 4, 1);
-        foreach (int bit in new[] { 0, 2, 3, 20, 30, 31, 32, 35, 81 })
-            b[12 + bit / 8] |= (byte)(0x80 >> (bit % 8));
-        return b;
-    }
 
     internal readonly record struct Mode(int RenderWidth, int RenderHeight, int LogicalWidth, int LogicalHeight);
 
@@ -63,10 +55,27 @@ internal static class Messages
         return b;
     }
 
-    internal static byte[] FrameRequest(int width, int height)
+    internal static byte[] KeyEvent(uint keysym, bool down)
+    {
+        byte[] message = [4, down ? (byte)1 : (byte)0, 0, 0, 0, 0, 0, 0];
+        Wire.Put32(message, 4, keysym);
+        return message;
+    }
+
+    internal static byte[] PointerEvent(int x, int y, PointerButtons buttons)
+    {
+        if (((byte)buttons & 0x80) != 0) throw new ArgumentOutOfRangeException(nameof(buttons));
+        byte[] message = [5, (byte)buttons, 0, 0, 0, 0];
+        Wire.Put16(message, 2, x);
+        Wire.Put16(message, 4, y);
+        return message;
+    }
+
+    internal static byte[] FrameRequest(int width, int height, bool incremental = false)
     {
         byte[] b = new byte[10];
         b[0] = 3;
+        b[1] = incremental ? (byte)1 : (byte)0;
         Wire.Put16(b, 6, width);
         Wire.Put16(b, 8, height);
         return b;

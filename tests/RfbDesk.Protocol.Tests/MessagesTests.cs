@@ -21,6 +21,16 @@ public class MessagesTests
         Assert.Equal("03000000000007800438", Convert.ToHexString(Messages.FrameRequest(1920, 1080)));
     }
 
+    [Theory]
+    // macOS: a binary block (the non-zero bytes vary) ending in NULs, then the UTF-8 name.
+    [InlineData("0000000000529A8B7C2F6D00000000000000000000", "shenxianovoのMac mini")]
+    [InlineData("", "Mac mini")]
+    public void DesktopNameIsTheTextAfterTheLastNul(string prefix, string name)
+    {
+        byte[] field = [.. Convert.FromHexString(prefix), .. System.Text.Encoding.UTF8.GetBytes(name)];
+        Assert.Equal(name, Messages.DesktopName(field));
+    }
+
     [Fact]
     public void FiveModeDescriptorUsesDescriptorRelativeOffsets()
     {

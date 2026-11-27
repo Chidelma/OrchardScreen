@@ -1,8 +1,11 @@
 namespace RfbDesk.Protocol;
 
-internal sealed class Transport(Stream network, Action<string>? trace)
+internal sealed class Transport(Stream network, Action<string>? trace) : IDisposable
 {
     internal RecordLayer? Records { get; set; }
+    private readonly SemaphoreSlim writer = new(1);
+    private readonly Lock crypto = new();
+    private bool closed;
     private ReadOnlyMemory<byte> pending;
     internal long Received { get; private set; }
 
@@ -21,7 +24,7 @@ internal sealed class Transport(Stream network, Action<string>? trace)
                 RecordLayer.ValidateLength(length);
                 byte[] ciphertext = new byte[length];
                 await network.ReadExactlyAsync(ciphertext, ct);
-                pending = Records.Decrypt(ciphertext);
+                lock (crypto) pending = Records.Decrypt(ciphertext);
                 trace?.Invoke($"S→C record ciphertext={length} body={pending.Length}");
             }
             int n = Math.Min(output.Length, pending.Length);
@@ -50,11 +53,64 @@ internal sealed class Transport(Stream network, Action<string>? trace)
         }
     }
 
-    internal async ValueTask Send(string name, byte[] body, CancellationToken ct)
+    internal async ValueTask<uint> InstallRekey(byte[] body, CancellationToken ct)
     {
-        byte[] data = Records?.Active == true ? Records.Encrypt(body) : body;
-        await network.WriteAsync(data, ct);
+        await writer.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            lock (crypto)
+            {
+                ObjectDisposedException.ThrowIf(closed, this);
+                return Records!.Install(body);
+            }
+        }
+        finally { writer.Release(); }
+    }
+
+    internal async ValueTask Send(string name, byte[] body, CancellationToken ct,
+        (string Name, byte[] Body)? next = null)
+    {
+        await writer.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            await WriteRecord(body, ct).ConfigureAwait(false);
+            if (next is { } second) await WriteRecord(second.Body, ct).ConfigureAwait(false);
+        }
+        finally { writer.Release(); }
         trace?.Invoke($"C→S {name} length={body.Length}");
+        if (next is { } sent) trace?.Invoke($"C→S {sent.Name} length={sent.Body.Length}");
+    }
+
+    private async ValueTask WriteRecord(byte[] body, CancellationToken ct)
+    {
+        try
+        {
+            byte[] data;
+            lock (crypto)
+            {
+                ObjectDisposedException.ThrowIf(closed, this);
+                data = Records?.Active == true ? Records.Encrypt(body) : body;
+            }
+            await network.WriteAsync(data, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The IV and sequence may have advanced and part of the record may be on the wire.
+            Dispose();
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (crypto)
+        {
+            if (closed) return;
+            closed = true;
+            Records?.Dispose();
+        }
+        network.Dispose();
     }
 
     internal void TraceRead(string name, long start) => trace?.Invoke($"S→C {name} length={Received - start}");
