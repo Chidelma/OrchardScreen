@@ -102,8 +102,23 @@ public sealed partial class RfbSession
                 await io.Skip(Wire.U16(status, 1), ct);
                 break;
             case 0x1f:
-                var clipboard = await io.Bytes(15, ct);
-                await io.Skip(Wire.U32(clipboard, 11), ct);
+                var header = await io.Bytes(15, ct);
+                IReadOnlyList<PasteboardItem> items = [];
+                // Oversized content is skipped like an empty pasteboard; the session continues.
+                if (Pasteboard.Fits(header)) items = Pasteboard.Decode(header, await io.Bytes((int)Wire.U32(header, 11), ct));
+                else
+                {
+                    Report($"Skipped a {Wire.U32(header, 11)}-byte clipboard reply over the size limit");
+                    await io.Skip(Wire.U32(header, 11), ct);
+                }
+                TaskCompletionSource<IReadOnlyList<PasteboardItem>>? reply = null;
+                lock (fetches)
+                    if (fetches.First is { } first)
+                    {
+                        reply = first.Value;
+                        fetches.RemoveFirst();
+                    }
+                reply?.TrySetResult(items);
                 break;
             case 3: // standard ServerCutText
                 var cut = await io.Bytes(7, ct);

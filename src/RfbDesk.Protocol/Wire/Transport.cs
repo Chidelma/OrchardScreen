@@ -86,13 +86,24 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     {
         try
         {
-            byte[] data;
-            lock (crypto)
+            // A message larger than one record continues in the following records.
+            int offset = 0;
+            do
             {
-                ObjectDisposedException.ThrowIf(closed, this);
-                data = Records?.Active == true ? Records.Encrypt(body) : body;
-            }
-            await network.WriteAsync(data, ct).ConfigureAwait(false);
+                byte[] data;
+                lock (crypto)
+                {
+                    ObjectDisposedException.ThrowIf(closed, this);
+                    if (Records?.Active != true) (data, offset) = (body, body.Length);
+                    else
+                    {
+                        int size = Math.Min(body.Length - offset, RecordLayer.MaxBody);
+                        data = Records.Encrypt(body.AsSpan(offset, size));
+                        offset += size;
+                    }
+                }
+                await network.WriteAsync(data, ct).ConfigureAwait(false);
+            } while (offset < body.Length);
         }
         catch
         {

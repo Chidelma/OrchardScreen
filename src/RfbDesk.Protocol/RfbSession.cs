@@ -22,6 +22,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private readonly SessionInflater inflater = new();
     private readonly Dictionary<uint, CursorShape> cursors = [];
     private readonly Dictionary<string, long> counts = [];
+    private readonly LinkedList<TaskCompletionSource<IReadOnlyList<PasteboardItem>>> fetches = new();
     private Transport io = null!;
     private PixelFormat format;
     private bool started;
@@ -84,6 +85,42 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
     }
 
+    /// <summary>Fetch the Mac's current pasteboard. The Mac sends no change notifications to
+    /// this client, so callers fetch when they need the latest content.</summary>
+    public async Task<IReadOnlyList<PasteboardItem>> FetchClipboardAsync(CancellationToken ct = default)
+    {
+        EnsureReady();
+        var reply = new TaskCompletionSource<IReadOnlyList<PasteboardItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<TaskCompletionSource<IReadOnlyList<PasteboardItem>>> pending;
+        lock (fetches)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            pending = fetches.AddLast(reply);
+        }
+        try
+        {
+            await io.Send("ClipboardFetch", Messages.ClipboardFetch, ct);
+        }
+        catch
+        {
+            // No reply will come for a request that did not go out.
+            lock (fetches) if (pending.List != null) fetches.Remove(pending);
+            throw;
+        }
+        // Replies are snapshots in request order; an abandoned wait still consumes its own reply.
+        return await reply.Task.WaitAsync(ct);
+    }
+
+    /// <summary>Replace the Mac's pasteboard. Large content is split across records and holds
+    /// the writer, so input waits until it is sent.</summary>
+    public async ValueTask SendClipboardAsync(IReadOnlyList<PasteboardItem> items, CancellationToken ct = default)
+    {
+        EnsureReady();
+        // Compressing an image can take long enough to stall a UI thread that owns a keyboard hook.
+        byte[] message = await Task.Run(() => Pasteboard.Message(items), ct).ConfigureAwait(false);
+        await io.Send("ClipboardSend", message, ct).ConfigureAwait(false);
+    }
+
     private void EnsureReady()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -110,7 +147,12 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     {
         if (!disposed)
         {
-            disposed = true;
+            lock (fetches)
+            {
+                disposed = true;
+                foreach (var pending in fetches) pending.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
+                fetches.Clear();
+            }
             client.Dispose();
             io?.Dispose();
             inflater.Dispose();

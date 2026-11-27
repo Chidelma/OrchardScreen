@@ -10,6 +10,7 @@ internal sealed class WindowKeyboard : IDisposable
     private readonly nint window;
     private readonly Action<int, bool> enqueue;
     private readonly Action<bool> activation;
+    private readonly Action switching;
     private readonly HookProc hookProc;
     private readonly SubclassProc subclassProc;
     private nint hook, imeWindow, previousIme;
@@ -19,11 +20,13 @@ internal sealed class WindowKeyboard : IDisposable
     private bool altTabPassed;
     private readonly HashSet<int> nativeAlt = [];
 
-    public WindowKeyboard(nint window, Action<int, bool> enqueue, Action<bool> activation)
+    /// <param name="switching">Ordinary Alt+Tab began: the shell owns the keyboard until Alt is released.</param>
+    public WindowKeyboard(nint window, Action<int, bool> enqueue, Action<bool> activation, Action switching)
     {
         this.window = window;
         this.enqueue = enqueue;
         this.activation = activation;
+        this.switching = switching;
         hookProc = KeyboardProc;
         subclassProc = WindowProc;
         if (!SetWindowSubclass(window, subclassProc, subclassId, 0))
@@ -64,17 +67,26 @@ internal sealed class WindowKeyboard : IDisposable
             0x13 => 0x145, 0x90 => 0x45,
             _ => (int)k.Scan | ((k.Flags & 1) != 0 ? 0x100 : 0)
         };
-        if (code == 0x0f)
+        if (code == 0x0f && down && !altTabPassed && !CaptureSystemKeys && (k.Flags & 0x20) != 0)
         {
-            if (down) altTabPassed = !CaptureSystemKeys && (k.Flags & 0x20) != 0;
-            if (altTabPassed)
+            altTabPassed = true;
+            switching();
+        }
+        // While the switcher is open its keys (Tab, arrows, Esc) belong to Windows.
+        if (altTabPassed)
+        {
+            if (code is PhysicalKeys.LAlt or PhysicalKeys.RAlt)
             {
-                if (!down) altTabPassed = false;
-                return CallNextHookEx(0, action, message, data);
+                // The switcher closes when the last Alt goes up, whichever side was pressed first.
+                if (down) nativeAlt.Add(code);
+                else if (nativeAlt.Remove(code) && nativeAlt.Count == 0) altTabPassed = false;
             }
+            return CallNextHookEx(0, action, message, data);
         }
         if (PhysicalKeys.Lookup(code, ModifierLayout.Positional) == 0) return CallNextHookEx(0, action, message, data);
         enqueue(code, down);
+        // Windows keeps the Caps Lock state and light; the Mac ignores Caps Lock.
+        if (code == PhysicalKeys.CapsLock) return CallNextHookEx(0, action, message, data);
         // The shell needs native Alt state to perform ordinary Alt+Tab. Its
         // Space/F4/letter partners are still consumed by this hook.
         if (code is PhysicalKeys.LAlt or PhysicalKeys.RAlt)
@@ -89,7 +101,31 @@ internal sealed class WindowKeyboard : IDisposable
     private nint WindowProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data)
     {
         if (msg == 6) activation((wp & 0xffff) != 0); // WM_ACTIVATE
+        // A lone native Alt (its partner went to the Mac) would enter the window menu.
+        if (msg == 0x112 && (wp & 0xfff0) == 0xf100 && hook != 0) return 0; // WM_SYSCOMMAND, SC_KEYMENU
         return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+
+    public bool IsForeground => GetForegroundWindow() == window;
+
+    public static bool CapsLockOn => (GetKeyState(0x14) & 1) != 0;
+
+    /// <summary>The character the active Windows layout types for this key, as a keysym.
+    /// Only Shift and Caps Lock are applied; other modifiers travel as their own keysyms.</summary>
+    public static unsafe uint Character(int code, bool shift, bool capsLock)
+    {
+        nint layout = GetKeyboardLayout(0);
+        uint vk = MapVirtualKeyExW((uint)code, 3, layout); // MAPVK_VSC_TO_VK_EX
+        byte* state = stackalloc byte[256];
+        new Span<byte>(state, 256).Clear();
+        if (shift) state[0x10] = 0x80;
+        if (capsLock) state[0x14] = 1;
+        char* text = stackalloc char[4];
+        // Flag 4 leaves the kernel's dead-key state untouched.
+        int n = vk == 0 ? 0 : ToUnicodeEx(vk, (uint)code, state, text, 4, 4, layout);
+        if (n == 1 && !char.IsControl(text[0])) return PhysicalKeys.Keysym(text[0]);
+        if (n == 2 && char.IsSurrogatePair(text[0], text[1])) return PhysicalKeys.Keysym(char.ConvertToUtf32(text[0], text[1]));
+        return PhysicalKeys.UsCharacter(code, shift, capsLock); // dead keys and unmapped keys
     }
 
     public void Dispose()
@@ -112,6 +148,10 @@ internal sealed class WindowKeyboard : IDisposable
     [DllImport("user32")] private static extern nint GetFocus();
     [DllImport("user32")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32")] private static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32")] private static extern short GetKeyState(int vk);
+    [DllImport("user32")] private static extern nint GetKeyboardLayout(uint thread);
+    [DllImport("user32")] private static extern uint MapVirtualKeyExW(uint code, uint type, nint layout);
+    [DllImport("user32")] private static extern unsafe int ToUnicodeEx(uint vk, uint scan, byte* state, char* text, int size, uint flags, nint layout);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandleW(string? name);
     [DllImport("imm32")] private static extern nint ImmAssociateContext(nint hwnd, nint context);
 }

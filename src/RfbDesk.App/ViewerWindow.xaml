@@ -10,13 +10,16 @@
                         Click="OnToggleFullScreen">
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
-        <MenuFlyoutItem Text="Release keyboard" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard" />
+        <MenuFlyoutItem x:Name="ReleaseItem" Text="Release keyboard" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard" />
         <MenuFlyoutSeparator />
         <RadioMenuFlyoutItem x:Name="FitItem" Text="Fit to window" GroupName="Scale" IsChecked="True" Click="OnScale" />
         <RadioMenuFlyoutItem x:Name="ActualItem" Text="Actual size" GroupName="Scale" Click="OnScale" />
         <MenuFlyoutSeparator />
-        <RadioMenuFlyoutItem x:Name="PositionalItem" Text="Alt → Command, Win → Option" GroupName="Keys" IsChecked="True" Click="OnKeys" />
-        <RadioMenuFlyoutItem x:Name="LabelsItem" Text="Win → Command, Alt → Option" GroupName="Keys" Click="OnKeys" />
+        <ToggleMenuFlyoutItem x:Name="ClipboardItem" Text="Sync clipboard" Click="OnSyncClipboard" />
+        <MenuFlyoutSubItem Text="Modifier keys">
+          <RadioMenuFlyoutItem x:Name="PositionalItem" Text="Alt → Command, Win → Option (Mac position)" GroupName="Keys" IsChecked="True" Click="OnKeys" />
+          <RadioMenuFlyoutItem x:Name="LabelsItem" Text="Win → Command, Alt → Option" GroupName="Keys" Click="OnKeys" />
+        </MenuFlyoutSubItem>
         <MenuFlyoutSeparator />
         <MenuFlyoutItem Text="New connection…" Click="OnNewConnection" />
         <MenuFlyoutItem Text="Disconnect" Click="OnDisconnect" />

@@ -32,7 +32,7 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 | M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
 | M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | In progress |
 | M3 Media | HEVC video and audio over SRTP/UDP | |
-| M4 Native experience | Automatic clipboard sync, dynamic resolution | |
+| M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Clipboard done |
 | M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
 
 ## Layout

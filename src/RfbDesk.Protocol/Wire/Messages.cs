@@ -71,6 +71,9 @@ internal static class Messages
         return message;
     }
 
+    // Live Mac: exactly 8 bytes. A shorter or longer fetch desynchronizes its message parser.
+    internal static byte[] ClipboardFetch => [0x0b, 0, 0, 0, 0, 0, 0, 0];
+
     internal static byte[] FrameRequest(int width, int height, bool incremental = false)
     {
         byte[] b = new byte[10];

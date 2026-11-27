@@ -9,6 +9,8 @@ internal sealed class RecordLayer(byte[] wrapKey) : IDisposable
     private byte[] sendIv = [], receiveIv = [];
     private uint sendSequence, receiveSequence;
     internal bool Active => sendIv.Length != 0;
+    /// <summary>Largest body whose padded record (body + 22, rounded up to 16) fits a u16 length.</summary>
+    internal const int MaxBody = 65520 - 22;
 
     internal uint Install(ReadOnlySpan<byte> body)
     {

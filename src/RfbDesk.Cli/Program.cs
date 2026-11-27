@@ -5,9 +5,9 @@ using RfbDesk.Protocol;
 
 internal static class Program
 {
-    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input]";
+    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard]";
 
-    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput)
+    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard)
     {
         internal static Arguments Parse(string[] args)
         {
@@ -15,7 +15,7 @@ internal static class Program
             int port = 5900, width = 1920, height = 1080;
             string? user = null;
             string output = "out/frame.png";
-            bool trace = false, challengeOnly = false, probeInput = false;
+            bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false;
             for (int i = 1; i < args.Length; i++)
             {
                 string option = args[i];
@@ -23,6 +23,7 @@ internal static class Program
                 switch (option)
                 {
                     case "--probe-input": probeInput = true; break;
+                    case "--probe-clipboard": probeClipboard = true; break;
                     case "--trace": trace = true; break;
                     case "--challenge-only": challengeOnly = true; break;
                     case "--out": output = Value(); break;
@@ -42,7 +43,9 @@ internal static class Program
             if (probeInput && (challengeOnly || !OperatingSystem.IsMacOS() ||
                 !System.Net.IPAddress.TryParse(args[0], out var address) || !System.Net.IPAddress.IsLoopback(address)))
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
-            return new(new(args[0], user, port, width, height, trace), output, challengeOnly, probeInput);
+            if (probeClipboard && (challengeOnly || probeInput))
+                throw new ArgumentException("--probe-clipboard requires a full session and no other probe.");
+            return new(new(args[0], user, port, width, height, trace), output, challengeOnly, probeInput, probeClipboard);
         }
     }
 
@@ -96,6 +99,10 @@ internal static class Program
                 if (a.ProbeInput)
                 {
                     await InputProbe.Run(session, cancel.Token);
+                }
+                else if (a.ProbeClipboard)
+                {
+                    await ClipboardProbe.Run(session, cancel.Token);
                 }
                 else
                 {

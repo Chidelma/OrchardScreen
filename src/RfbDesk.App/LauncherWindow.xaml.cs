@@ -121,6 +121,7 @@ public sealed partial class LauncherWindow : Window
         }
 
         var host = new SavedHost(address, port, user, DateTimeOffset.Now);
+        if (((App)Application.Current).ActivateViewer(host)) return;
         var session = new RfbSession(new ConnectionOptions(address, user, port));
         connecting = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         cancelled = false;

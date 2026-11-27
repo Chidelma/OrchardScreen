@@ -26,6 +26,16 @@ public partial class App : Application
         launcher.Activate();
     }
 
+    /// <summary>Brings an open window for this Mac and account to the front.</summary>
+    public bool ActivateViewer(SavedHost host)
+    {
+        var viewer = viewers.Find(v => v.Host.Key == host.Key);
+        if (viewer == null) return false;
+        viewer.Activate();
+        launcher?.AppWindow.Hide();
+        return true;
+    }
+
     public void OpenViewer(RfbSession session, SavedHost host)
     {
         var viewer = new ViewerWindow(session, host);

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using RfbDesk.App.Clipboard;
 using RfbDesk.App.Remote;
 using RfbDesk.Protocol;
 
@@ -17,9 +18,12 @@ public sealed partial class ViewerWindow : Window
 {
     private readonly SavedHost host;
     private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer;
+    private readonly ClipboardSync clipboard;
     private RfbSession session;
     private CancellationTokenSource reading = new();
-    private bool closing, signInNeeded;
+    private bool closing, signInNeeded, keyboardReleased, active;
+
+    internal SavedHost Host => host;
 
     public ViewerWindow(RfbSession session, SavedHost host)
     {
@@ -37,7 +41,32 @@ public sealed partial class ViewerWindow : Window
         noticeTimer = Timer(2500, () => Notice.Visibility = Visibility.Collapsed);
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnPointerMoved), handledEventsToo: true);
 
+        var settings = SettingsStore.Load();
+        Remote.ScaleMode = settings.Scale;
+        Remote.Modifiers = settings.Modifiers;
+        ActualItem.IsChecked = settings.Scale == ScaleMode.Actual;
+        FitItem.IsChecked = !ActualItem.IsChecked;
+        LabelsItem.IsChecked = settings.Modifiers == ModifierLayout.Labels;
+        PositionalItem.IsChecked = !LabelsItem.IsChecked;
+
+        clipboard = new(WinRT.Interop.WindowNative.GetWindowHandle(this)) { Enabled = settings.SyncClipboard };
+        ClipboardItem.IsChecked = settings.SyncClipboard;
+        clipboard.Notice += text => ShowNotice(text, seconds: 4);
+        // Windows → Mac when the window comes forward, Mac → Windows when it goes back.
+        Activated += (_, e) =>
+        {
+            active = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (!active) clipboard.Deactivated();
+            else
+            {
+                clipboard.Activated();
+                // A notice raised while the window was in the background starts counting now.
+                if (Notice.Visibility == Visibility.Visible && !noticeTimer.IsRunning) noticeTimer.Start();
+            }
+        };
+
         Remote.LocalCommand += OnLocalCommand;
+        Remote.GotFocus += (_, _) => SetKeyboardReleased(false);
         Closed += (_, _) => Stop();
         Start();
     }
@@ -67,6 +96,8 @@ public sealed partial class ViewerWindow : Window
     private void Start()
     {
         Remote.Attach(session);
+        clipboard.Attach(session);
+        FocusRemote();
         var current = session;
         var token = reading.Token;
         _ = Task.Run(async () =>
@@ -86,14 +117,18 @@ public sealed partial class ViewerWindow : Window
     private void Stop()
     {
         closing = true;
-        reading.Cancel();
+        clipboard.Dispose();
+        // Detach sends and waits for every key and button release; cancelling the reader first
+        // would close the session before they reach the Mac.
         Remote.Detach();
+        reading.Cancel();
         _ = session.DisposeAsync();
         ((App)Application.Current).ViewerClosed(this);
     }
 
     private void ShowEnded(string detail, bool signIn)
     {
+        clipboard.Detach();
         Remote.Detach();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
         EndedDetail.Text = detail;
@@ -154,21 +189,51 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
-    private void OnReleaseKeyboard(object sender, RoutedEventArgs e) => ReleaseKeyboard();
+    private void OnReleaseKeyboard(object sender, RoutedEventArgs e)
+    {
+        if (!keyboardReleased) ReleaseKeyboard();
+        else
+        {
+            SetKeyboardReleased(false);
+            FocusRemote();
+        }
+    }
 
     private void ReleaseKeyboard()
     {
         if (IsFullScreen) ToggleFullScreen();
+        SetKeyboardReleased(true);
         MenuButton.Focus(FocusState.Programmatic);
         ShowNotice("Keyboard released. Click the screen to control the Mac again.");
     }
 
-    private void ShowNotice(string text)
+    private void SetKeyboardReleased(bool value)
+    {
+        keyboardReleased = value;
+        ViewerTitleBar.Subtitle = value ? "Keyboard released · Click the screen to control" : host.Login;
+        ReleaseItem.Text = value ? "Control Mac" : "Release keyboard";
+        ReleaseItem.KeyboardAcceleratorTextOverride = value ? "" : "Ctrl+Alt+Shift+G";
+    }
+
+    /// <summary>Typing goes to the Mac after opening, reconnecting and closing the menu.</summary>
+    private void FocusRemote()
+    {
+        if (keyboardReleased || EndedOverlay.Visibility == Visibility.Visible) return;
+        if (Remote.IsLoaded) Remote.Focus(FocusState.Programmatic);
+        else
+        {
+            void OnRemoteLoaded(object s, RoutedEventArgs e) { Remote.Loaded -= OnRemoteLoaded; FocusRemote(); }
+            Remote.Loaded += OnRemoteLoaded;
+        }
+    }
+
+    private void ShowNotice(string text, double seconds = 2.5)
     {
         NoticeText.Text = text;
         Notice.Visibility = Visibility.Visible;
         noticeTimer.Stop();
-        noticeTimer.Start();
+        noticeTimer.Interval = TimeSpan.FromSeconds(seconds);
+        if (active) noticeTimer.Start();
     }
 
     private void OnShowMenu(object sender, RoutedEventArgs e) => ShowMenu();
@@ -184,7 +249,11 @@ public sealed partial class ViewerWindow : Window
     }
 
     private void OnMenuOpened(object? sender, object e) => hideTimer.Stop();
-    private void OnMenuClosed(object? sender, object e) { if (IsFullScreen) hideTimer.Start(); }
+    private void OnMenuClosed(object? sender, object e)
+    {
+        if (IsFullScreen) hideTimer.Start();
+        FocusRemote();
+    }
 
     private bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
@@ -200,12 +269,20 @@ public sealed partial class ViewerWindow : Window
         // Show the way out once; afterwards the bar waits at the top centre.
         FullScreenBar.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
         if (full) { hideTimer.Interval = TimeSpan.FromSeconds(2); hideTimer.Start(); }
+        FocusRemote();
     }
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!IsFullScreen || FullScreenBar.Visibility == Visibility.Visible) return;
-        var p = e.GetCurrentPoint(Root).Position;
+        var point = e.GetCurrentPoint(Root);
+        // A drag to the top edge belongs to the Mac (window tiling, menus).
+        if (point.Properties is { IsLeftButtonPressed: true } or { IsRightButtonPressed: true } or { IsMiddleButtonPressed: true })
+        {
+            revealTimer.Stop();
+            return;
+        }
+        var p = point.Position;
         bool atTopCentre = p.Y <= 2 && Math.Abs(p.X - Root.ActualWidth / 2) <= Root.ActualWidth * 0.15;
         if (!atTopCentre) revealTimer.Stop();
         else if (!revealTimer.IsRunning) revealTimer.Start();
@@ -219,9 +296,21 @@ public sealed partial class ViewerWindow : Window
         hideTimer.Start();
     }
 
-    private void OnScale(object sender, RoutedEventArgs e) =>
+    private void OnScale(object sender, RoutedEventArgs e)
+    {
         Remote.ScaleMode = ActualItem.IsChecked ? ScaleMode.Actual : ScaleMode.Fit;
+        SettingsStore.Save(SettingsStore.Load() with { Scale = Remote.ScaleMode });
+    }
 
-    private void OnKeys(object sender, RoutedEventArgs e) =>
+    private void OnSyncClipboard(object sender, RoutedEventArgs e)
+    {
+        clipboard.Enabled = ClipboardItem.IsChecked;
+        SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = clipboard.Enabled });
+    }
+
+    private void OnKeys(object sender, RoutedEventArgs e)
+    {
         Remote.Modifiers = LabelsItem.IsChecked ? ModifierLayout.Labels : ModifierLayout.Positional;
+        SettingsStore.Save(SettingsStore.Load() with { Modifiers = Remote.Modifiers });
+    }
 }
