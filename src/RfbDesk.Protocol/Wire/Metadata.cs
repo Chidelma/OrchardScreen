@@ -5,21 +5,31 @@ namespace RfbDesk.Protocol;
 internal readonly record struct PixelFormat(byte Bits, bool TrueColour, bool BigEndian,
     ushort RedMax, ushort GreenMax, ushort BlueMax, byte RedShift, byte GreenShift, byte BlueShift)
 {
-    internal bool Supported => Bits == 32 && TrueColour;
+    internal bool Supported => Bits is 16 or 32 && TrueColour;
+    internal int BytesPerPixel => Bits / 8;
+    /// <summary>Little-endian RGB 5-6-5.</summary>
+    internal bool IsRgb565 => Bits == 16 && TrueColour && !BigEndian && (RedMax, GreenMax, BlueMax) == (31, 63, 31) &&
+        (RedShift, GreenShift, BlueShift) == (11, 5, 0);
+    /// <summary>Little-endian B, G, R, X bytes: the live Mac's native format and the framebuffer's own.</summary>
+    internal bool IsBgrx => Supported && !BigEndian && (RedMax, GreenMax, BlueMax) == (255, 255, 255) &&
+        (RedShift, GreenShift, BlueShift) == (16, 8, 0);
     internal static PixelFormat Parse(ReadOnlySpan<byte> b) =>
         new(b[0], b[3] != 0, b[2] != 0, Wire.U16(b, 4), Wire.U16(b, 6), Wire.U16(b, 8), b[10], b[11], b[12]);
 
     internal void Validate()
     {
-        static bool Valid(ushort max, byte shift) => max > 0 && (max & (max + 1)) == 0 &&
-            shift < 32 && ((ulong)max << shift) <= uint.MaxValue;
+        int bits = Bits;
+        bool Valid(ushort max, byte shift) => max > 0 && (max & (max + 1)) == 0 &&
+            shift < 32 && ((ulong)max << shift) < 1UL << bits;
         if (!Valid(RedMax, RedShift) || !Valid(GreenMax, GreenShift) || !Valid(BlueMax, BlueShift))
-            throw new InvalidDataException("Invalid 32-bit true-colour channel masks.");
+            throw new InvalidDataException($"Invalid {Bits}-bit true-colour channel masks.");
     }
 
     internal void Convert(ReadOnlySpan<byte> source, Span<byte> bgra)
     {
-        uint pixel = BigEndian ? Wire.U32(source) : BinaryPrimitives.ReadUInt32LittleEndian(source);
+        uint pixel = Bits == 16
+            ? BigEndian ? Wire.U16(source) : BinaryPrimitives.ReadUInt16LittleEndian(source)
+            : BigEndian ? Wire.U32(source) : BinaryPrimitives.ReadUInt32LittleEndian(source);
         bgra[0] = (byte)(((pixel >> BlueShift) & BlueMax) * 255 / BlueMax);
         bgra[1] = (byte)(((pixel >> GreenShift) & GreenMax) * 255 / GreenMax);
         bgra[2] = (byte)(((pixel >> RedShift) & RedMax) * 255 / RedMax);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RfbDesk.Protocol;
 using SharpGen.Runtime;
 using Vortice.Direct3D;
@@ -13,6 +14,9 @@ internal sealed class RenderLoop : IDisposable
     private readonly ManualResetEvent stop = new(false);
     private readonly Thread thread;
     private readonly RfbSession session;
+    private readonly PerfLog? log;
+    private readonly PerfCounters? perf;
+    private long pendingBytes; // guarded by inbox
     private readonly Action notifyBinding;
     private readonly Action<Exception> reportFailure;
     private nint published;
@@ -22,9 +26,11 @@ internal sealed class RenderLoop : IDisposable
     private ScaleMode mode;
     private double panX, panY;
 
-    public RenderLoop(RfbSession session, Action notifyBinding, Action<Exception> reportFailure)
+    public RenderLoop(RfbSession session, PerfLog? log, Action notifyBinding, Action<Exception> reportFailure)
     {
         this.session = session;
+        this.log = log;
+        perf = log?.Counters;
         (width, height) = (session.Framebuffer.Width, session.Framebuffer.Height);
         this.reportFailure = reportFailure;
         this.notifyBinding = notifyBinding;
@@ -54,6 +60,7 @@ internal sealed class RenderLoop : IDisposable
                 dimensions++;
                 foreach (var batch in pending) batch.Dispose();
                 pending.Clear();
+                ResetPending();
             }
             (width, height) = (next.Width, next.Height);
             layout++;
@@ -68,8 +75,25 @@ internal sealed class RenderLoop : IDisposable
         lock (inbox)
         {
             if (closed || (width, height) != (fb.Width, fb.Height)) batch.Dispose();
-            else { pending.Add(batch); changed.Set(); }
+            else
+            {
+                pending.Add(batch);
+                if (perf is not null)
+                {
+                    batch.Timing = new(Stopwatch.GetTimestamp(), batch.ByteCount > 0 ? update.Arrived : 0);
+                    pendingBytes += batch.ByteCount;
+                    perf.Pending(pending.Count, pendingBytes);
+                }
+                changed.Set();
+            }
         }
+    }
+
+    private void ResetPending()
+    {
+        if (perf is null) return;
+        pendingBytes = 0;
+        perf.Pending(0, 0);
     }
 
     // Native binding must run on the panel's UI thread. A queued notification
@@ -91,6 +115,20 @@ internal sealed class RenderLoop : IDisposable
         CompositionTarget? target = null;
         CpuFrameSource? source = null;
         int sourceDimensions = -1, sourceLayout = -1;
+        // The shadow can collect batches across several Ready wakes before one Present.
+        List<BatchTiming>? toPresent = perf is null ? null : [];
+        long readyWait = 0;
+        // A changed wake or timeout only interrupts this wait. Charge blocked time (excluding
+        // uploads/drawing between wakes) once, when Ready grants the slot.
+        void RecordReadyWait(long start, bool granted)
+        {
+            if (perf is null) return;
+            readyWait += Stopwatch.GetTimestamp() - start;
+            if (!granted) return;
+            perf.Ready(readyWait);
+            readyWait = 0;
+        }
+
         bool needsPresent = false, hasPermit = false;
         WaitHandle[] work = [stop, changed];
         WaitHandle[]? display = null;
@@ -105,7 +143,9 @@ internal sealed class RenderLoop : IDisposable
                     // Once DXGI grants a presentation slot, take the newest complete batch.
                     if (needsPresent && !hasPermit)
                     {
+                        long waitStart = perf is null ? 0 : Stopwatch.GetTimestamp();
                         int signal = WaitHandle.WaitAny(display!, 500);
+                        RecordReadyWait(waitStart, signal == 1);
                         if (signal == 0) break;
                         if (signal == WaitHandle.WaitTimeout)
                         {
@@ -123,6 +163,7 @@ internal sealed class RenderLoop : IDisposable
                         if (closed) break;
                         batches = pending;
                         pending = [];
+                        ResetPending();
                         view = Viewport.Create(surface, width, height, mode, panX, panY);
                         (generation, sizeGeneration) = (layout, dimensions);
                     }
@@ -130,22 +171,41 @@ internal sealed class RenderLoop : IDisposable
                     {
                         source?.Dispose();
                         source = new(view.FrameWidth, view.FrameHeight);
+                        toPresent?.Clear();
                         sourceDimensions = sizeGeneration;
                     }
-                    foreach (var batch in batches) source!.Remember(batch);
+                    foreach (var batch in batches)
+                    {
+                        source!.Remember(batch);
+                        toPresent?.Add(batch.Timing);
+                    }
                     if (view.Scale <= 0)
                     {
                         source!.Dispose(); // retain shadow while the panel has no drawable area
                         needsPresent = false;
                         continue;
                     }
-                    gpu ??= new FrameRenderer(DriverType.Hardware);
+                    if (gpu is null)
+                    {
+                        gpu = new FrameRenderer(DriverType.Hardware);
+                        if (log is not null)
+                        {
+                            using var device = gpu.Device.QueryInterface<IDXGIDevice>();
+                            using var adapter = device.GetAdapter();
+                            log.Adapter = adapter.Description.Description;
+                        }
+                    }
                     if (source!.View is null || sourceLayout != generation)
                     {
                         source.Bind(gpu);
+                        perf?.Uploaded((long)view.FrameWidth * view.FrameHeight * 4);
                         sourceLayout = generation;
                     }
-                    else foreach (var batch in batches) source.Upload(gpu, batch);
+                    else foreach (var batch in batches)
+                    {
+                        source.Upload(gpu, batch);
+                        perf?.Uploaded(batch.ByteCount);
+                    }
 
                     if (target is null)
                     {
@@ -156,14 +216,22 @@ internal sealed class RenderLoop : IDisposable
                     else target.Resize(gpu, view.Surface);
 
                     needsPresent = true;
-                    hasPermit = hasPermit || target.Ready.WaitOne(0);
+                    if (!hasPermit)
+                    {
+                        long waitStart = perf is null ? 0 : Stopwatch.GetTimestamp();
+                        hasPermit = target.Ready.WaitOne(0);
+                        RecordReadyWait(waitStart, hasPermit);
+                    }
                     if (!hasPermit) continue;
                     lock (inbox)
                     {
                         if (generation != layout || closed) continue;
                     }
                     gpu.Draw(target.Target, source.View!, view);
+                    long presentStart = perf is null ? 0 : Stopwatch.GetTimestamp();
                     target.Chain.Present(1, PresentFlags.None).CheckError();
+                    perf?.Presented(toPresent!, presentStart, Stopwatch.GetTimestamp());
+                    toPresent?.Clear();
                     hasPermit = needsPresent = false;
                 }
                 catch (SharpGenException ex) when (gpu is not null &&
@@ -175,6 +243,7 @@ internal sealed class RenderLoop : IDisposable
                     source?.Dispose();
                     gpu.Dispose();
                     gpu = null;
+                    readyWait = 0;
                     hasPermit = needsPresent = false;
                     changed.Set();
                 }

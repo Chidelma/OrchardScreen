@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -34,6 +35,7 @@ public sealed partial class RemoteView : UserControl
     private readonly Queue<(int Code, bool Down)> rawKeys = new();
     private bool drainScheduled;
     private RenderLoop? renderer;
+    private PerfLog? perfLog;
     private InputSender? sender;
     private WindowKeyboard? keyboard;
     private RfbSession? session;
@@ -113,15 +115,19 @@ public sealed partial class RemoteView : UserControl
         picture.PointerCanceled += (_, e) => { if (captured == e.Pointer.PointerId) ReleasePointer(); };
     }
 
-    public void Attach(RfbSession session)
+    public void Attach(RfbSession session) => Attach(session, null);
+
+    internal void Attach(RfbSession session, PerfLog? log)
     {
         ArgumentNullException.ThrowIfNull(session);
         Detach();
         this.session = session;
+        perfLog = log;
+        if (log is not null) session.UpdateMeasured += log.Counters.Update;
         released = false;
         (frameWidth, frameHeight) = (session.Framebuffer.Width, session.Framebuffer.Height);
         var ui = DispatcherQueue;
-        var loop = new RenderLoop(session, () => ui.TryEnqueue(() => renderer?.BindOnUI(SetSwapChain)),
+        var loop = new RenderLoop(session, log, () => ui.TryEnqueue(() => renderer?.BindOnUI(SetSwapChain)),
             ex => ui.TryEnqueue(() =>
             {
                 if (this.session != session) return;
@@ -129,7 +135,7 @@ public sealed partial class RemoteView : UserControl
                 renderError.Visibility = Visibility.Visible;
             }));
         renderer = loop;
-        sender = new InputSender(session);
+        sender = new InputSender(session, log?.Counters);
         layoutHandler = layout => ui.TryEnqueue(() =>
         {
             if (renderer != loop) return;
@@ -151,6 +157,7 @@ public sealed partial class RemoteView : UserControl
     public void Detach()
     {
         if (session is null) return;
+        if (perfLog is not null) session.UpdateMeasured -= perfLog.Counters.Update;
         session.LayoutChanged -= layoutHandler;
         session.CursorChanged -= cursorHandler;
         layoutHandler = null;
@@ -165,6 +172,8 @@ public sealed partial class RemoteView : UserControl
         renderer = null;
         SetSwapChain(0);
         old!.Dispose();
+        perfLog?.Dispose();
+        perfLog = null;
         renderError.Visibility = Visibility.Collapsed;
         remoteCursor = null;
         showingRemote = false;
@@ -358,14 +367,21 @@ public sealed partial class RemoteView : UserControl
 
     private void WheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (this.sender is null || !InControl) return;
+        if (this.sender is null) return;
+        long observed = perfLog is null ? 0 : Stopwatch.GetTimestamp();
+        bool inControl = InControl;
+        if (!inControl && perfLog is null) return;
         var point = e.GetCurrentPoint(picture);
+        // Use the device identity reported by WinUI: a high-resolution mouse may also emit fractional deltas.
+        var gesture = perfLog?.Counters.Wheel(e.Pointer.PointerDeviceType == PointerDeviceType.Touchpad,
+            point.Properties.MouseWheelDelta, observed);
+        if (!inControl) return;
         if (!view.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y)) return;
         DrainKeys();
         keys.FlushModifiers(SendKey);
         var p = point.Properties;
         int steps = p.IsHorizontalMouseWheel ? wheelX.Add(p.MouseWheelDelta) : wheelY.Add(p.MouseWheelDelta);
-        this.sender.Queue.Wheel(x, y, buttons, p.IsHorizontalMouseWheel, steps);
+        this.sender.Queue.Wheel(x, y, buttons, p.IsHorizontalMouseWheel, steps, gesture);
         e.Handled = true;
     }
 }

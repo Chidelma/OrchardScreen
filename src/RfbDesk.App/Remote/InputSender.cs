@@ -8,11 +8,14 @@ internal sealed class InputSender : IDisposable
 {
     private readonly RfbSession session;
     private readonly Task worker;
-    public InputQueue Queue { get; } = new();
+    private readonly PerfCounters? perf;
+    public InputQueue Queue { get; }
 
-    public InputSender(RfbSession session)
+    public InputSender(RfbSession session, PerfCounters? perf)
     {
         this.session = session;
+        this.perf = perf;
+        Queue = new(measure: perf is not null);
         worker = Task.Run(Send);
     }
 
@@ -42,6 +45,7 @@ internal sealed class InputSender : IDisposable
                             Math.Min(m.Y, resized.Height - 1), m.Buttons).ConfigureAwait(false);
                     }
                 }
+                perf?.Written(m);
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException)

@@ -68,7 +68,7 @@ public sealed partial class ViewerWindow : Window
         Remote.LocalCommand += OnLocalCommand;
         Remote.GotFocus += (_, _) => SetKeyboardReleased(false);
         Closed += (_, _) => Stop();
-        Start();
+        Start(settings);
     }
 
     private DispatcherQueueTimer Timer(int milliseconds, Action tick)
@@ -93,9 +93,13 @@ public sealed partial class ViewerWindow : Window
         AppWindow.ResizeClient(new((int)(width * scale), (int)(height * scale) + titleBar));
     }
 
-    private void Start()
+    private void Start(Settings settings)
     {
-        Remote.Attach(session);
+        var log = settings.PerfLog ? new PerfLog(Path.Combine(SettingsStore.Folder, "perf.log"),
+            session.Framebuffer.Width, session.Framebuffer.Height,
+            MonitorRefresh.ForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)),
+            error => DispatcherQueue.TryEnqueue(() => ShowNotice($"Performance log: {error}", seconds: 4))) : null;
+        Remote.Attach(session, log);
         clipboard.Attach(session);
         FocusRemote();
         var current = session;
@@ -149,7 +153,7 @@ public sealed partial class ViewerWindow : Window
         }
         ReconnectButton.IsEnabled = false;
         ReconnectBusy.IsActive = true;
-        var next = new RfbSession(new ConnectionOptions(host.Host, host.User, host.Port));
+        var next = new RfbSession(new ConnectionOptions(host.Host, host.User, host.Port, Depth: SettingsStore.Load().Depth));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
@@ -158,7 +162,7 @@ public sealed partial class ViewerWindow : Window
             session = next;
             reading = new();
             EndedOverlay.Visibility = Visibility.Collapsed;
-            Start();
+            Start(SettingsStore.Load());
         }
         catch (Exception error)
         {

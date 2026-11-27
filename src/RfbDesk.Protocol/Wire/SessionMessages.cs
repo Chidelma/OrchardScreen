@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace RfbDesk.Protocol;
 
 public sealed partial class RfbSession
 {
+    private long requested;
+
     private async Task Negotiate(Transport io, CancellationToken ct)
     {
         var banner = await io.Bytes(12, ct);
@@ -31,7 +34,7 @@ public sealed partial class RfbSession
         format = PixelFormat.Parse(init.AsSpan(4));
         DesktopName = Messages.DesktopName(await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct));
         io.TraceRead("ServerInit", start);
-        Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format.Bits}bpp name={DesktopName}");
+        Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format} name={DesktopName}");
         // ViewerInfo (§5.5) is omitted: its byte format is unconfirmed, a guessed one
         // stalls the rekey, and macOS rekeys and streams frames without it.
         await io.Send("SetEncryption(1)", Messages.Encryption1, ct);
@@ -55,14 +58,15 @@ public sealed partial class RfbSession
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         var mode = new Messages.Mode(options.LogicalWidth, options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
         await io.Send("SetDisplayConfiguration", Messages.DisplayConfiguration(mode), ct);
-        await io.Send("SetEncodings", Messages.SetEncodings(), ct);
-        if (!format.Supported)
+        await io.Send("SetEncodings", Messages.SetEncodings(Probe.Encodings), ct);
+        var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
+        if (format.Bits != wanted[4] || !format.Supported)
         {
-            await io.Send("SetPixelFormat", Messages.SetPixelFormat, ct);
-            format = PixelFormat.Parse(Messages.SetPixelFormat.AsSpan(4));
+            await io.Send("SetPixelFormat", wanted, ct);
+            format = PixelFormat.Parse(wanted.AsSpan(4));
         }
         format.Validate();
-        await RequestFullFrame(ct);
+        await RequestUpdate(incremental: false, ct);
         await AutoUpdate(ct);
         ready = true;
     }
@@ -81,8 +85,11 @@ public sealed partial class RfbSession
     private async ValueTask InstallRekey(byte[] data, CancellationToken ct) =>
         Report($"Rekey generation={await io.InstallRekey(data, ct)}");
 
-    private ValueTask RequestFullFrame(CancellationToken ct) =>
-        io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height), ct);
+    private async Task RequestUpdate(bool incremental, CancellationToken ct)
+    {
+        await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height, incremental), ct);
+        Volatile.Write(ref requested, Stopwatch.GetTimestamp());
+    }
 
     private ValueTask AutoUpdate(CancellationToken ct) =>
         io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct);
@@ -90,12 +97,14 @@ public sealed partial class RfbSession
     private async Task ReadServerMessage(CancellationToken ct)
     {
         long start = io.Received;
+        bool fresh = !io.HasPending;
         byte type = (await io.Bytes(1, ct))[0];
+        long arrived = fresh ? io.RecordArrived : Stopwatch.GetTimestamp();
         string label = $"message 0x{type:x2}";
         Count(label);
         switch (type)
         {
-            case 0: await Update(ct); break;
+            case 0: await Update(arrived, ct); break;
             case 2: break; // Bell
             case 0x14:
                 var status = await io.Bytes(3, ct);
@@ -129,13 +138,22 @@ public sealed partial class RfbSession
         io.TraceRead(label, start);
     }
 
-    private async Task Update(CancellationToken ct)
+    private async Task Update(long arrived, CancellationToken ct)
     {
+        long start = io.Received - 1, decode = 0, painted = 0, copied = 0;
         int count = Wire.U16(await io.Bytes(3, ct), 1);
         var regions = new List<Rectangle>();
+        long answered = Volatile.Read(ref requested);
+        // The live Mac answers each request with one update and doesn't stream after 0x09, so
+        // every update asks for the next. Asking before reading the rectangles lets the Mac
+        // encode the next update while this one is received and decoded; the rectangles are read
+        // while the request waits for the writer. Until the first full frame has arrived, ask
+        // afterwards, once it is known whether a full frame is still needed.
+        bool early = Framebuffer.IsComplete && Probe.Poll;
+        Task? next = early ? RequestUpdate(incremental: !Probe.Full, ct) : null;
         for (int i = 0; i < count; i++)
         {
-            long start = io.Received;
+            long rectangle = io.Received;
             var header = await io.Bytes(12, ct);
             var area = Metadata.Bounds(header);
             uint encoding = Wire.U32(header, 8);
@@ -143,7 +161,7 @@ public sealed partial class RfbSession
             Count(name);
             if (encoding == 0xffffff20) // LastRect (-224)
             {
-                io.TraceRead(name, start);
+                io.TraceRead(name, rectangle);
                 break;
             }
             switch (encoding)
@@ -151,10 +169,13 @@ public sealed partial class RfbSession
                 case 0:
                 case 6:
                     Framebuffer.Validate(area);
-                    int length = checked(area.Width * area.Height * 4);
-                    byte[] pixels = encoding == 0 ? await io.Bytes(length, ct)
-                        : inflater.Decode(await Blob32("zlib", length + (length / 100) + 65536, ct), length);
-                    Framebuffer.Paint(area, pixels, format);
+                    int length = checked(area.Width * area.Height * format.BytesPerPixel);
+                    byte[] data = encoding == 0 ? await io.Bytes(length, ct)
+                        : await Blob32("zlib", length + (length / 100) + 65536, ct);
+                    long decoding = Stopwatch.GetTimestamp();
+                    Framebuffer.Paint(area, encoding == 0 ? data : inflater.Decode(data, length), format);
+                    decode += Stopwatch.GetTimestamp() - decoding;
+                    painted += (long)area.Width * area.Height;
                     regions.Add(area);
                     break;
                 case 0x44f:
@@ -171,6 +192,7 @@ public sealed partial class RfbSession
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
                     await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct,
                         ("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height)));
+                    Volatile.Write(ref requested, Stopwatch.GetTimestamp());
                     LayoutChanged?.Invoke(layout);
                     break;
                 case 0x453: _ = Metadata.Keysyms(await Blob16(ct)); break;
@@ -179,9 +201,13 @@ public sealed partial class RfbSession
                 case 0x3f2: // Unrequested media announcement, §8.8.
                     await io.Skip(Wire.U16(await io.Bytes(2, ct)), ct);
                     break;
-                case 1: // Unadvertised CopyRect: two source coordinates.
-                    await io.Skip(4, ct);
-                    Framebuffer.Invalidate(area);
+                case 1: // CopyRect
+                    var source = await io.Bytes(4, ct);
+                    long copying = Stopwatch.GetTimestamp();
+                    Framebuffer.Copy(Wire.U16(source), Wire.U16(source, 2), area);
+                    decode += Stopwatch.GetTimestamp() - copying;
+                    copied += (long)area.Width * area.Height;
+                    regions.Add(area);
                     break;
                 case 16: // ZRLE
                 case 0x3f3: // Bounded rectangle with an unadvertised pixel encoding.
@@ -190,13 +216,16 @@ public sealed partial class RfbSession
                     break;
                 default: throw new InvalidDataException($"Cannot determine rectangle length for {name}, rect {i + 1}/{count}.");
             }
-            io.TraceRead(name, start);
+            io.TraceRead(name, rectangle);
         }
-        // The live Mac answers each request with one update and doesn't stream after 0x09,
-        // so every update asks for the next. The first update can carry only metadata.
-        await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height,
-            incremental: Framebuffer.IsComplete), ct);
-        if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly()));
+        long read = Stopwatch.GetTimestamp();
+        if (next is not null) await next;
+        // The first update can carry only metadata.
+        else if (Probe.Poll || !Framebuffer.IsComplete) await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
+        long delivering = Stopwatch.GetTimestamp();
+        if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly(), arrived));
+        UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),
+            Stopwatch.GetElapsedTime(0, decode), Stopwatch.GetElapsedTime(delivering), io.Received - start, painted, copied, count));
     }
 
     private async ValueTask<byte[]> Blob16(CancellationToken ct) => await io.Bytes(Wire.U16(await io.Bytes(2, ct)), ct);

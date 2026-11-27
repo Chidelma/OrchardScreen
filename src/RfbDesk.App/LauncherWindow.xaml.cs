@@ -16,12 +16,16 @@ public sealed partial class LauncherWindow : Window
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        AppWindow.Resize(new(480, 660));
+        AppWindow.Resize(new(480, 780));
+        QualityChoice.SelectedIndex = SettingsStore.Load().Depth == PixelDepth.Bits16 ? 1 : 0;
+        QualityChoice.SelectionChanged += (_, _) => SettingsStore.Save(SettingsStore.Load() with { Depth = Depth });
         ShowRecent();
         var last = (RecentList.ItemsSource as List<SavedHost>)?.FirstOrDefault();
         if (last != null) Fill(last);
         Activated += FocusFirstStep;
     }
+
+    private PixelDepth Depth => QualityChoice.SelectedIndex == 1 ? PixelDepth.Bits16 : PixelDepth.Bits32;
 
     private void FocusFirstStep(object sender, WindowActivatedEventArgs e)
     {
@@ -122,7 +126,7 @@ public sealed partial class LauncherWindow : Window
 
         var host = new SavedHost(address, port, user, DateTimeOffset.Now);
         if (((App)Application.Current).ActivateViewer(host)) return;
-        var session = new RfbSession(new ConnectionOptions(address, user, port));
+        var session = new RfbSession(new ConnectionOptions(address, user, port, Depth: Depth));
         connecting = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         cancelled = false;
         SetBusy(true);

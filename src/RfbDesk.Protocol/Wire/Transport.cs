@@ -8,6 +8,9 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     private bool closed;
     private ReadOnlyMemory<byte> pending;
     internal long Received { get; private set; }
+    /// <summary>Stopwatch timestamp at which the newest record's length prefix arrived.</summary>
+    internal long RecordArrived { get; private set; }
+    internal bool HasPending => !pending.IsEmpty;
 
     internal async ValueTask ReadAsync(Memory<byte> output, CancellationToken ct)
     {
@@ -20,6 +23,7 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
             {
                 byte[] prefix = new byte[2];
                 await network.ReadExactlyAsync(prefix, ct);
+                RecordArrived = System.Diagnostics.Stopwatch.GetTimestamp();
                 int length = Wire.U16(prefix);
                 RecordLayer.ValidateLength(length);
                 byte[] ciphertext = new byte[length];

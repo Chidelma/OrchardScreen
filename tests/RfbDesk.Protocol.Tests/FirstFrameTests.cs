@@ -63,4 +63,52 @@ public class FirstFrameTests
         Assert.Equal(next, Convert.ToHexString(responses[4]));
         Assert.Equal(next, Convert.ToHexString(responses[5]));
     }
+
+    [Fact(Timeout = 5000)]
+    public async Task OnceCompleteTheNextRequestGoesOutBeforeTheRectanglesAreRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var connection = new TcpClient();
+        await connection.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        var stream = peer.GetStream();
+
+        var rekey = new byte[36];
+        rekey[3] = 1;
+        using var serverRecords = new RecordLayer(new byte[16]);
+        serverRecords.Install(rekey);
+        byte[] init = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000");
+        byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
+        byte[] pixels = Convert.FromHexString("0000000000020001000000003322110066554400");
+        byte[] bootstrap = [..init, ..rekeyHeader, ..rekey];
+        await stream.WriteAsync(bootstrap, ct);
+        await stream.WriteAsync(serverRecords.Encrypt([0, 0, 0, 1, ..pixels]), ct);
+        // The second update's header arrives; its rectangle is held back.
+        await stream.WriteAsync(serverRecords.Encrypt([0, 0, 0, 1]), ct);
+
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        await session.Initialize(new Transport(connection.GetStream(), null), new RecordLayer(new byte[16]), ct);
+        await session.ReadMessageAsync(ct);
+        var second = session.ReadMessageAsync(ct);
+
+        await stream.ReadExactlyAsync(new byte[21], ct);
+        async Task<byte[]> Next()
+        {
+            byte[] prefix = new byte[2];
+            await stream.ReadExactlyAsync(prefix, ct);
+            byte[] ciphertext = new byte[Wire.U16(prefix)];
+            await stream.ReadExactlyAsync(ciphertext, ct);
+            return serverRecords.Decrypt(ciphertext);
+        }
+        for (int i = 0; i < 4; i++) await Next(); // 0x1d, 0x02, full request, 0x09
+        Assert.Equal("03010000000000020001", Convert.ToHexString(await Next()));
+        Assert.Equal("03010000000000020001", Convert.ToHexString(await Next()));
+        Assert.False(second.IsCompleted);
+
+        await stream.WriteAsync(serverRecords.Encrypt(pixels), ct);
+        await second;
+        Assert.True(session.Framebuffer.IsComplete);
+    }
 }

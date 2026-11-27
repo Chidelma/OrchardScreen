@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RfbDesk.Protocol;
 
 namespace RfbDesk.App.Remote;
@@ -19,13 +20,16 @@ internal struct WheelAccumulator
 internal enum InputKind { Key, Move, Pointer, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
+    public long Enqueued { get; init; }
+    public WheelGesture? WheelPress { get; init; }
+
     public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
         new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
 }
 
 // All transitions share one FIFO. Only a consecutive run of moves can collapse.
-internal sealed class InputQueue
+internal sealed class InputQueue(bool measure = false)
 {
     private readonly LinkedList<InputMessage> pending = [];
     private readonly SemaphoreSlim available = new(0);
@@ -34,6 +38,7 @@ internal sealed class InputQueue
     {
         lock (pending)
         {
+            if (measure) message = message with { Enqueued = Stopwatch.GetTimestamp() };
             if (message.Kind == InputKind.Move && pending.Last is { Value.Kind: InputKind.Move } last)
                 last.Value = message;
             else
@@ -44,13 +49,13 @@ internal sealed class InputQueue
         }
     }
 
-    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps)
+    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps, WheelGesture? gesture = null)
     {
         var bit = horizontal ? (steps > 0 ? PointerButtons.ScrollRight : PointerButtons.ScrollLeft) :
             (steps > 0 ? PointerButtons.ScrollUp : PointerButtons.ScrollDown);
         for (int i = 0; i < Math.Abs(steps); i++)
         {
-            Add(InputMessage.Pointer(x, y, held | bit));
+            Add(InputMessage.Pointer(x, y, held | bit) with { WheelPress = gesture });
             Add(InputMessage.Pointer(x, y, held));
         }
     }

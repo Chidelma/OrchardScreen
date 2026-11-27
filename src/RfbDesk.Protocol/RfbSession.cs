@@ -3,15 +3,34 @@ using System.Security.Cryptography;
 
 namespace RfbDesk.Protocol;
 
+// Live Mac (pending a right-click check in the viewer): mask bit 1 is the right button and bit 2
+// the middle one, in Quartz button order, not RFC 6143's X11 order.
 [Flags]
 public enum PointerButtons : byte
 {
-    None = 0, Left = 1, Middle = 2, Right = 4,
+    None = 0, Left = 1, Right = 2, Middle = 4,
     ScrollUp = 8, ScrollDown = 16, ScrollLeft = 32, ScrollRight = 64
 }
 
+/// <summary>One FramebufferUpdate. Latency runs from the moment the request it answers was written to the
+/// arrival of the record holding the update's first byte. Busy runs from that arrival until every rectangle is
+/// read and decoded; Decode is the part of Busy spent inflating, painting and copying. Deliver is the time
+/// FrameUpdated handlers took. Bytes count the decrypted message. Pixels are painted from encoded data;
+/// Copied are moved by CopyRect.</summary>
+public readonly record struct UpdateStats(TimeSpan Latency, TimeSpan Busy, TimeSpan Decode, TimeSpan Deliver,
+    long Bytes, long Pixels, long Copied, int Rectangles);
+
+/// <summary>Live-test knobs for the development CLI. Poll=false stops asking for updates after the first,
+/// relying on AutoFrameBufferUpdate (§8.11). Encodings replaces the advertised list. Full asks
+/// for every update non-incrementally.</summary>
+internal sealed record Experiment(bool Poll = true, int[]? Encodings = null, bool Full = false);
+
+/// <summary>Bits per pixel the Mac sends. Bits16 (RGB 5-6-5) roughly halves the bytes of a frame and the
+/// Mac's encoding time, at the cost of colour banding.</summary>
+public enum PixelDepth { Bits32, Bits16 }
+
 public sealed record ConnectionOptions(string Host, string User, int Port = 5900,
-    int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false);
+    int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false, PixelDepth Depth = PixelDepth.Bits32);
 
 /// <summary>A single connection. Await ConnectAsync, then call ReadMessageAsync serially.
 /// Frame, layout and cursor callbacks run on the reader. Trace callbacks also run on senders.
@@ -38,6 +57,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<FrameUpdate>? FrameUpdated;
     public event Action<DisplayLayout>? LayoutChanged;
     public event Action<CursorShape>? CursorChanged;
+    public event Action<UpdateStats>? UpdateMeasured;
+    internal Experiment Probe { get; set; } = new();
 
     public async Task ConnectAsync(Func<CancellationToken, ValueTask<string?>> password, CancellationToken ct = default)
     {

@@ -14,13 +14,13 @@ public class InputTests
     [Theory]
     [InlineData(PointerButtons.None, "00")]
     [InlineData(PointerButtons.Left, "01")]
-    [InlineData(PointerButtons.Middle, "02")]
-    [InlineData(PointerButtons.Right, "04")]
+    [InlineData(PointerButtons.Right, "02")]
+    [InlineData(PointerButtons.Middle, "04")]
     [InlineData(PointerButtons.ScrollUp, "08")]
     [InlineData(PointerButtons.ScrollDown, "10")]
     [InlineData(PointerButtons.ScrollLeft, "20")]
     [InlineData(PointerButtons.ScrollRight, "40")]
-    [InlineData(PointerButtons.Right | PointerButtons.Left | PointerButtons.ScrollDown, "15")]
+    [InlineData(PointerButtons.Middle | PointerButtons.Left | PointerButtons.ScrollDown, "15")]
     public void PointerEventsCarryButtonStateAndBigEndianPixelCoordinates(PointerButtons buttons, string mask)
     {
         Assert.Equal($"05{mask}1234FEDC", Convert.ToHexString(Messages.PointerEvent(0x1234, 0xfedc, buttons)));

@@ -5,17 +5,19 @@ using RfbDesk.Protocol;
 
 internal static class Program
 {
-    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard]";
+    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]]";
 
-    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard)
+    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard, int Watch,
+        Experiment Experiment)
     {
         internal static Arguments Parse(string[] args)
         {
             if (args.Length == 0 || args[0].StartsWith('-')) throw new ArgumentException(Usage);
-            int port = 5900, width = 1920, height = 1080;
+            int port = 5900, width = 1920, height = 1080, watch = 0;
             string? user = null;
             string output = "out/frame.png";
-            bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false;
+            bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false, push = false, rgb565 = false, full = false;
+            int[]? encodings = null;
             for (int i = 1; i < args.Length; i++)
             {
                 string option = args[i];
@@ -25,6 +27,16 @@ internal static class Program
                     case "--probe-input": probeInput = true; break;
                     case "--probe-clipboard": probeClipboard = true; break;
                     case "--trace": trace = true; break;
+                    case "--push": push = true; break;
+                    case "--rgb565": rgb565 = true; break;
+                    case "--full": full = true; break;
+                    case "--encodings":
+                        try { encodings = Value().Split(',').Select(e => e.StartsWith("0x") ? Convert.ToInt32(e, 16) : int.Parse(e)).ToArray(); }
+                        catch (FormatException) { throw new ArgumentException("Expected --encodings as comma-separated numbers, 0x for hex."); }
+                        break;
+                    case "--watch":
+                        if (!int.TryParse(Value(), out watch) || watch < 1) throw new ArgumentException("Watch seconds must be positive.");
+                        break;
                     case "--challenge-only": challengeOnly = true; break;
                     case "--out": output = Value(); break;
                     case "--user": user = Value(); break;
@@ -45,7 +57,11 @@ internal static class Program
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
             if (probeClipboard && (challengeOnly || probeInput))
                 throw new ArgumentException("--probe-clipboard requires a full session and no other probe.");
-            return new(new(args[0], user, port, width, height, trace), output, challengeOnly, probeInput, probeClipboard);
+            if (watch > 0 && (challengeOnly || probeInput || probeClipboard))
+                throw new ArgumentException("--watch requires a full session and no probe.");
+            if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
+            return new(new(args[0], user, port, width, height, trace, rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32), output, challengeOnly, probeInput, probeClipboard, watch,
+                new(Poll: !push, Encodings: encodings, Full: full));
         }
     }
 
@@ -82,7 +98,7 @@ internal static class Program
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
             Console.CancelKeyPress += interrupt;
-            await using var session = new RfbSession(a.Connection);
+            await using var session = new RfbSession(a.Connection) { Probe = a.Experiment };
             session.Log += Console.Error.WriteLine;
             bool saved = false;
             void SaveFrame(FrameUpdate frame)
@@ -103,6 +119,10 @@ internal static class Program
                 else if (a.ProbeClipboard)
                 {
                     await ClipboardProbe.Run(session, cancel.Token);
+                }
+                else if (a.Watch > 0)
+                {
+                    await UpdateWatch.Run(session, TimeSpan.FromSeconds(a.Watch), cancel.Token);
                 }
                 else
                 {

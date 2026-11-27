@@ -66,4 +66,85 @@ public class FrameTests
         Assert.True(frame.IsComplete);
         Assert.Equal(new byte[] { 0x33, 0x22, 0x11, 255, 0xcc, 0xbb, 0xaa, 255 }, frame.Bgra.Span[..8].ToArray());
     }
+
+    private static readonly PixelFormat Bgrx = new(32, true, false, 255, 255, 255, 16, 8, 0);
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(37)]
+    public void NativePixelsCopyAsOpaqueBgra(int width)
+    {
+        var frame = new Framebuffer(width, 2);
+        var source = new byte[width * 2 * 4];
+        new Random(7).NextBytes(source);
+        frame.Paint(new(0, 0, width, 2), source, Bgrx);
+        Assert.True(frame.IsComplete);
+        var expected = source.ToArray();
+        for (int i = 3; i < expected.Length; i += 4) expected[i] = 255;
+        Assert.Equal(expected, frame.Bgra.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(0, -1)]
+    [InlineData(1, 0)]
+    [InlineData(-1, 0)]
+    public void CopyRectMovesOverlappingAreasLikeAScroll(int dx, int dy)
+    {
+        const int size = 4;
+        var frame = new Framebuffer(size, size);
+        var source = new byte[size * size * 4];
+        for (int i = 0; i < size * size; i++) source[i * 4] = (byte)i;
+        frame.Paint(new(0, 0, size, size), source, Bgrx);
+        // Move the 3x3 block at (1,1) or (0,0) by one pixel, overlapping itself.
+        int sx = dx < 0 || dy < 0 ? 1 : 0, sy = sx;
+        var target = new Rectangle(sx + dx, sy + dy, 3, 3);
+        frame.Copy(sx, sy, target);
+        Assert.True(frame.IsComplete);
+        for (int y = 0; y < 3; y++)
+            for (int x = 0; x < 3; x++)
+                Assert.Equal((byte)((sy + y) * size + sx + x), frame.Bgra.Span[((target.Y + y) * size + target.X + x) * 4]);
+    }
+
+    [Fact]
+    public void CopyRectFromMissingPixelsLeavesTheTargetMissing()
+    {
+        var frame = new Framebuffer(2, 1);
+        frame.Paint(new(0, 0, 1, 1), new byte[4], Bgrx);
+        frame.Copy(1, 0, new(0, 0, 1, 1));
+        frame.Paint(new(1, 0, 1, 1), new byte[4], Bgrx);
+        Assert.False(frame.IsComplete);
+        frame.Copy(1, 0, new(0, 0, 1, 1));
+        Assert.True(frame.IsComplete);
+    }
+
+    [Fact]
+    public void Rgb565PixelsExpandToFullRangeBgra()
+    {
+        var format = PixelFormat.Parse(Messages.SetPixelFormat565.AsSpan(4));
+        format.Validate();
+        var frame = new Framebuffer(3, 1);
+        // White, pure red, and green at half of its 6-bit range (32/63).
+        byte[] pixels = [0xff, 0xff, 0x00, 0xf8, 0x00, 0x04];
+        frame.Paint(new(0, 0, 3, 1), pixels, format);
+        Assert.True(frame.IsComplete);
+        Assert.Equal(new byte[] { 255, 255, 255, 255, 0, 0, 255, 255, 0, 32 * 255 / 63, 0, 255 }, frame.Bgra.ToArray());
+    }
+
+    [Fact]
+    public void Rgb565FastPathMatchesTheGeneralConversionForEveryValue()
+    {
+        var format = PixelFormat.Parse(Messages.SetPixelFormat565.AsSpan(4));
+        Assert.True(format.IsRgb565);
+        var frame = new Framebuffer(256, 256);
+        var pixels = new byte[65536 * 2];
+        for (int v = 0; v < 65536; v++) (pixels[2 * v], pixels[2 * v + 1]) = ((byte)v, (byte)(v >> 8));
+        frame.Paint(new(0, 0, 256, 256), pixels, format);
+        var expected = new byte[4];
+        for (int v = 0; v < 65536; v++)
+        {
+            format.Convert(pixels.AsSpan(2 * v, 2), expected);
+            Assert.Equal(expected, frame.Bgra.Span.Slice(4 * v, 4).ToArray());
+        }
+    }
 }

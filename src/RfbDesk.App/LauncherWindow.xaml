@@ -6,7 +6,7 @@
   <Window.SystemBackdrop>
     <MicaBackdrop />
   </Window.SystemBackdrop>
-  <Grid RowDefinitions="Auto,*">
+  <Grid RowDefinitions="Auto,*,Auto">
     <TitleBar x:Name="AppTitleBar" Title="RfbDesk" />
     <ScrollViewer Grid.Row="1">
       <StackPanel Padding="24,8,24,24" Spacing="12">
@@ -50,5 +50,26 @@
         </ListView>
       </StackPanel>
     </ScrollViewer>
+    <Border Grid.Row="2" Padding="24,12,24,16" BorderThickness="0,1,0,0"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+      <StackPanel Spacing="4">
+        <RadioButtons x:Name="QualityChoice" Header="Color quality">
+          <RadioButton>
+            <TextBlock TextWrapping="Wrap">
+              <Run Text="Full color" />
+              <Run Text=" — best for photos and gradients" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </TextBlock>
+          </RadioButton>
+          <RadioButton>
+            <TextBlock TextWrapping="Wrap">
+              <Run Text="16-bit color" />
+              <Run Text=" — smoother on Wi-Fi, gradients may band" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </TextBlock>
+          </RadioButton>
+        </RadioButtons>
+        <TextBlock Text="Applies to new connections." Style="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+      </StackPanel>
+    </Border>
   </Grid>
 </Window>

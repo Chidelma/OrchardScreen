@@ -11,10 +11,13 @@ internal sealed class DirtyBatch : IDisposable
     public readonly record struct Patch(Rectangle Area, int Offset);
     public Patch[] Patches { get; }
     public byte[] Pixels { get; }
+    public int ByteCount { get; }
+    public BatchTiming Timing { get; set; }
 
     private DirtyBatch(Patch[] patches, int length)
     {
         Patches = patches;
+        ByteCount = length;
         Pixels = ArrayPool<byte>.Shared.Rent(length);
     }
 

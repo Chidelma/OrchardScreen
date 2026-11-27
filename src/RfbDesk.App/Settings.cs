@@ -1,12 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RfbDesk.App.Remote;
+using RfbDesk.Protocol;
 
 namespace RfbDesk.App;
 
 /// <summary>Viewer preferences shared by every Mac.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
-    ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true);
+    ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true, bool PerfLog = false,
+    PixelDepth Depth = PixelDepth.Bits32);
 
 [JsonSerializable(typeof(Settings))]
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
@@ -15,8 +17,9 @@ internal sealed partial class SettingsJson : JsonSerializerContext;
 /// <summary>%LOCALAPPDATA%\RfbDesk\settings.json.</summary>
 public static class SettingsStore
 {
-    private static readonly string Path = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RfbDesk", "settings.json");
+    internal static readonly string Folder = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RfbDesk");
+    private static readonly string Path = System.IO.Path.Combine(Folder, "settings.json");
 
     public static Settings Load()
     {

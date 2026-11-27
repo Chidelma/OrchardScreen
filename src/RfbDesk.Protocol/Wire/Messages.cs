@@ -45,9 +45,12 @@ internal static class Messages
         return b;
     }
 
-    internal static byte[] SetEncodings()
+    // RFC 6143 §7.5.2: in order of preference.
+    internal static readonly int[] Encodings = [1, 6, 0, 0x44f, 0x450, 0x451, 0x453, 0x455, 0x456];
+
+    internal static byte[] SetEncodings(int[]? replacement = null)
     {
-        int[] encodings = [6, 0, 0x44f, 0x450, 0x451, 0x453, 0x455, 0x456];
+        int[] encodings = replacement ?? Encodings;
         byte[] b = new byte[4 + 4 * encodings.Length];
         b[0] = 2;
         Wire.Put16(b, 2, encodings.Length);
@@ -96,4 +99,6 @@ internal static class Messages
     }
 
     internal static byte[] SetPixelFormat => [0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0];
+    // Little-endian RGB 5-6-5.
+    internal static byte[] SetPixelFormat565 => [0, 0, 0, 0, 16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0];
 }

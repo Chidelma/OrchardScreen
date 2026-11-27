@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="RfbDesk.Protocol.Tests" />
+    <InternalsVisibleTo Include="rfbdesk-cli" />
   </ItemGroup>
 </Project>
