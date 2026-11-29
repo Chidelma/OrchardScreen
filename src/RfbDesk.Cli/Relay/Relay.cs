@@ -10,11 +10,11 @@ using RfbDesk.Protocol;
 // account's password, so it can only observe the owner's own sessions.
 internal sealed class Relay(IPEndPoint upstream, string user, string password, Capture capture, RSA rsa, int iterations = 50_000)
 {
-    internal const string Usage = "rfbdesk-cli relay --listen <ip:port> --upstream <ip:port> --user <name> --capture <file.jsonl>";
+    internal const string Usage = "rfbdesk-cli relay --listen <ip:port> --upstream <ip:port> --user <name> --capture <file.jsonl> [--media-keys <file.jsonl>]";
     internal static async Task<int> Run(string[] args, Func<CancellationToken, ValueTask<string?>> getPassword)
     {
         IPEndPoint? listen = null, upstream = null;
-        string? user = null, path = null;
+        string? user = null, path = null, keyPath = null;
         for (int i = 0; i < args.Length; i++)
         {
             string option = args[i];
@@ -25,6 +25,7 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
                 case "--upstream": upstream = IPEndPoint.Parse(Value()); break;
                 case "--user": user = Value(); break;
                 case "--capture": path = Value(); break;
+                case "--media-keys": keyPath = Value(); break;
                 default: throw new ArgumentException($"Unknown option {option}. {Usage}");
             }
         }
@@ -36,7 +37,7 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
         string password = await getPassword(cancel.Token) ?? throw new OperationCanceledException("No password.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        using var capture = new Capture(path);
+        using var capture = new Capture(path, keyPath);
         using var rsa = LoadKey(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "relay-rsa.pem"));
         var relay = new Relay(upstream, user, password, capture, rsa);
         var listener = new TcpListener(listen);

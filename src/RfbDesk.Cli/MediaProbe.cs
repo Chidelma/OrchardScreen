@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RfbDesk.Protocol;
 
 internal static class MediaProbe
@@ -5,6 +6,23 @@ internal static class MediaProbe
     internal static async Task Run(RfbSession session, string? dump, TimeSpan duration, CancellationToken ct)
     {
         FileStream? packets = null;
+        // Without media, or once it ends, the session is back on framebuffer updates: time the first full frame.
+        long ended = 0;
+        var resumed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.FrameUpdated += update =>
+        {
+            long since = Volatile.Read(ref ended);
+            if (since != 0 && update.Framebuffer.IsComplete) resumed.TrySetResult(Stopwatch.GetElapsedTime(since));
+        };
+        async Task ReportResumed(string after)
+        {
+            try
+            {
+                var elapsed = await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Console.WriteLine($"Framebuffer resumed: full frame {elapsed.TotalMilliseconds:0} ms after {after}");
+            }
+            catch (TimeoutException) { Console.WriteLine($"Framebuffer did not resume within 5 seconds after {after}"); }
+        }
         var negotiated = new TaskCompletionSource<MediaSession>(TaskCreationOptions.RunContinuationsAsynchronously);
         session.MediaStarted += media =>
         {
@@ -15,6 +33,7 @@ internal static class MediaProbe
             }
             void Changed(MediaState state)
             {
+                if (state is MediaState.Unavailable or MediaState.Failed) Interlocked.CompareExchange(ref ended, Stopwatch.GetTimestamp(), 0);
                 if (state != MediaState.Negotiating) negotiated.TrySetResult(media);
             }
             media.StateChanged += Changed;
@@ -35,7 +54,11 @@ internal static class MediaProbe
             try { media = await ready; }
             catch (TimeoutException) { throw new IOException("Media negotiation did not complete within 10 seconds."); }
             if (media.State == MediaState.Unavailable)
-                throw new IOException("The media announcement carries no ports; another viewer may hold the Mac's media session.");
+            {
+                Console.WriteLine("The media announcement carries no ports; another viewer may hold the Mac's media session.");
+                await ReportResumed("the announcement");
+                return;
+            }
             if (media.State == MediaState.Failed)
                 throw new IOException("Media negotiation failed.");
 
@@ -47,19 +70,25 @@ internal static class MediaProbe
             var strips = new SortedDictionary<int, (long Pictures, long Bytes)>();
             try
             {
-                await foreach (var picture in media.Video.ReadAllAsync())
+                try
                 {
-                    pictures?.Write(picture.Data);
-                    var count = strips.GetValueOrDefault(picture.Strip);
-                    strips[picture.Strip] = (count.Pictures + 1, count.Bytes + picture.Data.Length);
+                    await foreach (var picture in media.Video.ReadAllAsync())
+                    {
+                        pictures?.Write(picture.Data);
+                        var count = strips.GetValueOrDefault(picture.Strip);
+                        strips[picture.Strip] = (count.Pictures + 1, count.Bytes + picture.Data.Length);
+                    }
                 }
-                if (!stop.IsCancellationRequested) await reader;
+                catch (IOException e) { Console.WriteLine($"Media failed: {e.Message}"); }
+                if (reader.IsCompleted) await reader;
                 ct.ThrowIfCancellationRequested();
+                await ReportResumed("media ended");
             }
             finally
             {
                 media.Dispose();
                 Console.WriteLine(media.Stats);
+                Console.WriteLine($"RTCP received={media.Rtcp.Received} sent={media.Rtcp.Sent}");
                 foreach (var (strip, count) in strips)
                     Console.WriteLine($"  Strip {strip}: {count.Pictures} pictures, {count.Bytes} B");
             }

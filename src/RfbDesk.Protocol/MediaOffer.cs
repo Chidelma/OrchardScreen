@@ -16,14 +16,16 @@ internal static class MediaOffer
     private const string Version = "2260.15.1";
     private const string OsBuild = "26B131";
 
-    internal static byte[] Create(MediaOfferKeys keys)
+    /// <summary>VideoSsrc is this viewer's own video SSRC: the Mac takes RTCP from it.</summary>
+    internal static byte[] Create(MediaOfferKeys keys, out uint videoSsrc)
     {
         ulong ticks = (ulong)(DateTime.UtcNow - NtpEpoch).Ticks;
         ulong seconds = ticks / TimeSpan.TicksPerSecond;
         ulong fraction = ((ticks % TimeSpan.TicksPerSecond) << 32) / TimeSpan.TicksPerSecond;
         byte[] ssrcs = RandomNumberGenerator.GetBytes(8);
+        videoSsrc = Wire.U32(ssrcs, 4);
         return Build(keys, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            Wire.U32(ssrcs), Wire.U32(ssrcs, 4), (seconds << 32) | fraction);
+            Wire.U32(ssrcs), videoSsrc, (seconds << 32) | fraction);
     }
 
     internal static byte[] Build(MediaOfferKeys keys, Guid session, Guid audioCallId, Guid videoCallId,

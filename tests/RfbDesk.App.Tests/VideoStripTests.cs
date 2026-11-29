@@ -10,6 +10,27 @@ public class VideoStripTests
         [(16, 128, 128), (235, 128, 128), (81, 90, 240), (145, 54, 34)];
 
     [Fact]
+    public void FeedAcknowledgesEachDecodedPictureBeforePresentation()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        var units = ReadStrips();
+        var first = units[0];
+        var second = units[1] with { Strip = first.Strip };
+        var invalid = second with { Don = 2, Data = [] };
+        var acknowledged = new List<VideoAccessUnit>();
+
+        foreach (var unit in new[] { first, second })
+        {
+            var strip = VideoFeed.DecodePicture(decoder, unit, acknowledged.Add);
+            using var picture = strip?.Picture;
+            Assert.NotNull(picture);
+        }
+        Assert.Null(VideoFeed.DecodePicture(decoder, invalid, acknowledged.Add));
+        Assert.Equal([first, second], acknowledged);
+    }
+
+    [Fact]
     public unsafe void DecodeReturnsEachLossless444StripImmediately()
     {
         RequireFFmpeg();
@@ -42,7 +63,7 @@ public class VideoStripTests
         using var decoder = new HevcDecoder();
         using var gpu = new FrameRenderer(DriverType.Warp);
         using var canvas = new VideoCanvas();
-        canvas.Resize(gpu, 64, 60);
+        canvas.Resize(gpu, 64, 60, 16);
         var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
         byte[] Draw(Viewport viewport) =>
             RenderTests.ReadPixels(gpu, viewport, target => gpu.DrawYuv(target, canvas, viewport));
@@ -50,11 +71,13 @@ public class VideoStripTests
         AssertBlack(Draw(view));
         foreach (var au in ReadStrips())
         {
+            Assert.False(canvas.Complete);
             using var picture = decoder.Decode(au);
             Assert.NotNull(picture);
-            canvas.Apply(gpu, au.Strip, picture);
-            canvas.Apply(gpu, 4, picture); // This strip lies entirely below row 59.
+            Assert.True(canvas.Apply(gpu, au.Strip, picture));
+            Assert.True(canvas.Apply(gpu, 4, picture)); // This strip lies entirely below row 59.
         }
+        Assert.True(canvas.Complete);
         var image = Draw(view);
         for (int row = 0; row < 60; row++)
         {

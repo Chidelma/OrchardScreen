@@ -23,6 +23,13 @@ internal sealed class RenderLoop : IDisposable
     private nint published;
     private bool closed;
     private int width, height, layout, dimensions;
+    // Guarded by inbox. The feed of the media session being shown, and one that stopped and waits for
+    // the render thread to dispose it.
+    private VideoFeed? feed, endedFeed;
+    private MediaSession? video, subscribed;
+    // Guarded by inbox. The framebuffer from before video: after video ends, its last picture stays on
+    // screen until a framebuffer RfbSession started afresh is complete.
+    private Framebuffer? staleFramebuffer;
     private SurfaceSize surface;
     private ScaleMode mode;
     private double panX, panY;
@@ -38,7 +45,9 @@ internal sealed class RenderLoop : IDisposable
         thread = new Thread(Run) { Name = "RfbDesk D3D11", IsBackground = true };
         session.FrameUpdated += Frame;
         session.LayoutChanged += Layout;
+        session.MediaStarted += Media;
         thread.Start();
+        if (session.Media is { } media) Media(media);
     }
 
     public void SetSurface(SurfaceSize size, ScaleMode scale, double x, double y)
@@ -69,6 +78,44 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
+    // Raised on the session reader. Video shows once the canvas holds every strip.
+    private void Media(MediaSession media)
+    {
+        lock (inbox)
+        {
+            if (closed || subscribed is not null || media.State is MediaState.Unavailable or MediaState.Failed) return;
+            subscribed = video = media;
+            staleFramebuffer = session.Framebuffer;
+            feed = new VideoFeed(media, () => changed.Set());
+            media.StateChanged += VideoStateChanged;
+            // A failure raised before the subscription was missed.
+            if (media.State == MediaState.Failed) EndVideo();
+        }
+    }
+
+    // Raised on whichever thread stopped media, possibly the render thread itself.
+    private void VideoStateChanged(MediaState state)
+    {
+        if (state != MediaState.Failed) return;
+        lock (inbox)
+        {
+            if (!closed && video is not null) EndVideo();
+        }
+    }
+
+    private void EndVideo()
+    {
+        (endedFeed, feed, video) = (feed, null, null);
+        changed.Set();
+    }
+
+    private void StopVideo(string reason)
+    {
+        MediaSession? current;
+        lock (inbox) current = video;
+        current?.Stop(reason);
+    }
+
     private void Frame(FrameUpdate update)
     {
         var fb = update.Framebuffer;
@@ -78,6 +125,8 @@ internal sealed class RenderLoop : IDisposable
             if (closed || (width, height) != (fb.Width, fb.Height)) batch.Dispose();
             else
             {
+                // On the reader, like every Framebuffer change.
+                if (staleFramebuffer is not null && fb != staleFramebuffer && fb.IsComplete) staleFramebuffer = null;
                 pending.Add(batch);
                 if (perf is not null)
                 {
@@ -115,6 +164,9 @@ internal sealed class RenderLoop : IDisposable
         FrameRenderer? gpu = null;
         CompositionTarget? target = null;
         CpuFrameSource? source = null;
+        // Exists from the first picture taken until it can be replaced: by the framebuffer once video has
+        // ended and the framebuffer is fresh (or video never filled it), or by nothing on a resize.
+        VideoCanvas? canvas = null;
         int sourceDimensions = -1, sourceLayout = -1;
         // The shadow can collect batches across several Ready wakes before one Present.
         List<BatchTiming>? toPresent = perf is null ? null : [];
@@ -160,6 +212,8 @@ internal sealed class RenderLoop : IDisposable
 
                     Viewport view;
                     int generation, sizeGeneration;
+                    VideoFeed? frames, ended;
+                    bool fresh;
                     lock (inbox)
                     {
                         if (closed) break;
@@ -168,9 +222,19 @@ internal sealed class RenderLoop : IDisposable
                         ResetPending();
                         view = Viewport.Create(surface, width, height, mode, panX, panY);
                         (generation, sizeGeneration) = (layout, dimensions);
+                        (ended, endedFeed, frames) = (endedFeed, null, feed);
+                        fresh = staleFramebuffer is null;
+                    }
+                    ended?.Dispose();
+                    if (canvas is not null && frames is null && (fresh || !canvas.Complete))
+                    {
+                        canvas.Dispose();
+                        canvas = null;
                     }
                     if (sourceDimensions != sizeGeneration)
                     {
+                        canvas?.Dispose();
+                        canvas = null;
                         source?.Dispose();
                         source = new(view.FrameWidth, view.FrameHeight);
                         dirty.Clear();
@@ -209,6 +273,35 @@ internal sealed class RenderLoop : IDisposable
                     }
                     else target.Resize(gpu, view.Surface);
 
+                    if (frames is not null)
+                    {
+                        var pictures = frames.Take();
+                        bool reshaped = false;
+                        try
+                        {
+                            // Created before any GPU call, so a lost device knows pictures were consumed.
+                            if (pictures.Count > 0) canvas ??= new VideoCanvas();
+                            foreach (var strip in pictures)
+                            {
+                                var picture = strip.Picture;
+                                // The canvas keeps the framebuffer's aspect at the pictures' width;
+                                // padding rows below it are dropped.
+                                if (canvas!.Width == 0)
+                                    canvas.Resize(gpu, picture.Width,
+                                        (int)Math.Round((double)view.FrameHeight * picture.Width / view.FrameWidth), picture.Height);
+                                if (!canvas.Apply(gpu, strip.Strip, picture))
+                                {
+                                    reshaped = true;
+                                    break;
+                                }
+                                toPresent?.Add(new(strip.Decoded, strip.Arrived));
+                            }
+                        }
+                        finally { foreach (var strip in pictures) strip.Picture.Dispose(); }
+                        // Unchanged strips are never resent, so a canvas of another shape cannot be refilled.
+                        if (reshaped) StopVideo("The video picture size changed.");
+                    }
+
                     needsPresent = true;
                     if (!hasPermit)
                     {
@@ -235,7 +328,8 @@ internal sealed class RenderLoop : IDisposable
                         perf?.Uploaded(uploaded);
                         dirty.Clear();
                     }
-                    gpu.Draw(target.Target, source.View!, view);
+                    if (canvas is { Complete: true }) gpu.DrawYuv(target.Target, canvas, view);
+                    else gpu.Draw(target.Target, source.View!, view);
                     long presentStart = perf is null ? 0 : Stopwatch.GetTimestamp();
                     target.Chain.Present(1, PresentFlags.None).CheckError();
                     perf?.Presented(toPresent!, presentStart, Stopwatch.GetTimestamp());
@@ -249,6 +343,13 @@ internal sealed class RenderLoop : IDisposable
                     target?.Dispose();
                     target = null;
                     source?.Dispose();
+                    if (canvas is not null)
+                    {
+                        // Unchanged strips are never resent, so the lost canvas cannot be rebuilt.
+                        canvas.Dispose();
+                        canvas = null;
+                        StopVideo("The graphics device was reset.");
+                    }
                     gpu.Dispose();
                     gpu = null;
                     dirty.Clear();
@@ -272,6 +373,7 @@ internal sealed class RenderLoop : IDisposable
             Publish(0);
             target?.Dispose();
             source?.Dispose();
+            canvas?.Dispose();
             gpu?.Dispose();
         }
     }
@@ -282,6 +384,7 @@ internal sealed class RenderLoop : IDisposable
     {
         session.FrameUpdated -= Frame;
         session.LayoutChanged -= Layout;
+        session.MediaStarted -= Media;
         lock (inbox)
         {
             closed = true;
@@ -290,6 +393,9 @@ internal sealed class RenderLoop : IDisposable
             stop.Set();
         }
         thread.Join();
+        if (subscribed is not null) subscribed.StateChanged -= VideoStateChanged;
+        feed?.Dispose();
+        endedFeed?.Dispose();
         changed.Dispose();
         stop.Dispose();
     }

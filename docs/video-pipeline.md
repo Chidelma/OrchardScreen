@@ -8,7 +8,7 @@ The Mac changes the top half of a 1920×1080 screen.
 
 1. UDP 5901 receives SRTP packets for strips 0 and 1 only; unchanged strips are not sent.
 2. The receive thread authenticates and decrypts them (`SrtpReceiver`), rebuilds NAL units (`HevcDepacketizer`), orders them by DON (`DonOrder`), and closes each strip's access unit at its marker packet.
-3. The decode thread feeds both access units, in order, to one HEVC decoder. Each yields one 1920×272 YUV 4:4:4 picture immediately, since the stream has no reordering.
+3. The decode thread feeds both access units, in order, to one HEVC decoder. Each yields one 1920×272 YUV 4:4:4 picture immediately. The viewer acknowledges each successfully decoded strip by its DON so the Mac can use it as a reference for later pictures.
 4. The render thread copies each picture into a resident full-screen YUV canvas at `y = strip × 272`, clipped to 1080 rows. A pixel shader converts full-range BT.709 to RGB while drawing, and the frame is presented.
 
 ## Decoder measurements
@@ -40,7 +40,9 @@ The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. 
 | Canvas | Resident full-screen texture sized to the backing size from `0x451`, three `R8` planes in software, filled per strip and clipped | Unsent strips keep their last content; padding rows never reach the screen |
 | Colour | Shader with full-range BT.709 (the SPS VUI), Y/U/V zero point 128/255 | Matches the stream; one draw pass |
 | Threads | Receive thread → bounded channel of access units → decode thread → render inbox; the render thread copies every decoded strip at once, then presents | Decode jitter cannot overflow the socket buffer; decoded frames are released immediately |
-| Fallback | No ports in the announcement, no answer, no UDP, or unrecoverable decode errors: stay on (or return to) the RFB framebuffer path on the same TCP session | The viewer stays usable when another viewer holds the media path |
+| Video feedback | Send a receiver report every second and a separate rate-control report every 50 ms after video arrives. Send picture acknowledgements from the decode path. All three share the video SRTCP sender and port. | The Mac receives link measurements and learns which strip pictures the decoder can reference, including pictures superseded before presentation |
+| Framebuffer requests | Stop while media is active; on fallback, request a full frame | Matches the native client; the Mac keeps pushing cursor shapes |
+| Fallback | No ports in the announcement, no answer, a decode error, a dropped picture, a display size change or a lost graphics device: return to the RFB framebuffer path on the same TCP session | Until loss recovery and re-offers exist, video after any of these would show wrong or stale strips |
 
 From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless; audio is a later step).
 

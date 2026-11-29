@@ -153,7 +153,8 @@ public sealed partial class ViewerWindow : Window
         }
         ReconnectButton.IsEnabled = false;
         ReconnectBusy.IsActive = true;
-        var next = new RfbSession(new ConnectionOptions(host.Host, host.User, host.Port, Depth: SettingsStore.Load().Depth));
+        var settings = SettingsStore.Load();
+        var next = new RfbSession(new ConnectionOptions(host.Host, host.User, host.Port, Depth: settings.Depth, Media: settings.Video));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {

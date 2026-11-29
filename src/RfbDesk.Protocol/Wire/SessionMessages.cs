@@ -10,6 +10,8 @@ namespace RfbDesk.Protocol;
 public sealed partial class RfbSession
 {
     private long requested;
+    private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
+    private bool resizing; // On the reader while it stops media for a resize whose requests it sends itself.
     private readonly byte[] headerScratch = new byte[16];
     private readonly byte[] pixelScratch = new byte[65536];
     private readonly byte[] compressedScratch = new byte[65536];
@@ -65,9 +67,7 @@ public sealed partial class RfbSession
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         var mode = new Messages.Mode(options.LogicalWidth, options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
         await io.Send("SetDisplayConfiguration", Messages.DisplayConfiguration(mode), ct);
-        var encodings = Probe.Encodings ?? Messages.Encodings;
-        if (options.Media) encodings = [0x3f2, .. encodings.Where(e => e != 0x3f2)];
-        await io.Send("SetEncodings", Messages.SetEncodings(encodings), ct);
+        await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
         if (format.Bits != wanted[4] || !format.Supported)
         {
@@ -110,13 +110,24 @@ public sealed partial class RfbSession
                 }
             }
             media = created;
+            created.StateChanged += state =>
+            {
+                if (state == MediaState.Failed && !disposed && !resizing) _ = ResumeFramebuffer();
+            };
             if (created.State == MediaState.Negotiating) offer = created.CreateOffer();
         }
         try
         {
             if (bindError is not null) Report($"Media UDP bind failed: {bindError}");
             MediaStarted?.Invoke(created);
-            if (offer is null || created.IsDisposed) return;
+            // No ports or no sockets: framebuffer updates need 0x3f2 withdrawn, as after media.
+            if (offer is null)
+            {
+                await ResumeFramebuffer();
+                return;
+            }
+            // A subscriber may already have stopped media.
+            if (created.State != MediaState.Negotiating) return;
             await io.Send("MediaStreamOptions", offer, ct);
             created.OfferSent(Stopwatch.GetTimestamp());
         }
@@ -125,6 +136,29 @@ public sealed partial class RfbSession
             if (offer is not null) CryptographicOperations.ZeroMemory(offer);
         }
     }
+
+    /// <summary>Back on the framebuffer path after media fails or stops. While 0x3f2 stays advertised the Mac
+    /// answers framebuffer requests with metadata only, so first advertise the list without it, then ask
+    /// for a full frame, which restarts the request-per-update cycle. Live 2026-11-29: the full frame came
+    /// 770 ms after media ended. The pixels from before video are stale, so the reader
+    /// starts a fresh framebuffer that is complete again only once the full frame has covered it.
+    /// A closed session surfaces its error on the reader.</summary>
+    private async Task ResumeFramebuffer()
+    {
+        Volatile.Write(ref resync, 1);
+        try
+        {
+            await io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
+            await AutoUpdate(CancellationToken.None);
+            await RequestUpdate(incremental: false, CancellationToken.None);
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            Report($"Resuming framebuffer updates failed: {e.Message}");
+        }
+    }
+
+    private int[] Encodings => [.. (Probe.Encodings ?? Messages.Encodings).Where(e => e != 0x3f2)];
 
     private async Task<byte[]> FirstRekey(CancellationToken ct)
     {
@@ -201,12 +235,16 @@ public sealed partial class RfbSession
         int count = Wire.U16(headerScratch, 1);
         var regions = new List<Rectangle>(Math.Min(count, 64));
         long answered = Volatile.Read(ref requested);
+        if (Interlocked.Exchange(ref resync, 0) != 0) framebuffer = new(Framebuffer.Width, Framebuffer.Height);
         // The live Mac answers each request with one update and doesn't stream after 0x09, so
         // every update asks for the next. Asking before reading the rectangles lets the Mac
         // encode the next update while this one is received and decoded; the rectangles are read
         // while the request waits for the writer. Until the first full frame has arrived, ask
         // afterwards, once it is known whether a full frame is still needed.
-        bool early = Framebuffer.IsComplete && Probe.Poll;
+        // While video arrives over media, the Mac still pushes cursor and layout rectangles unasked,
+        // as it does for the native client, so framebuffer requests stop.
+        bool video = media is { State: MediaState.Active };
+        bool early = Framebuffer.IsComplete && Probe.Poll && !video;
         Task? next = early ? RequestUpdate(incremental: !Probe.Full, ct) : null;
         for (int i = 0; i < count; i++)
         {
@@ -236,12 +274,23 @@ public sealed partial class RfbSession
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
                     var layout = Metadata.Layout(await Blob16(ct), area);
+                    bool resume = false;
                     if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
                     {
                         framebuffer = new(layout.Width, layout.Height);
                         regions.Clear();
+                        // The Mac stops video after a resize until it gets a new offer (§10.9), which
+                        // this client does not send yet. The requests below resume the framebuffer.
+                        if (media is { State: MediaState.Active } resized)
+                        {
+                            resizing = true;
+                            try { resized.Stop("The Mac's display size changed."); }
+                            finally { resizing = false; }
+                            resume = true;
+                        }
                     }
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
+                    if (resume) await io.Send("SetEncodings", Messages.SetEncodings(Encodings), ct);
                     await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct,
                         ("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height)));
                     Volatile.Write(ref requested, Stopwatch.GetTimestamp());
@@ -274,8 +323,9 @@ public sealed partial class RfbSession
         }
         long read = Stopwatch.GetTimestamp();
         if (next is not null) await next;
-        // The first update can carry only metadata.
-        else if (Probe.Poll || !Framebuffer.IsComplete) await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
+        // The first update can carry only metadata. Media that started during this update needs no
+        // request; media that stopped during it has sent its own.
+        else if (!video && media is not { State: MediaState.Active } && (Probe.Poll || !Framebuffer.IsComplete)) await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
         long delivering = Stopwatch.GetTimestamp();
         if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly(), arrived));
         UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),

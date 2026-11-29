@@ -126,7 +126,7 @@ public sealed partial class LauncherWindow : Window
 
         var host = new SavedHost(address, port, user, DateTimeOffset.Now);
         if (((App)Application.Current).ActivateViewer(host)) return;
-        var session = new RfbSession(new ConnectionOptions(address, user, port, Depth: Depth));
+        var session = new RfbSession(new ConnectionOptions(address, user, port, Depth: Depth, Media: SettingsStore.Load().Video));
         connecting = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         cancelled = false;
         SetBusy(true);

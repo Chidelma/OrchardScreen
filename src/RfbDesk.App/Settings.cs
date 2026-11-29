@@ -8,7 +8,7 @@ namespace RfbDesk.App;
 /// <summary>Viewer preferences shared by every Mac.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
     ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true, bool PerfLog = false,
-    PixelDepth Depth = PixelDepth.Bits32);
+    PixelDepth Depth = PixelDepth.Bits32, bool Video = true);
 
 [JsonSerializable(typeof(Settings))]
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]

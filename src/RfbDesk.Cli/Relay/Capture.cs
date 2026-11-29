@@ -4,8 +4,10 @@ using RfbDesk.Protocol;
 // JSON Lines record of a relay session. Authentication packets are logged by length only. SRTP key
 // blobs in a MediaStreamOptions offer (§10.3) are zeroed, along with any later copy of them, so the
 // capture shows the offer's structure but cannot decrypt the media. Records up to SmallRecord bytes are
-// always logged in full; larger ones only until the direction's HexBudget is spent.
-internal sealed class Capture(string path) : IDisposable
+// always logged in full; larger ones only until the direction's HexBudget is spent. With a key file,
+// each offer's key blobs are also written there, labelled, so a packet capture of that session can be
+// decrypted; the JSON Lines capture stays redacted.
+internal sealed class Capture(string path, string? keyPath = null) : IDisposable
 {
     internal const int KeyLength = 46;
     private const int SmallRecord = 4096;
@@ -52,14 +54,18 @@ internal sealed class Capture(string path) : IDisposable
     {
         if (body.Length < 0x80 || body[0] != 0x1c || body[1] != 0) return;
         int audio = Wire.U16(body, 0x0a), video1 = Wire.U16(body, 0x0c), video2 = Wire.U16(body, 0x0e);
-        List<int> offsets = [0x24, 0x52];
+        List<(string Label, int Offset)> offsets = [("audio key1", 0x24), ("audio key2", 0x52)];
         int p = 0x80 + audio;
-        offsets.AddRange([p, p + KeyLength]);
+        offsets.AddRange([("video1 key1", p), ("video1 key2", p + KeyLength)]);
         p += 2 * KeyLength + video1;
-        if (video2 > 0) offsets.AddRange([p, p + KeyLength]);
-        foreach (int offset in offsets)
+        if (video2 > 0) offsets.AddRange([("video2 key1", p), ("video2 key2", p + KeyLength)]);
+        foreach (var (label, offset) in offsets)
             if (offset + KeyLength <= body.Length && body.Slice(offset, KeyLength).IndexOfAnyExcept((byte)0) >= 0)
+            {
                 keys.Add(body.Slice(offset, KeyLength).ToArray());
+                if (keyPath is not null)
+                    File.AppendAllText(keyPath, $"{{\"t\":\"{DateTimeOffset.Now:O}\",\"key\":\"{label}\",\"hex\":\"{Convert.ToHexStringLower(body.Slice(offset, KeyLength))}\"}}\n");
+            }
     }
 
     private void Redact(Span<byte> body)

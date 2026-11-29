@@ -14,6 +14,8 @@ Observed on 2026-11-29 on one Mac (macOS 26, Apple silicon): the native Screen S
 
 In Standard mode the client advertises the same list without `0x3f2`, and none of the above happens.
 
+After the answer the native client sends no further `FramebufferUpdateRequest`. The Mac still sends `0x450` cursor rectangles and `0x14` status messages unasked. The client's steady `0x10` messages during that time are its encrypted input events (§8.2).
+
 ## `0x3f2` rectangles
 
 Both are single-rectangle FramebufferUpdates with `x = y = w = h = 0` and encoding `0x3f2`, followed by `u16 payload_len || payload`.

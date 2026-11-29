@@ -22,11 +22,13 @@ internal sealed class SrtpReceiver : IDisposable
 
     /// <summary>Authenticates and decrypts an SRTP packet. Returns the plaintext packet without its tag,
     /// or null when the tag does not match or the packet repeats one already accepted.</summary>
-    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet) => UnprotectRtp(packet, out _);
+    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet) => UnprotectRtp(packet, out _, out _);
 
-    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet, out bool authenticated)
+    /// <summary>Index is the packet's 48-bit SRTP index, ROC || seq, once accepted.</summary>
+    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet, out bool authenticated, out ulong index)
     {
         authenticated = false;
+        index = 0;
         int header = RtpHeaderLength(packet);
         if (header < 0 || packet.Length < header + TagLength) return null;
         uint ssrc = Wire.U32(packet, 8);
@@ -45,7 +47,7 @@ internal sealed class SrtpReceiver : IDisposable
         }
         if (roc is not uint found) return null;
         authenticated = true;
-        ulong index = ((ulong)found << 16) | seq;
+        index = ((ulong)found << 16) | seq;
         if (stream is null) streams[ssrc] = new(index);
         else if (!stream.Accept(index)) return null;
         var plain = body.ToArray();
@@ -116,7 +118,7 @@ internal sealed class SrtpReceiver : IDisposable
     }
 
     /// <summary>Session keys for one of SRTP (labels 0–2) or SRTCP (labels 3–5).</summary>
-    private sealed class Session : IDisposable
+    internal sealed class Session : IDisposable
     {
         private readonly Aes cipher = Aes.Create();
         private readonly IncrementalHash hmac;
@@ -133,11 +135,18 @@ internal sealed class SrtpReceiver : IDisposable
 
         internal bool Verify(ReadOnlySpan<byte> authenticated, ReadOnlySpan<byte> trailer, ReadOnlySpan<byte> tag)
         {
+            Span<byte> mac = stackalloc byte[TagLength];
+            Sign(authenticated, trailer, mac);
+            return CryptographicOperations.FixedTimeEquals(mac, tag);
+        }
+
+        internal void Sign(ReadOnlySpan<byte> authenticated, ReadOnlySpan<byte> trailer, Span<byte> tag)
+        {
             hmac.AppendData(authenticated);
             hmac.AppendData(trailer);
             Span<byte> mac = stackalloc byte[20];
             hmac.GetHashAndReset(mac);
-            return CryptographicOperations.FixedTimeEquals(mac[..TagLength], tag);
+            mac[..TagLength].CopyTo(tag);
         }
 
         /// <summary>IV = (salt &lt;&lt; 16) XOR (SSRC &lt;&lt; 64) XOR (index &lt;&lt; 16).</summary>
@@ -189,4 +198,35 @@ internal sealed class SrtpReceiver : IDisposable
         var stream = aes.EncryptEcb(counters, PaddingMode.None);
         for (int i = 0; i < data.Length; i++) data[i] ^= stream[i];
     }
+}
+
+/// <summary>Sending side of SRTCP for one key blob (§10.5): every compound packet is encrypted, with the
+/// E flag and a 31-bit index that starts at zero (RFC 3711 §3.4). Use on a single thread.</summary>
+internal sealed class SrtcpSender : IDisposable
+{
+    private const int TagLength = 10;
+    private readonly SrtpReceiver.Session rtcp;
+    private uint index;
+
+    internal SrtcpSender(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length != SrtpReceiver.BlobLength) throw new ArgumentException($"SRTP key blob must be {SrtpReceiver.BlobLength} bytes.", nameof(blob));
+        rtcp = new(blob[..32], blob[32..], 3);
+    }
+
+    /// <summary>Protects a plaintext compound RTCP packet, whose first packet carries the sender SSRC.</summary>
+    internal byte[] Protect(ReadOnlySpan<byte> compound)
+    {
+        if (compound.Length < 8) throw new ArgumentException("An RTCP packet has at least 8 bytes.", nameof(compound));
+        var packet = new byte[compound.Length + 4 + TagLength];
+        compound.CopyTo(packet);
+        uint current = index;
+        index = (index + 1) & 0x7fff_ffff;
+        rtcp.Crypt(packet.AsSpan(8, compound.Length - 8), Wire.U32(packet, 4), current);
+        BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(compound.Length), 0x8000_0000 | current);
+        rtcp.Sign(packet.AsSpan(0, compound.Length + 4), [], packet.AsSpan(compound.Length + 4));
+        return packet;
+    }
+
+    public void Dispose() => rtcp.Dispose();
 }
