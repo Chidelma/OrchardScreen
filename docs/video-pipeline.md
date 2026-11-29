@@ -1,0 +1,63 @@
+# Video pipeline (M3)
+
+How HEVC video from the Mac reaches the viewer's screen. Stream facts are in [media-negotiation.md](media-negotiation.md).
+
+## Example: one frame
+
+The Mac changes the top half of a 1920×1080 screen.
+
+1. UDP 5901 receives SRTP packets for strips 0 and 1 only; unchanged strips are not sent.
+2. The receive thread authenticates and decrypts them (`SrtpReceiver`), rebuilds NAL units (`HevcDepacketizer`), orders them by DON (`DonOrder`), and closes each strip's access unit at its marker packet.
+3. The decode thread feeds both access units, in order, to one HEVC decoder. Each yields one 1920×272 YUV 4:4:4 picture immediately, since the stream has no reordering.
+4. The render thread copies each picture into a resident full-screen YUV canvas at `y = strip × 272`, clipped to 1080 rows. A pixel shader converts full-range BT.709 to RGB while drawing, and the frame is presented.
+
+## Decoder measurements
+
+FFmpeg 9.1 on the Windows test machine (i7-13700H, RTX 4060 Laptop with driver 591.44, no integrated GPU visible), decoding a 10-second capture of 2374 strips of 1920×272:
+
+| Path | Result | Notes |
+|---|---|---|
+| Software, 1 thread | 3.1 s (1.3 ms per strip) | |
+| Software, slice threads ×8 | 1.7 s (0.7 ms per strip, ≈3 ms per 1080p frame) | The stream uses WPP |
+| Software, frame threads ×8 | 0.8 s | Higher throughput, but delays output by several pictures |
+| NVDEC (`cuda`) | 0.7–1.0 s including setup, 0 errors | NVIDIA only. FFmpeg 8.1 and a 2024-02 build need one decoder thread; with more, `cuvidCreateDecoder` fails on 38 surfaces (limit 32) |
+| Vulkan Video | 1.1–1.3 s including setup, 0 errors | |
+| D3D11VA, D3D12VA | Not offered: `get_format` picks `yuv444p` | Re-check on FFmpeg upgrades |
+| Media Foundation | Not tried | The built-in decoder does not cover 4:4:4 RExt |
+
+The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. A CLI probe on Windows over Tailscale received every packet with no firewall change, running as `dotnet.exe`.
+
+## Decisions
+
+| Area | Decision | Reason |
+|---|---|---|
+| Library | FFmpeg 8.1 LGPL shared build (`avcodec-62`, `avutil-60`, and `swresample-6`, which this build's `avcodec` imports), shipped as separate DLLs with the LGPL text and a source pointer | Covers software and NVDEC (measured the same as 9.1, except NVDEC's one-thread limit) |
+| .NET binding | FFmpeg.AutoGen 8.0.x (MIT, latest release 2026-03, no 9.x yet); check `avcodec_version()` at load | Avoids hand-written struct offsets; pins FFmpeg to major version 8 |
+| First backend | Software, slice threads, `AV_CODEC_FLAG_LOW_DELAY` | Works on every machine, no interop; ≈3 ms per 1080p frame here |
+| Second backend | NVDEC with one decoder thread, copying CUDA frames into D3D11 textures through CUDA–D3D11 interop | Hardware decode on NVIDIA. D3D11VA would be zero-copy but FFmpeg does not offer it for 4:4:4 |
+| Not now | Vulkan Video (needs Vulkan–D3D11 shared memory), D3D11VA via our own DXVA code (needs our own slice parsing), Media Foundation | Cost exceeds the gain until measurements say otherwise |
+| Access units | Built from `NalUnit.Last` (the marker bit); no FFmpeg parser | A parser waits for the next picture to end the current one, which stalls a static screen |
+| Canvas | Resident full-screen texture sized to the backing size from `0x451`, three `R8` planes in software, filled per strip and clipped | Unsent strips keep their last content; padding rows never reach the screen |
+| Colour | Shader with full-range BT.709 (the SPS VUI), Y/U/V zero point 128/255 | Matches the stream; one draw pass |
+| Threads | Receive thread → bounded channel of access units → decode thread → render inbox; the render thread copies every decoded strip at once, then presents | Decode jitter cannot overflow the socket buffer; decoded frames are released immediately |
+| Fallback | No ports in the announcement, no answer, no UDP, or unrecoverable decode errors: stay on (or return to) the RFB framebuffer path on the same TCP session | The viewer stays usable when another viewer holds the media path |
+
+From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless; audio is a later step).
+
+## Order of work
+
+| Step | Delivers | Verified by |
+|---|---|---|
+| 1 | `MediaSession` in the protocol library: offer built in code (no captured templates), UDP receive, SRTP, depacketizing, access units, stats | Unit tests; CLI live tests from the Mac and from Windows |
+| 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.App` | `RfbDesk.App.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
+| 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
+| 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
+| 5 | Loss recovery (FIR), re-offer after `0x451` resizes, audio | Live tests with induced loss and resizes |
+
+## Risks
+
+| Risk | Plan |
+|---|---|
+| A lost packet breaks every strip that references it, and the only IDR is at the start | Step 5; until then, report decode errors and fall back to RFB |
+| The packaged `RfbDesk.exe` may trigger a Windows firewall prompt for inbound UDP | Check at step 3 |
+| CPU load of software decode at 4K | Measure at step 3; NVDEC at step 4 |

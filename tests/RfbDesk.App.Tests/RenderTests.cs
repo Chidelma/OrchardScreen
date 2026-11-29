@@ -89,13 +89,16 @@ public class RenderTests
         Assert.Equal(System.Numerics.Matrix3x2.CreateScale(0.5f, 0.8f), target.Chain.MatrixTransform);
     }
 
-    private static unsafe byte[] ReadPixels(FrameRenderer gpu, CpuFrameSource frame, Viewport view)
+    private static byte[] ReadPixels(FrameRenderer gpu, CpuFrameSource frame, Viewport view) =>
+        ReadPixels(gpu, view, target => gpu.Draw(target, frame.View!, view));
+
+    internal static unsafe byte[] ReadPixels(FrameRenderer gpu, Viewport view, Action<ID3D11RenderTargetView> draw)
     {
         uint w = (uint)view.Surface.Width, h = (uint)view.Surface.Height;
         var desc = new Texture2DDescription(Format.B8G8R8A8_UNorm, w, h, mipLevels: 1, bindFlags: BindFlags.RenderTarget);
         using var texture = gpu.Device.CreateTexture2D(desc);
         using var target = gpu.Device.CreateRenderTargetView(texture);
-        gpu.Draw(target, frame.View!, view);
+        draw(target);
         desc.BindFlags = BindFlags.None;
         desc.Usage = ResourceUsage.Staging;
         desc.CPUAccessFlags = CpuAccessFlags.Read;

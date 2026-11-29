@@ -45,9 +45,12 @@ tests/RfbDesk.Protocol.Tests/
 tests/RfbDesk.App.Tests/      viewer logic and offscreen D3D11 rendering (Windows only)
 scripts/win                   sync to a Windows machine and run commands there
 docs/media-negotiation.md     High Performance media negotiation, observed with `rfbdesk-cli relay` and `--probe-media`
+docs/video-pipeline.md        HEVC decode and display design, with decoder measurements
 ```
 
 `dotnet test` at the root covers the protocol library and the CLI on any OS. Build the viewer on Windows with `dotnet build src/RfbDesk.App`. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
+
+For viewer video decoding, run `scripts/fetch-ffmpeg.ps1` before building.
 
 ## License
 

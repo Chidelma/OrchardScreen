@@ -10,10 +10,15 @@
     <PackageReference Include="xunit.v3" Version="4.0.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" PrivateAssets="all" />
     <ProjectReference Include="../../src/RfbDesk.Protocol/RfbDesk.Protocol.csproj" />
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.0.0.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
     <Compile Include="../../src/RfbDesk.App/Remote/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
     <Compile Include="../../src/RfbDesk.App/Clipboard/Core/*.cs" Link="Clipboard/Core/%(Filename)%(Extension)" />
     <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../third_party/ffmpeg/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Data/strips444.h265" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

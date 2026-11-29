@@ -4,7 +4,7 @@
 #   WIN_DIR=E:/Code/Personal/Projects/RfbDesk    Windows 上的工作区
 #   WIN_PROXY=http://127.0.0.1:7897              Windows 上 Codex 联网用的代理
 #
-#   scripts/win sync               把工作区镜像到 Windows，保留 bin/ obj/ out/
+#   scripts/win sync               把工作区镜像到 Windows，保留 bin/ obj/ out/ third_party/
 #   scripts/win run <PowerShell>   同步后在 Windows 工作区里执行，退出码透传
 #   scripts/win codex <问题.md>    同步后让 Windows 上的 Codex 只读分析，回复写到 <问题>.out.md
 set -euo pipefail
@@ -30,7 +30,7 @@ sync() {
     COPYFILE_DISABLE=1 tar -czf - --null -T -) |
     ssh -o BatchMode=yes "$WIN_HOST" 'cmd /c "cd /d %USERPROFILE%\.rfbdesk\sync && tar -xzf -"'
   ps <<EOF
-robocopy $stage "$WIN_DIR" /MIR /XD bin obj out .vs /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy $stage "$WIN_DIR" /MIR /XD bin obj out .vs third_party /NFL /NDL /NJH /NJS /NP | Out-Null
 if (\$LASTEXITCODE -ge 8) { "robocopy failed: \$LASTEXITCODE"; exit 1 }
 exit 0
 EOF

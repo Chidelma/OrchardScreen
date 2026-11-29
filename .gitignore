@@ -5,3 +5,4 @@ obj/
 /out/
 /.ref/
 /scripts/win.local
+/third_party/ffmpeg/
