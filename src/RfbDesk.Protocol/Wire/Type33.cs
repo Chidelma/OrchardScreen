@@ -174,7 +174,7 @@ internal static class Type33
     }
 
     // RFC 5054 Appendix A, 4096-bit group.
-    private static readonly byte[] AppleModulus = Convert.FromHexString(
+    internal static readonly byte[] AppleModulus = Convert.FromHexString(
         "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E08" +
         "8A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B" +
         "302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9" +

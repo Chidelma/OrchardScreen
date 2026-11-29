@@ -65,7 +65,7 @@ internal static class Program
         }
     }
 
-    private static async ValueTask<string?> Password(CancellationToken ct)
+    internal static async ValueTask<string?> Password(CancellationToken ct)
     {
         if (Environment.GetEnvironmentVariable("RFBDESK_PASSWORD") is string value) return value;
         if (Console.IsInputRedirected) throw new IOException("Password requires a terminal or RFBDESK_PASSWORD.");
@@ -91,9 +91,10 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); return 0; }
+        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); return 0; }
         try
         {
+            if (args is ["relay", .. var rest]) return await Relay.Run(rest, Password);
             var a = Arguments.Parse(args);
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };

@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.v3" Version="4.0.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" PrivateAssets="all" />
     <ProjectReference Include="../../src/RfbDesk.Protocol/RfbDesk.Protocol.csproj" />
+    <ProjectReference Include="../../src/RfbDesk.Cli/RfbDesk.Cli.csproj" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

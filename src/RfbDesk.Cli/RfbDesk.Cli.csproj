@@ -4,6 +4,7 @@
     <AssemblyName>rfbdesk-cli</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RfbDesk.Protocol.Tests" />
     <ProjectReference Include="../RfbDesk.Protocol/RfbDesk.Protocol.csproj" />
   </ItemGroup>
 </Project>
