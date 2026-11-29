@@ -1,7 +1,9 @@
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 internal static class Program
 {

@@ -37,20 +37,16 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 
 ## Layout
 
-```
-src/RfbDesk.Protocol/         protocol library (net11.0)
-src/RfbDesk.Cli/              development CLI
-src/RfbDesk.Viewer.Core/      portable viewer input, clipboard, layout and metrics
-src/RfbDesk.App/              WinUI 3 viewer (Windows only)
-tests/RfbDesk.Protocol.Tests/
-tests/RfbDesk.Viewer.Core.Tests/
-tests/RfbDesk.App.Tests/      HEVC decoding and D3D11 rendering (Windows only)
-scripts/win                   sync to a Windows machine and run commands there
-docs/media-negotiation.md     High Performance media negotiation, observed with `rfbdesk-cli relay` and `--probe-media`
-docs/video-pipeline.md        HEVC decode and display design, with decoder measurements
-```
+| Project | Responsibility |
+|---|---|
+| `RfbDesk.Client` | Connects to the Mac and exposes the RFB session, framebuffer, clipboard and media stream. Media packet processing and recovery live in `Media/`. |
+| `RfbDesk.Viewer` | Owns viewer sessions, input, clipboard synchronization rules, frame selection and diagnostics. Runs on any supported .NET platform. |
+| `RfbDesk.Windows` | Hosts the WinUI windows. `Video/` decodes HEVC with FFmpeg and `Rendering/` presents frames through Direct3D. Builds `RfbDesk.exe`. |
+| `RfbDesk.Cli` | Builds `rfbdesk-cli` for connection probes, capture replay and metrics reports. |
 
-`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/RfbDesk.App` to build the viewer and `dotnet test --project tests/RfbDesk.App.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
+Production projects are under `src/`. Their tests are under `tests/`. The client tests also exercise the CLI's relay and metrics report.
+
+`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/RfbDesk.Windows` to build the viewer and `dotnet test --project tests/RfbDesk.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
 
 ## Connection metrics
 

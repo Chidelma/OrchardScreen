@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using RfbDesk.Diagnostics;
 
+namespace RfbDesk.Cli;
+
 internal static class MetricsReport
 {
     internal const string Usage = "rfbdesk-cli metrics [metrics-directory | session-file.jsonl]";

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../RfbDesk.Client/RfbDesk.Client.csproj" />
+    <Compile Include="../Shared/SessionMetricRow.cs" Link="Diagnostics/SessionMetricRow.cs" />
+    <InternalsVisibleTo Include="RfbDesk" />
+    <InternalsVisibleTo Include="RfbDesk.Windows.Tests" />
+    <InternalsVisibleTo Include="RfbDesk.Viewer.Tests" />
+  </ItemGroup>
+</Project>

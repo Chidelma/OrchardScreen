@@ -1,5 +1,7 @@
 using System.Text.Json;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 // JSON Lines record of a relay session. Authentication packets are logged by length only. SRTP key
 // blobs in a MediaStreamOptions offer (§10.3) are zeroed, along with any later copy of them, so the

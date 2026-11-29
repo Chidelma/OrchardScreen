@@ -1,5 +1,7 @@
 using System.Text;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 // Writes test text to the Mac's pasteboard, reads it back, then restores the original flavors.
 internal static class ClipboardProbe

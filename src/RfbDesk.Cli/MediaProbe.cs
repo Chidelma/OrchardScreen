@@ -1,5 +1,7 @@
 using System.Diagnostics;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 internal static class MediaProbe
 {

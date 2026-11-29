@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 internal static class InputProbe
 {

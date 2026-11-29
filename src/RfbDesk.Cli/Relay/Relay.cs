@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 // Development relay between a native Screen Sharing client and this Mac's own screensharingd. It accepts
 // the client as a type-33 server, signs in upstream with the same account, and forwards each record

@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/SessionMetricRow.cs" Link="Diagnostics/SessionMetricRow.cs" />
-    <InternalsVisibleTo Include="RfbDesk.Protocol.Tests" />
-    <ProjectReference Include="../RfbDesk.Protocol/RfbDesk.Protocol.csproj" />
+    <InternalsVisibleTo Include="RfbDesk.Client.Tests" />
+    <ProjectReference Include="../RfbDesk.Client/RfbDesk.Client.csproj" />
   </ItemGroup>
 </Project>

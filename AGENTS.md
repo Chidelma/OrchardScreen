@@ -21,5 +21,5 @@ When the document doesn't settle a question, find out with a live test, or stop 
 ## Build
 
 - `dotnet test` builds and tests the protocol library and the CLI. It works on macOS and Windows.
-- `src/RfbDesk.App` (WinUI 3) and `tests/RfbDesk.App.Tests` build only on Windows. Use `scripts/win run '<PowerShell>'` from the Mac.
+- `src/RfbDesk.Windows` (WinUI 3) and `tests/RfbDesk.Windows.Tests` build only on Windows. Use `scripts/win run '<PowerShell>'` from the Mac.
 - The Windows desktop is in use. Don't start windowed programs there.

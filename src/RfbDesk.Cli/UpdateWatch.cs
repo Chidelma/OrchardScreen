@@ -1,5 +1,7 @@
 using System.Diagnostics;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 // Prints one line per second of framebuffer updates, then a summary, so a scroll or a window drag
 // on the Mac shows where each update's time goes: waiting for the server, receiving, or decoding.

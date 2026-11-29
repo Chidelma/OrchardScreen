@@ -79,7 +79,7 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | Step | Delivers | Verified by |
 |---|---|---|
 | 1 | `MediaSession` in the protocol library: offer built in code (no captured templates), UDP receive, SRTP, depacketizing, access units, stats | Unit tests; CLI live tests from the Mac and from Windows |
-| 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.App` | `RfbDesk.App.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
+| 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.Windows` | `RfbDesk.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
 | 5 | Media re-offer after `0x451` resizes, audio | Live tests with resizes and audio |

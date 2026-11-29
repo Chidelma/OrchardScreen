@@ -1,7 +1,9 @@
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
-using RfbDesk.Protocol;
+using RfbDesk.Client;
+
+namespace RfbDesk.Cli;
 
 // Server side of type-33 authentication (§4.2.4), used by the relay to accept the configured account.
 // The key pair and SRP salt are the relay's own, so the client sees a different server key than the Mac's.
