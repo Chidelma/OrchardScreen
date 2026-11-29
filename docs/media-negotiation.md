@@ -41,6 +41,8 @@ Answer (type 2), payload header:
 
 The answer carries no SRTP key blobs.
 
+While a viewer on another machine held a media session, a second client advertising `0x3f2` got a 16-byte type-1 payload with version 3 and no ports, `0003 0001 00000000 0000 0001 0000 0001`, seen once (*inferred*: the media path is taken).
+
 ## `0x1c` offer
 
 The top-level layout in §10.3 holds, with two differences:
@@ -105,6 +107,41 @@ Payload type 100 is HEVC (§10.4). In the answer its feature string, `XR:16/9,5/
 ## Negotiated configuration in the system log
 
 `log show --predicate 'process == "ScreensharingAgent"'` around the exchange prints AVConference's parsed result (`AVCVideoStream configure`, about 130 keys). Values from this session: codec HEVC, payload type 100, 1920×1080 at 60 fps, `TilesPerFrame = 4`, SRTP and SRTCP cipher suite 7, two 46-byte media keys per direction, RTCP on with a 1-second send interval and a 3-second timeout, bitrate 20–60 Mbit/s. Use it to check that a hand-built offer is parsed as intended.
+
+## UDP addressing
+
+The server sends media from its UDP ports 5900 and 5901, bound to the local address of the TCP connection, to the same port numbers at the client's TCP address. Neither side's ports appear in the offer or answer, and the server starts sending without receiving any UDP from the client. Its log shows this as `remoteAddress <private> port 5900` and `video stream remote port 5901`; the native client creates its UDP sockets only after the answer arrives.
+
+On one Mac the client's ports collide with the server's unless the two TCP ends use different addresses. `127.0.0.1` → LAN address works. LAN address → Tailscale address times out at TCP connect.
+
+## Own offer from the CLI
+
+`rfbdesk-cli <host> --user <account> --probe-media <seconds> [--local <client address>] [--dump <prefix>]` enables media in the protocol session. The session advertises `0x3f2` first and binds the announced UDP ports on the TCP connection's local address. Use `--local` to choose that TCP address. The library generates four SRTP keys and sends a `0x1c` offer with a fresh session UUID and a separate CallID and SSRC for each stream. After the answer it authenticates and decrypts video with the video stream's `key2` and counts incoming audio packets. The probe reports receive statistics and picture and byte counts per strip. With `--dump`, it writes decrypted video RTP to `<prefix>.rtp` and complete strip pictures in Annex B decoding order to `<prefix>.h265`.
+
+Result on 2026-11-29 (host `192.168.1.7`, `--local 127.0.0.1`, 5 seconds):
+
+| Port | Packets | Authenticated |
+|---|---|---|
+| 5900 | RTP PT 101, one SSRC, 496; RTCP SR (PT 200), 4 | all |
+| 5901 | RTP PT 100 on four consecutive SSRCs (`…12` to `…15`), 7964; RTCP SR, 4 | all |
+
+So the server accepts the offer without `ViewerInfo`, `0x3f3` or `0x3ea`, and `key2` is the server-to-viewer key for both streams. The first decrypted video packet is an aggregation packet (`60 01`, DONL, then a VPS), followed by fragmentation units of type 20 (IDR), as §10.6 describes. The Mac's built-in speaker is muted from the answer until the session closes.
+
+## Video stream
+
+Observed in three sessions on 2026-11-29 (`--probe-media --dump`, 1920×1080 logical), decoded with FFmpeg's software HEVC decoder.
+
+| Fact | Seen |
+|---|---|
+| Codec | HEVC Range Extensions, `yuv444p`, every picture 1920×272 |
+| Tiles | Each SSRC carries one horizontal strip as its own picture. Strip position is SSRC minus the lowest SSRC, top first; the four strips cover 1088 rows, and the 8 rows below 1080 are padding |
+| Parameter sets | Each SSRC starts with an aggregation packet holding VPS, SPS and PPS; all four sets are byte-identical |
+| References | Only the lowest SSRC sends an IDR (type 20), once, at the start. Every other picture is type 1 and may reference pictures of other strips |
+| DON | Numbers pictures, not NAL units: an aggregation packet of parameter sets and the slice after it share one DON. DONs run consecutively across the four SSRCs in decoding order |
+| POC | Rises by 1 per picture in DON order, so output order equals decoding order |
+| Frames | Pictures of one frame share an RTP timestamp (597 timestamps in 10 seconds, in steps of 400: 60 frames per second on a clock of about 24 kHz, *inferred*) and the last packet of each picture has the marker bit. A frame carries pictures only for strips that changed |
+
+Fed to one decoder in DON order, a 10-second capture of 2374 pictures decoded with no errors.
 
 ## Capturing a session with the relay
 

@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace RfbDesk.Protocol;
@@ -62,7 +65,9 @@ public sealed partial class RfbSession
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         var mode = new Messages.Mode(options.LogicalWidth, options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
         await io.Send("SetDisplayConfiguration", Messages.DisplayConfiguration(mode), ct);
-        await io.Send("SetEncodings", Messages.SetEncodings(Probe.Encodings), ct);
+        var encodings = Probe.Encodings ?? Messages.Encodings;
+        if (options.Media) encodings = [0x3f2, .. encodings.Where(e => e != 0x3f2)];
+        await io.Send("SetEncodings", Messages.SetEncodings(encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
         if (format.Bits != wanted[4] || !format.Supported)
         {
@@ -73,6 +78,52 @@ public sealed partial class RfbSession
         await RequestUpdate(incremental: false, ct);
         await AutoUpdate(ct);
         ready = true;
+    }
+
+    private async ValueTask HandleMedia(byte[] payload, CancellationToken ct)
+    {
+        if (!options.Media || payload.Length < 4) return;
+        int type = Wire.U16(payload, 2);
+        if (type == 2)
+        {
+            media?.Answered();
+            return;
+        }
+        if (type != 1 || media is not null) return;
+
+        MediaSession created;
+        string? bindError = null;
+        byte[]? offer = null;
+        lock (lifetime)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (payload.Length < 22 || Wire.U16(payload, 8) == 0 || Wire.U16(payload, 14) == 0)
+                created = new(MediaState.Unavailable);
+            else
+            {
+                var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
+                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14)); }
+                catch (SocketException error)
+                {
+                    bindError = error.Message;
+                    created = new(MediaState.Failed);
+                }
+            }
+            media = created;
+            if (created.State == MediaState.Negotiating) offer = created.CreateOffer();
+        }
+        try
+        {
+            if (bindError is not null) Report($"Media UDP bind failed: {bindError}");
+            MediaStarted?.Invoke(created);
+            if (offer is null || created.IsDisposed) return;
+            await io.Send("MediaStreamOptions", offer, ct);
+            created.OfferSent(Stopwatch.GetTimestamp());
+        }
+        finally
+        {
+            if (offer is not null) CryptographicOperations.ZeroMemory(offer);
+        }
     }
 
     private async Task<byte[]> FirstRekey(CancellationToken ct)
@@ -126,7 +177,7 @@ public sealed partial class RfbSession
                     await io.Skip(Wire.U32(header, 11), ct);
                 }
                 TaskCompletionSource<IReadOnlyList<PasteboardItem>>? reply = null;
-                lock (fetches)
+                lock (lifetime)
                     if (fetches.First is { } first)
                     {
                         reply = first.Value;
@@ -199,8 +250,10 @@ public sealed partial class RfbSession
                 case 0x453: _ = Metadata.Keysyms(await Blob16(ct)); break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
                 case 0x456: // DeviceInfo message_size counts bytes after its u16 prefix.
-                case 0x3f2: // Unrequested media announcement, §8.8.
                     await io.Skip(await ReadU16(ct), ct);
+                    break;
+                case 0x3f2: // Media announcement or answer, §8.8.
+                    await HandleMedia(await Blob16(ct), ct);
                     break;
                 case 1: // CopyRect
                     await io.ReadAsync(headerScratch.AsMemory(0, 4), ct);

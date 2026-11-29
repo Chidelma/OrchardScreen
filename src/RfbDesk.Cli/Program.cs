@@ -5,15 +5,17 @@ using RfbDesk.Protocol;
 
 internal static class Program
 {
-    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]]";
+    private const string Usage = "rfbdesk-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]]";
 
     private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard, int Watch,
-        Experiment Experiment)
+        int ProbeMedia, string? Dump, Experiment Experiment)
     {
         internal static Arguments Parse(string[] args)
         {
             if (args.Length == 0 || args[0].StartsWith('-')) throw new ArgumentException(Usage);
-            int port = 5900, width = 1920, height = 1080, watch = 0;
+            int port = 5900, width = 1920, height = 1080, watch = 0, probeMedia = 0;
+            System.Net.IPAddress? local = null;
+            string? dump = null;
             string? user = null;
             string output = "out/frame.png";
             bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false, push = false, rgb565 = false, full = false;
@@ -38,6 +40,13 @@ internal static class Program
                         if (!int.TryParse(Value(), out watch) || watch < 1) throw new ArgumentException("Watch seconds must be positive.");
                         break;
                     case "--challenge-only": challengeOnly = true; break;
+                    case "--probe-media":
+                        if (!int.TryParse(Value(), out probeMedia) || probeMedia < 1) throw new ArgumentException("Probe seconds must be positive.");
+                        break;
+                    case "--local":
+                        if (!System.Net.IPAddress.TryParse(Value(), out local)) throw new ArgumentException("Expected --local as an IP address.");
+                        break;
+                    case "--dump": dump = Value(); break;
                     case "--out": output = Value(); break;
                     case "--user": user = Value(); break;
                     case "--port":
@@ -59,9 +68,12 @@ internal static class Program
                 throw new ArgumentException("--probe-clipboard requires a full session and no other probe.");
             if (watch > 0 && (challengeOnly || probeInput || probeClipboard))
                 throw new ArgumentException("--watch requires a full session and no probe.");
+            if (dump != null && probeMedia == 0) throw new ArgumentException("--dump requires --probe-media.");
+            if (probeMedia > 0 && (challengeOnly || probeInput || probeClipboard || watch > 0))
+                throw new ArgumentException("--probe-media requires a full session and no other probe.");
             if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
-            return new(new(args[0], user, port, width, height, trace, rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32), output, challengeOnly, probeInput, probeClipboard, watch,
-                new(Poll: !push, Encodings: encodings, Full: full));
+            return new(new(args[0], user, port, width, height, trace, rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0), output, challengeOnly, probeInput, probeClipboard, watch,
+                probeMedia, dump, new(Poll: !push, Encodings: encodings, Full: full, Local: local));
         }
     }
 
@@ -91,10 +103,11 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); return 0; }
+        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); Console.WriteLine(VideoDump.Usage); return 0; }
         try
         {
             if (args is ["relay", .. var rest]) return await Relay.Run(rest, Password);
+            if (args is ["depacketize", .. var files]) return VideoDump.Replay(files);
             var a = Arguments.Parse(args);
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
@@ -120,6 +133,10 @@ internal static class Program
                 else if (a.ProbeClipboard)
                 {
                     await ClipboardProbe.Run(session, cancel.Token);
+                }
+                else if (a.ProbeMedia > 0)
+                {
+                    await MediaProbe.Run(session, a.Dump, TimeSpan.FromSeconds(a.ProbeMedia), cancel.Token);
                 }
                 else if (a.Watch > 0)
                 {

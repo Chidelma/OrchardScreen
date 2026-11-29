@@ -44,7 +44,7 @@ src/RfbDesk.App/              WinUI 3 viewer (Windows only)
 tests/RfbDesk.Protocol.Tests/
 tests/RfbDesk.App.Tests/      viewer logic and offscreen D3D11 rendering (Windows only)
 scripts/win                   sync to a Windows machine and run commands there
-docs/media-negotiation.md     High Performance media negotiation, observed with `rfbdesk-cli relay`
+docs/media-negotiation.md     High Performance media negotiation, observed with `rfbdesk-cli relay` and `--probe-media`
 ```
 
 `dotnet test` at the root covers the protocol library and the CLI on any OS. Build the viewer on Windows with `dotnet build src/RfbDesk.App`. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.

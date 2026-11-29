@@ -22,15 +22,17 @@ public readonly record struct UpdateStats(TimeSpan Latency, TimeSpan Busy, TimeS
 
 /// <summary>Live-test knobs for the development CLI. Poll=false stops asking for updates after the first,
 /// relying on AutoFrameBufferUpdate (§8.11). Encodings replaces the advertised list. Full asks
-/// for every update non-incrementally.</summary>
-internal sealed record Experiment(bool Poll = true, int[]? Encodings = null, bool Full = false);
+/// for every update non-incrementally. Local binds the TCP connection to one of this machine's
+/// addresses; the Mac sends UDP media to that address (§10.4).</summary>
+internal sealed record Experiment(bool Poll = true, int[]? Encodings = null, bool Full = false, System.Net.IPAddress? Local = null);
 
 /// <summary>Bits per pixel the Mac sends. Bits16 (RGB 5-6-5) roughly halves the bytes of a frame and the
 /// Mac's encoding time, at the cost of colour banding.</summary>
 public enum PixelDepth { Bits32, Bits16 }
 
 public sealed record ConnectionOptions(string Host, string User, int Port = 5900,
-    int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false, PixelDepth Depth = PixelDepth.Bits32);
+    int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false, PixelDepth Depth = PixelDepth.Bits32,
+    bool Media = false);
 
 /// <summary>A single connection. Await ConnectAsync, then call ReadMessageAsync serially.
 /// Frame, layout and cursor callbacks run on the reader. Trace callbacks also run on senders.
@@ -47,7 +49,9 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private bool started;
     private volatile bool ready, disposed;
     private int reading;
+    private readonly Lock lifetime = new();
 
+    private volatile MediaSession? media;
     private volatile Framebuffer framebuffer = null!;
     public Framebuffer Framebuffer => framebuffer;
     public string DesktopName { get; private set; } = "";
@@ -58,6 +62,9 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<DisplayLayout>? LayoutChanged;
     public event Action<CursorShape>? CursorChanged;
     public event Action<UpdateStats>? UpdateMeasured;
+    public MediaSession? Media => media;
+    /// <summary>Raised once on the reader for the first announcement, including one without ports.</summary>
+    public event Action<MediaSession>? MediaStarted;
     internal Experiment Probe { get; set; } = new();
 
     public async Task ConnectAsync(Func<CancellationToken, ValueTask<string?>> password, CancellationToken ct = default)
@@ -69,6 +76,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         {
             if (options.LogicalWidth is < 1 or > 65535 || options.LogicalHeight is < 1 or > 65535)
                 throw new ArgumentOutOfRangeException(nameof(options), "Logical dimensions must be in 1..65535.");
+            if (Probe.Local is { } local) client.Client.Bind(new System.Net.IPEndPoint(local, 0));
             await client.ConnectAsync(options.Host, options.Port, ct);
             client.NoDelay = true;
             var transport = new Transport(client.GetStream(), options.Trace ? Report : null);
@@ -131,7 +139,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         EnsureReady();
         var reply = new TaskCompletionSource<IReadOnlyList<PasteboardItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
         LinkedListNode<TaskCompletionSource<IReadOnlyList<PasteboardItem>>> pending;
-        lock (fetches)
+        lock (lifetime)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             pending = fetches.AddLast(reply);
@@ -143,7 +151,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         catch
         {
             // No reply will come for a request that did not go out.
-            lock (fetches) if (pending.List != null) fetches.Remove(pending);
+            lock (lifetime) if (pending.List != null) fetches.Remove(pending);
             throw;
         }
         // Replies are snapshots in request order; an abandoned wait still consumes its own reply.
@@ -184,18 +192,17 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
 
     public ValueTask DisposeAsync()
     {
-        if (!disposed)
+        lock (lifetime)
         {
-            lock (fetches)
-            {
-                disposed = true;
-                foreach (var pending in fetches) pending.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
-                fetches.Clear();
-            }
-            client.Dispose();
-            io?.Dispose();
-            inflater.Dispose();
+            if (disposed) return ValueTask.CompletedTask;
+            disposed = true;
+            foreach (var pending in fetches) pending.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
+            fetches.Clear();
         }
+        media?.Dispose();
+        client.Dispose();
+        io?.Dispose();
+        inflater.Dispose();
         return ValueTask.CompletedTask;
     }
 }
