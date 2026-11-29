@@ -3,7 +3,7 @@ using System.Text;
 using RfbDesk.App.Clipboard;
 using RfbDesk.Protocol;
 
-namespace RfbDesk.App.Tests;
+namespace RfbDesk.Viewer.Core.Tests;
 
 public class ClipboardFormatTests
 {

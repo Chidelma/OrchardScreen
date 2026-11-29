@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -15,7 +14,7 @@ public sealed record DisplayLayout(int LogicalWidth, int LogicalHeight, int Widt
 public sealed class Framebuffer
 {
     private readonly byte[] pixels;
-    private readonly BitArray valid;
+    private readonly ulong[] valid;
     private int missing;
     public int Width { get; }
     public int Height { get; }
@@ -31,7 +30,7 @@ public sealed class Framebuffer
         Height = height;
         missing = width * height;
         pixels = new byte[missing * 4];
-        valid = new BitArray(missing);
+        valid = new ulong[(missing + 63) / 64];
     }
 
     internal void Validate(Rectangle r)
@@ -44,11 +43,7 @@ public sealed class Framebuffer
     {
         Validate(r);
         for (int y = r.Y; y < r.Y + r.Height; y++)
-            for (int x = r.X; x < r.X + r.Width; x++)
-            {
-                int i = y * Width + x;
-                if (valid[i]) { valid[i] = false; missing++; }
-            }
+            SetCoverage(y * Width + r.X, r.Width, false);
     }
 
     internal void Paint(Rectangle r, ReadOnlySpan<byte> source, PixelFormat format)
@@ -63,7 +58,7 @@ public sealed class Framebuffer
             if (format.IsBgrx) CopyOpaque(row, target);
             else if (format.IsRgb565) Expand565(row, target);
             else for (int x = 0; x < r.Width; x++) format.Convert(row.Slice(x * size, size), target.Slice(x * 4, 4));
-            MarkValid(first, r.Width);
+            if (missing != 0) SetCoverage(first, r.Width, true);
         }
     }
 
@@ -72,36 +67,43 @@ public sealed class Framebuffer
     {
         Validate(r);
         Validate(r with { X = sourceX, Y = sourceY });
-        bool sourceValid = missing == 0 || AllValid(sourceX, sourceY, r.Width, r.Height);
         int stride = r.Width * 4;
         bool down = r.Y > sourceY;
+        bool right = r.Y == sourceY && r.X > sourceX;
         for (int i = 0; i < r.Height; i++)
         {
             int y = down ? r.Height - 1 - i : i;
-            pixels.AsSpan(((sourceY + y) * Width + sourceX) * 4, stride)
-                .CopyTo(pixels.AsSpan(((r.Y + y) * Width + r.X) * 4, stride));
-        }
-        if (!sourceValid) Invalidate(r);
-        else for (int y = r.Y; y < r.Y + r.Height; y++) MarkValid(y * Width + r.X, r.Width);
-    }
-
-    private bool AllValid(int x, int y, int width, int height)
-    {
-        for (int row = y; row < y + height; row++)
-            for (int i = row * Width + x; i < row * Width + x + width; i++)
-                if (!valid[i]) return false;
-        return true;
-    }
-
-    private void MarkValid(int first, int count)
-    {
-        if (missing == 0) return;
-        for (int i = first; i < first + count; i++)
-            if (!valid[i])
+            int source = (sourceY + y) * Width + sourceX;
+            int target = (r.Y + y) * Width + r.X;
+            pixels.AsSpan(source * 4, stride).CopyTo(pixels.AsSpan(target * 4, stride));
+            if (missing == 0) continue;
+            // Move the coverage bits in the same overlap-safe order as the pixels.
+            for (int j = 0; j < r.Width; j++)
             {
-                valid[i] = true;
-                missing--;
+                int x = right ? r.Width - 1 - j : j;
+                int from = source + x;
+                bool known = (valid[from / 64] & (1UL << (from % 64))) != 0;
+                SetCoverage(target + x, 1, known);
             }
+        }
+    }
+
+    // One bit per pixel. Count only the bits that changed, even when rectangles overlap.
+    private void SetCoverage(int first, int length, bool known)
+    {
+        while (length > 0)
+        {
+            int offset = first % 64;
+            int count = Math.Min(length, 64 - offset);
+            ulong mask = (ulong.MaxValue >> (64 - count)) << offset;
+            ref ulong word = ref valid[first / 64];
+            ulong next = known ? word | mask : word & ~mask;
+            int changed = BitOperations.PopCount(word ^ next);
+            missing += known ? -changed : changed;
+            word = next;
+            first += count;
+            length -= count;
+        }
     }
 
     // Same rounding as PixelFormat.Convert: value * 255 / max.
@@ -110,9 +112,29 @@ public sealed class Framebuffer
 
     private static void Expand565(ReadOnlySpan<byte> rgb565, Span<byte> bgra)
     {
+        static Vector<uint> OpaqueBgra(Vector<uint> p)
+        {
+            // These rounded-up ratios preserve floor(v * 255 / max) throughout each channel's range.
+            const uint scale5 = 1053, scale6 = 4145; // ceil(255 * 128 / 31), ceil(255 * 1024 / 63)
+            var red = ((p >> 11) * scale5) >> 7;
+            var green = (((p >> 5) & new Vector<uint>(63)) * scale6) >> 10;
+            var blue = ((p & new Vector<uint>(31)) * scale5) >> 7;
+            return new Vector<uint>(0xff000000) | (red << 16) | (green << 8) | blue;
+        }
+
         var source = MemoryMarshal.Cast<byte, ushort>(rgb565);
         var target = MemoryMarshal.Cast<byte, uint>(bgra);
-        for (int i = 0; i < source.Length; i++)
+        int i = 0;
+        if (BitConverter.IsLittleEndian && Vector.IsHardwareAccelerated)
+        {
+            for (; i <= source.Length - Vector<ushort>.Count; i += Vector<ushort>.Count)
+            {
+                Vector.Widen(new Vector<ushort>(source[i..]), out var lower, out var upper);
+                OpaqueBgra(lower).CopyTo(target[i..]);
+                OpaqueBgra(upper).CopyTo(target[(i + Vector<uint>.Count)..]);
+            }
+        }
+        for (; i < source.Length; i++)
         {
             int p = BitConverter.IsLittleEndian ? source[i] : System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(source[i]);
             target[i] = 0xff000000u | (uint)Five[p >> 11] << 16 | (uint)Six[(p >> 5) & 63] << 8 | Five[p & 31];

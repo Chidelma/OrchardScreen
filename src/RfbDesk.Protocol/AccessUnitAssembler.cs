@@ -22,7 +22,8 @@ internal sealed class AccessUnitAssembler
 
     internal void RememberParameterSet(NalUnit unit)
     {
-        if (unit.Type is >= 32 and <= 34) parameterSets[unit.Type - 32] = unit.Data;
+        // A single-unit picture can pass its array to a decoder outside the protocol library.
+        if (unit.Type is >= 32 and <= 34) parameterSets[unit.Type - 32] = (byte[])unit.AnnexB.Clone();
     }
 
     internal VideoAccessUnit? Add(NalUnit unit) => Add(unit, 0, false);
@@ -40,10 +41,10 @@ internal sealed class AccessUnitAssembler
             BaseSsrc ??= unit.Ssrc;
             irap = true;
         }
-        units.Add(unit.Data);
+        units.Add(unit.AnnexB);
         if (unit.Type is >= 32 and <= 34) inlineSets |= 1 << (unit.Type - 32);
         lastArrival = Math.Max(lastArrival, unit.ArrivedTimestamp);
-        length = checked(length + 4 + unit.Data.Length);
+        length = checked(length + unit.AnnexB.Length);
         if (!unit.Last) return null;
 
         VideoAccessUnit? picture = null;
@@ -52,22 +53,27 @@ internal sealed class AccessUnitAssembler
         {
             // A refresh IDR can omit the parameter sets sent at the beginning of this session.
             bool prepend = restarting && irap && inlineSets != 7 && parameterSets.All(p => p is not null);
-            int prefix = prepend ? parameterSets.Sum(p => 4 + p!.Length) : 0;
-            var data = new byte[checked(prefix + length)];
-            int offset = 0;
-            void Append(byte[] nal)
-            {
-                data[offset + 3] = 1;
-                nal.CopyTo(data, offset + 4);
-                offset += 4 + nal.Length;
-            }
-            if (prepend) foreach (var nal in parameterSets) Append(nal!);
-            foreach (var nal in units) Append(nal);
+            byte[] data = units.Count == 1 && !prepend ? unit.AnnexB : JoinUnits(prepend);
             picture = new((int)strip.Value, unit.Timestamp, don, irap, lastArrival, data) { Generation = generation };
         }
         else Incomplete++;
         Clear();
         return picture;
+    }
+
+    private byte[] JoinUnits(bool prepend)
+    {
+        int prefix = prepend ? parameterSets.Sum(p => p!.Length) : 0;
+        var data = new byte[checked(prefix + length)];
+        int offset = 0;
+        void Append(byte[] nal)
+        {
+            nal.CopyTo(data, offset);
+            offset += nal.Length;
+        }
+        if (prepend) foreach (var nal in parameterSets) Append(nal!);
+        foreach (var nal in units) Append(nal);
+        return data;
     }
 
     internal void Clear()

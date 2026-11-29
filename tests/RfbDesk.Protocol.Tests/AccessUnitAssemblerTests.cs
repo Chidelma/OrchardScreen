@@ -3,7 +3,7 @@ namespace RfbDesk.Protocol.Tests;
 public class AccessUnitAssemblerTests
 {
     private static NalUnit Unit(uint ssrc, ushort don, int type, bool last = true) =>
-        new(ssrc, 1200, don, [(byte)(type << 1), 1], last, 3456);
+        new(ssrc, 1200, don, [0, 0, 0, 1, (byte)(type << 1), 1], last, 3456);
 
     [Fact]
     public void ParameterSetsAndFragmentedIdrFormOneAnnexBPicture()
@@ -46,5 +46,21 @@ public class AccessUnitAssemblerTests
         Assert.Null(assembler.Add(Unit(216, 4, 1)));
         Assert.Null(assembler.Add(Unit(199, 5, 1)));
         Assert.Equal(3, assembler.Incomplete);
+    }
+
+    [Fact]
+    public void RestartStillUsesParameterSetsAfterTheConsumerChangesAPicture()
+    {
+        var assembler = new AccessUnitAssembler();
+        assembler.Add(Unit(10, 1, 20));
+        foreach (int type in new[] { 32, 33, 34 })
+        {
+            var parameterSet = Unit(10, (ushort)type, type);
+            assembler.RememberParameterSet(parameterSet);
+            var picture = assembler.Add(parameterSet);
+            Array.Clear(picture!.Data);
+        }
+        var refresh = assembler.Add(Unit(10, 35, 20), generation: 1, restarting: true);
+        Assert.Equal(Convert.FromHexString("000000014001000000014201000000014401000000012801"), refresh!.Data);
     }
 }

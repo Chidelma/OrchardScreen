@@ -44,7 +44,12 @@ public class VideoStripTests
         StripPicture Decode(VideoAccessUnit unit) =>
             VideoFeed.DecodePicture(decoder, unit, _ => { })!.Value;
 
-        foreach (var unit in units) strips.Add(0, Decode(unit));
+        for (int i = 0; i < units.Count - 1; i++)
+        {
+            Assert.False(strips.Add(0, Decode(units[i])));
+            Assert.Empty(strips.Take(0));
+        }
+        Assert.True(strips.Add(0, Decode(units[^1])));
         Assert.Empty(strips.Take(1));
 
         decoder.ResetReferences();
@@ -55,7 +60,7 @@ public class VideoStripTests
         }
         Assert.True(strips.Add(1, Decode(units[3])));
         var batch = strips.Take(1);
-        try { Assert.Equal([0, 1, 2, 3], batch.Select(strip => strip.Strip).Order()); }
+        try { Assert.Equal(new[] { 0, 1, 2, 3 }, batch.Select(strip => strip.Strip).Order()); }
         finally { foreach (var strip in batch) strip.Picture.Dispose(); }
 
         // The Mac can send just one changed strip again once the refreshed screen is complete.
@@ -198,6 +203,30 @@ public class VideoStripTests
     }
 
     [Fact]
+    public void WarpInterpolatesHevcWhenBackingPixelsOutnumberVideoPixels()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        canvas.Resize(gpu, 64, 60, 16);
+        foreach (var unit in ReadStrips())
+        {
+            using var picture = decoder.Decode(unit);
+            Assert.NotNull(picture);
+            Assert.True(canvas.Apply(gpu, unit.Strip, picture));
+        }
+
+        // Actual size is 1:1 with the Mac's backing pixels; each decoded video pixel spans 2×2.
+        var view = Viewport.Create(new(128, 120, 1, 1), 128, 120, ScaleMode.Actual, 0, 0);
+        byte[] image = RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        // At the neutral grey boundary (16 → 235), the two central samples are 25% and 75% across.
+        foreach (var (row, expected) in new[] { (30, 16), (31, 71), (32, 180), (33, 235) })
+            for (int channel = 0; channel < 3; channel++)
+                Assert.InRange((int)image[(row * 128 + 64) * 4 + channel], expected - 1, expected + 1);
+    }
+
+    [Fact]
     public void WarpRendersClippedStripsInFullRangeBt709()
     {
         RequireFFmpeg();
@@ -209,7 +238,6 @@ public class VideoStripTests
         byte[] Draw(Viewport viewport) =>
             RenderTests.ReadPixels(gpu, viewport, target => gpu.DrawYuv(target, canvas, viewport));
 
-        AssertBlack(Draw(view));
         foreach (var au in ReadStrips())
         {
             Assert.False(canvas.Complete);
@@ -275,7 +303,7 @@ public class VideoStripTests
         var accessUnit = new List<byte>();
         foreach (var nal in FixtureNals())
         {
-            accessUnit.AddRange([0, 0, 0, 1]);
+            accessUnit.AddRange(new byte[] { 0, 0, 0, 1 });
             accessUnit.AddRange(nal);
             int type = (nal[0] >> 1) & 63;
             if (type >= 32) continue;

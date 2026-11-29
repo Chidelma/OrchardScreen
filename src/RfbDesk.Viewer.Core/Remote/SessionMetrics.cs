@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using RfbDesk.Diagnostics;
 using RfbDesk.Protocol;
@@ -8,7 +9,7 @@ namespace RfbDesk.App.Remote;
 
 internal sealed class SessionMetrics : IDisposable
 {
-    private static readonly Guid BuildId = typeof(SessionMetrics).Module.ModuleVersionId;
+    private static readonly Guid? BuildId = Assembly.GetEntryAssembly()?.ManifestModule.ModuleVersionId;
     private readonly RfbSession session;
     private readonly MetricFiles files;
     private readonly Action<string> reportError;
@@ -16,7 +17,7 @@ internal sealed class SessionMetrics : IDisposable
     private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
     private readonly long started = Stopwatch.GetTimestamp();
     private long previous, previousBytes, rfbBytes;
-    private int rfbPainted;
+    private int rfbPainted, hevcFrames;
     private string path = "none";
     private Samples decoded = new(), presented = new(), requested = new();
     private volatile bool closed;
@@ -54,9 +55,12 @@ internal sealed class SessionMetrics : IDisposable
         lock (recording)
         {
             path = hevc ? "hevc" : "rfb";
-            if (hevc && stripArrivals is not null)
+            if (hevc && stripArrivals is { Count: > 0 })
+            {
+                hevcFrames++;
                 foreach (long arrived in stripArrivals.Values)
                     presented.Add(Stopwatch.GetElapsedTime(arrived, submitted).TotalMilliseconds);
+            }
         }
     }
 
@@ -101,7 +105,7 @@ internal sealed class SessionMetrics : IDisposable
         string display;
         Samples strips, submitted, latency;
         long bytes;
-        int painted;
+        int painted, frames;
         lock (recording)
         {
             display = path;
@@ -109,6 +113,7 @@ internal sealed class SessionMetrics : IDisposable
             (submitted, presented) = (presented, new());
             (latency, requested) = (requested, new());
             (painted, rfbPainted) = (rfbPainted, 0);
+            (frames, hevcFrames) = (hevcFrames, 0);
             (bytes, rfbBytes) = (rfbBytes, 0);
         }
         var framebuffer = session.Framebuffer;
@@ -131,7 +136,8 @@ internal sealed class SessionMetrics : IDisposable
             RfbRequestToFirstByteP95Ms: latency.Percentile(95),
             BackingWidth: framebuffer?.Width, BackingHeight: framebuffer?.Height, BuildId: BuildId,
             RecoveryAttempts: transport?.RecoveryAttempts, CompletedRecoveries: transport?.CompletedRecoveries,
-            RefreshRequestsSent: transport?.RefreshRequestsSent);
+            RefreshRequestsSent: transport?.RefreshRequestsSent,
+            HevcPresentedFrames: frames > 0 || display == "hevc" ? frames : null);
         previous = now;
         previousBytes = videoBytes;
         return row;

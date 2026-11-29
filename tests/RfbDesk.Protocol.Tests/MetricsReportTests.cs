@@ -21,9 +21,29 @@ public class MetricsReportTests
             Assert.Contains("median 4.00 ms, p95 6.00 ms", report);
             Assert.Contains("peak 12.00 Mbit/s, latest gaps 0/11", report);
             Assert.Contains("HEVC recovery: 1/2 completed, 3 keyframe requests sent", report);
+            Assert.DoesNotContain("frames/s", report); // Older sessions only recorded strip counts.
             Assert.Contains("first byte: 32.00 ms", report);
             Assert.Contains("Skipped 1", report);
         }
         finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(30, "24.00")]
+    [InlineData(0, "0.00")]
+    public void PeakHevcFrameRateUsesTheDurationOfFullSamples(int frames, string fps)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            const string id = "00112233-4455-6677-8899-aabbccddeeff";
+            File.WriteAllLines(path,
+                [$$"""{"schema":1,"sessionId":"{{id}}","path":"hevc","intervalMs":1250,"hevcPresentedFrames":{{frames}},"presentedStrips":90}""",
+                 $$"""{"schema":1,"sessionId":"{{id}}","path":"hevc","intervalMs":10,"final":true,"hevcPresentedFrames":2}"""]);
+            using var output = new StringWriter();
+            MetricsReport.Write(path, output);
+            Assert.Contains($"Peak HEVC presentation rate {fps} frames/s", output.ToString());
+        }
+        finally { File.Delete(path); }
     }
 }

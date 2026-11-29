@@ -37,7 +37,7 @@ public class HevcVideoReceiverTests
         Send(1, 20, Start);
         Assert.Equal([1], ReadDons(0));
         Send(3, 20, Start + 1);
-        if (idle) receiver.Receive(null, 0, AfterTimeout, output.Writer);
+        if (idle) receiver.Receive(default, 0, AfterTimeout, output.Writer);
         Send(4, 1, AfterTimeout + 1);
         Assert.Equal([3, 4], ReadDons(1));
     }
@@ -51,7 +51,7 @@ public class HevcVideoReceiverTests
         Assert.Equal([1], ReadDons(0));
         Send(3, 20, Start + 1);
         Send(5, finalType, Start + 2);
-        receiver.Receive(null, 0, AfterTimeout, output.Writer);
+        receiver.Receive(default, 0, AfterTimeout, output.Writer);
         Send(6, 1, AfterTimeout + 1);
         if (finalType == 20) Assert.Equal([5, 6], ReadDons(1));
         else

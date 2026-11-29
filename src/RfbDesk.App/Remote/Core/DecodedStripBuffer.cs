@@ -6,12 +6,12 @@ internal sealed class DecodedStripBuffer(int frameWidth, int frameHeight) : IDis
 {
     private readonly Dictionary<int, StripPicture> latest = [];
     private int generation;
-    public bool Ready { get; private set; } = true;
+    public bool Ready { get; private set; }
 
     internal static int CanvasHeight(int frameWidth, int frameHeight, int pictureWidth) =>
         (int)Math.Round((double)frameHeight * pictureWidth / frameWidth);
 
-    /// <summary>Takes ownership. Returns true when this strip completes the refreshed canvas.</summary>
+    /// <summary>Takes ownership. Returns true when this strip completes the first canvas of a generation.</summary>
     public bool Add(int pictureGeneration, StripPicture strip)
     {
         if (pictureGeneration != generation)

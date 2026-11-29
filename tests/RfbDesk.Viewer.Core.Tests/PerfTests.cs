@@ -2,7 +2,7 @@ using System.Diagnostics;
 using RfbDesk.App.Remote;
 using RfbDesk.Protocol;
 
-namespace RfbDesk.App.Tests;
+namespace RfbDesk.Viewer.Core.Tests;
 
 public class PerfTests
 {

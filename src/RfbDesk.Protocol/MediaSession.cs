@@ -15,6 +15,7 @@ public readonly record struct MediaStats(
 
 public sealed class MediaSession : IDisposable
 {
+    private const int VideoReceiveTimeoutMs = 5;
     private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(
         new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly object lifecycle = new();
@@ -37,6 +38,7 @@ public sealed class MediaSession : IDisposable
 
     private readonly HevcVideoReceiver pictures = new();
     private long videoPackets, audioPackets, authFailures;
+    private bool awaitingFirstCanvas;
 
     public MediaState State => state;
     public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
@@ -99,7 +101,7 @@ public sealed class MediaSession : IDisposable
             // On macOS closing a UDP socket can leave its blocking receive in recvmsg.
             audioSocket.ReceiveTimeout = 100;
             videoSocket = Bind(local, videoPort);
-            videoSocket.ReceiveTimeout = 5;
+            videoSocket.ReceiveTimeout = VideoReceiveTimeoutMs;
         }
         catch
         {
@@ -186,20 +188,18 @@ public sealed class MediaSession : IDisposable
         return thread;
     }
 
-    private static bool IsReceiveTimeout(SocketException e) =>
-        e.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock;
+    private static bool IsReceiveTimeout(SocketError error) =>
+        error is SocketError.TimedOut or SocketError.WouldBlock;
 
     private void ReceiveAudio()
     {
         var buffer = new byte[65536];
         while (!disposed && state == MediaState.Active)
         {
-            try
-            {
-                audioSocket!.Receive(buffer);
-                if (!disposed && state == MediaState.Active) Interlocked.Increment(ref audioPackets);
-            }
-            catch (SocketException e) when (IsReceiveTimeout(e)) { }
+            audioSocket!.Receive(buffer, SocketFlags.None, out var error);
+            if (IsReceiveTimeout(error)) continue;
+            if (error != SocketError.Success) throw new SocketException((int)error);
+            if (!disposed && state == MediaState.Active) Interlocked.Increment(ref audioPackets);
         }
     }
 
@@ -233,24 +233,25 @@ public sealed class MediaSession : IDisposable
         var buffer = new byte[65536];
         var from = new SocketAddress(videoSocket!.AddressFamily);
         long reported = Stopwatch.GetTimestamp(), rateReported = reported;
+        bool pollBeforeReceive = true;
         while (!disposed && state == MediaState.Active)
         {
-            int size;
-            try { size = videoSocket!.ReceiveFrom(buffer, SocketFlags.None, from); }
-            catch (SocketException e) when (IsReceiveTimeout(e))
+            int size = -1;
+            if (!pollBeforeReceive || videoSocket.Poll(VideoReceiveTimeoutMs * 1000, SelectMode.SelectRead))
             {
-                size = -1;
+                try { size = videoSocket.ReceiveFrom(buffer, SocketFlags.None, from); }
+                catch (SocketException e) when (IsReceiveTimeout(e.SocketErrorCode)) { }
             }
             long now = Stopwatch.GetTimestamp();
-            byte[]? plain = null;
+            ReadOnlyMemory<byte> plain = default;
             ulong index = 0;
             bool rejected = false;
             if (size >= 0)
             {
-                var packet = buffer.AsSpan(0, size);
-                if (size >= 2 && packet[1] is >= 200 and <= 207)
+                var packet = buffer.AsMemory(0, size);
+                if (size >= 2 && packet.Span[1] is >= 200 and <= 207)
                 {
-                    var control = receiver!.UnprotectRtcp(packet);
+                    var control = receiver!.UnprotectRtcp(packet.Span);
                     rejected = control is null;
                     if (control is not null)
                     {
@@ -262,7 +263,7 @@ public sealed class MediaSession : IDisposable
                 {
                     plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
                     rejected = !authenticated;
-                    if (plain is not null) VideoPacketTap?.Invoke(plain);
+                    if (!plain.IsEmpty) VideoPacketTap?.Invoke(plain.Span);
                 }
                 // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
                 if (!rejected && !from.Equals(feedbackPeer))
@@ -272,26 +273,30 @@ public sealed class MediaSession : IDisposable
                     lock (lifecycle) feedbackPeer = peer;
                 }
             }
+            // Read contiguous fragments directly. A marker closes a strip and can be followed
+            // by a static screen; poll at that boundary so idle timer ticks need no exceptions.
+            pollBeforeReceive = plain.IsEmpty || (plain.Span[1] & 0x80) != 0;
             bool lost, refreshDue, overflow, initialTimeout;
             int? expiredGeneration;
             lock (statsLock)
             {
                 int generation = pictures.Generation;
-                byte[]? hevc = null;
+                ReadOnlyMemory<byte> hevc = default;
                 if (size >= 0) videoPackets++;
                 if (rejected) authFailures++;
-                if (plain is not null)
+                if (!plain.IsEmpty)
                 {
-                    uint source = Wire.U32(plain, 8), timestamp = Wire.U32(plain, 4);
+                    var rtp = plain.Span;
+                    uint source = Wire.U32(rtp, 8), timestamp = Wire.U32(rtp, 4);
                     reports!.Packet(source, index, timestamp, now, size);
-                    if ((plain[1] & 0x7f) == 100)
+                    if ((rtp[1] & 0x7f) == 100)
                     {
-                        rateFeedback!.Packet(source, timestamp, index, now, size, (plain[1] & 0x80) != 0);
+                        rateFeedback!.Packet(source, timestamp, index, now, size, (rtp[1] & 0x80) != 0);
                         hevc = plain;
                     }
                 }
                 pictures.Receive(hevc, index, now, video.Writer);
-                initialTimeout = pictures.AccessUnits == 0 && pictures.RecoveryStarted is null &&
+                initialTimeout = (pictures.AccessUnits == 0 || awaitingFirstCanvas) && pictures.RecoveryStarted is null &&
                     Stopwatch.GetElapsedTime(answeredAt!.Value, now) > FirstPictureDeadline;
                 if (initialTimeout && pictures.HasVideoPackets)
                 {
@@ -337,11 +342,22 @@ public sealed class MediaSession : IDisposable
             if (state == MediaState.Active) pictures.RequestRecovery(generation, Stopwatch.GetTimestamp());
     }
 
-    /// <summary>The decoder has rebuilt every visible strip from the refresh.</summary>
-    public void ConfirmVideoRecovery(int generation)
+    /// <summary>A display consumer needs all visible strips before the first frame can replace RFB.
+    /// A capture-only consumer can use each access unit independently.</summary>
+    public void RequireInitialVideoCanvas()
+    {
+        lock (statsLock) awaitingFirstCanvas = true;
+    }
+
+    /// <summary>The decoder has every visible strip for the first frame or a recovered frame.</summary>
+    public void ConfirmVideoCanvas(int generation)
     {
         lock (statsLock)
-            if (state == MediaState.Active) pictures.ConfirmRecovery(generation);
+        {
+            if (state != MediaState.Active || generation != pictures.Generation) return;
+            awaitingFirstCanvas = false;
+            pictures.ConfirmRecovery(generation);
+        }
     }
 
     /// <summary>Acknowledges a successfully decoded strip, including when a newer strip supersedes it

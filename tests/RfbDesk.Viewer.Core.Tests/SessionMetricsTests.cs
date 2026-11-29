@@ -1,10 +1,11 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using RfbDesk.App.Remote;
 using RfbDesk.Diagnostics;
 using RfbDesk.Protocol;
 
-namespace RfbDesk.App.Tests;
+namespace RfbDesk.Viewer.Core.Tests;
 
 public class SessionMetricsTests
 {
@@ -35,14 +36,16 @@ public class SessionMetricsTests
             metrics.Decoded(Tick(1), Tick(7));
             metrics.Decoded(Tick(2), Tick(9));
             metrics.Presented(false, new() { [0] = Tick(1) }, Tick(12));
-            metrics.Presented(true, new() { [0] = Tick(2) }, Tick(14));
+            metrics.Presented(true, new() { [0] = Tick(2), [1] = Tick(5) }, Tick(14));
+            metrics.Presented(true, new(), Tick(16)); // A redraw without a new strip.
         }
         var sample = Assert.Single(ReadRows(dir.Path));
         Assert.True(sample.Final);
-        Assert.Equal(typeof(SessionMetrics).Module.ModuleVersionId, sample.BuildId);
+        Assert.Equal(Assembly.GetEntryAssembly()!.ManifestModule.ModuleVersionId, sample.BuildId);
         Assert.Null(sample.BackingWidth);
         Assert.Null(sample.BackingHeight);
-        Assert.Equal(("hevc", 2, 1), (sample.Path, sample.DecodedStrips, sample.PresentedStrips));
+        Assert.Equal(("hevc", 2, 2), (sample.Path, sample.DecodedStrips, sample.PresentedStrips));
+        Assert.Equal(1, sample.HevcPresentedFrames);
         Assert.Equal(7, sample.PacketToDecodedP95Ms!.Value, 3);
         Assert.Equal(12, sample.PacketToPresentP95Ms!.Value, 3);
         Assert.Equal(43, sample.RfbRequestToFirstByteP95Ms);
@@ -51,6 +54,25 @@ public class SessionMetricsTests
         var raw = File.ReadAllText(Assert.Single(Directory.GetFiles(dir.Path)));
         Assert.DoesNotContain("private-", raw);
         Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task IdleHevcCountsZeroAndFallbackRetainsFramesPresentedEarlierInTheInterval()
+    {
+        using var dir = new TemporaryDirectory();
+        await using var session = new RfbSession(new("host", "user"));
+        using var metrics = new SessionMetrics(session, dir.Path, Assert.Fail);
+        SessionMetricRow Sample() => metrics.TakeSample(null, null, null, null, final: false);
+
+        metrics.Presented(true, new() { [0] = Tick(1) }, Tick(2));
+        Assert.Equal(1, Sample().HevcPresentedFrames);
+        Assert.Equal(0, Sample().HevcPresentedFrames);
+        metrics.Presented(true, new() { [0] = Tick(3) }, Tick(4));
+        metrics.Presented(false, null, Tick(5));
+        var mixed = Sample();
+        Assert.Equal("rfb", mixed.Path);
+        Assert.Equal(1, mixed.HevcPresentedFrames);
+        Assert.Null(Sample().HevcPresentedFrames);
     }
 
     [Fact]
@@ -97,6 +119,7 @@ public class SessionMetricsTests
             Assert.Null(row.PacketToPresentP95Ms);
             Assert.Null(row.RfbRequestToFirstByteP95Ms);
             Assert.Equal(0, row.RfbPaintedUpdates);
+            Assert.Null(row.HevcPresentedFrames);
         });
         Assert.Empty(errors);
     }

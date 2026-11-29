@@ -25,6 +25,7 @@ internal sealed class VideoFeed : IDisposable
         this.media = media;
         this.changed = changed;
         this.metrics = metrics;
+        media.RequireInitialVideoCanvas();
         worker = Task.Run(Run);
     }
 
@@ -89,7 +90,7 @@ internal sealed class VideoFeed : IDisposable
                         media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
                         return;
                     }
-                    bool restored, ready;
+                    bool completedCanvas, ready;
                     lock (gate)
                     {
                         if (disposed || media.VideoGeneration != unit.Generation)
@@ -103,11 +104,11 @@ internal sealed class VideoFeed : IDisposable
                             var framebuffer = getFramebuffer();
                             strips = new(framebuffer.Width, framebuffer.Height);
                         }
-                        restored = strips.Add(unit.Generation, decoded);
+                        completedCanvas = strips.Add(unit.Generation, decoded);
                         ready = strips.Ready;
                     }
                     metrics?.Decoded(decoded.Arrived, decoded.Decoded);
-                    if (restored) media.ConfirmVideoRecovery(unit.Generation);
+                    if (completedCanvas) media.ConfirmVideoCanvas(unit.Generation);
                     if (ready) changed();
                 }
             }

@@ -203,13 +203,13 @@ public class MediaSessionTests
         Assert.Equal(original.Data[..^1], refreshed.Data[..^1]);
         Assert.Equal(1, refreshed.Generation);
         media.AcknowledgePicture(original);
-        media.ConfirmVideoRecovery(original.Generation);
+        media.ConfirmVideoCanvas(original.Generation);
         media.RequestVideoRecovery(original.Generation);
         Assert.Equal(0, media.TransportStats.PictureAcksSent);
         Assert.Equal(0, media.TransportStats.CompletedRecoveries);
         media.AcknowledgePicture(refreshed);
-        media.ConfirmVideoRecovery(refreshed.Generation);
-        media.ConfirmVideoRecovery(refreshed.Generation);
+        media.ConfirmVideoCanvas(refreshed.Generation);
+        media.ConfirmVideoCanvas(refreshed.Generation);
         Assert.Equal(1, media.TransportStats.RecoveryAttempts);
         Assert.Equal(1, media.TransportStats.CompletedRecoveries);
         Assert.Equal(1, media.TransportStats.RefreshRequestsSent);
@@ -263,6 +263,53 @@ public class MediaSessionTests
         while (feedback.UnprotectRtcp((await peer.ReceiveAsync(ct)).Buffer)?[1] != 192) { }
         Assert.False(media.Video.TryRead(out _));
         Assert.Equal(MediaState.Active, media.State);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task StaticDesktopMissingItsLastInitialStripRequestsARefreshThenFallsBack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0)
+        {
+            FirstPictureDeadline = TimeSpan.FromMilliseconds(150),
+            RecoveryDeadline = TimeSpan.FromMilliseconds(200)
+        };
+        var offer = media.CreateOffer();
+        media.RequireInitialVideoCanvas();
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        media.Answered();
+        await peer.SendAsync(SrtpSender.Protect(VideoKey(offer), 1, 0, 100, [0x28, 1, 0, 8, 1], true),
+            media.LocalVideoEndPoint, ct);
+        var strip = await media.Video.ReadAsync(ct);
+        media.AcknowledgePicture(strip);
+        Assert.Equal(0, strip.Strip);
+        // No subsequent packet exposes a gap in RTP or DON. One strip cannot fill the viewer.
+        await Assert.ThrowsAsync<IOException>(() => media.Video.Completion.WaitAsync(TimeSpan.FromSeconds(2), ct));
+        Assert.Equal(MediaEndReason.RecoveryTimeout, media.EndReason);
+        Assert.Equal(1, media.TransportStats.RefreshRequestsSent);
+        Assert.Equal(0, media.TransportStats.CompletedRecoveries);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompletedInitialCanvasAndCaptureOnlyStreamsRemainActiveWhileIdle(bool display)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0) { FirstPictureDeadline = TimeSpan.FromMilliseconds(300) };
+        var offer = media.CreateOffer();
+        using var feedback = new SrtpReceiver(offer.AsSpan(0x80 + Wire.U16(offer, 0x0a), 46));
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        if (display) media.RequireInitialVideoCanvas();
+        await peer.SendAsync(SrtpSender.Protect(VideoKey(offer), 1, 0, 100, [0x28, 1, 0, 8, 1], true),
+            media.LocalVideoEndPoint, ct);
+        media.Answered();
+        var strip = await media.Video.ReadAsync(ct);
+        if (display) media.ConfirmVideoCanvas(strip.Generation);
+        // Receiver reports come every second, so the first-picture deadline has passed.
+        while (feedback.UnprotectRtcp((await peer.ReceiveAsync(ct)).Buffer)?[1] != 201) { }
+        Assert.Equal(MediaState.Active, media.State);
+        Assert.Equal(0, media.TransportStats.RecoveryAttempts);
     }
 
     [Fact(Timeout = 5000)]

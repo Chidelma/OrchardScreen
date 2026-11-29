@@ -15,6 +15,8 @@ Get-Content (Get-ChildItem "$env:LOCALAPPDATA\RfbDesk\metrics\session-*.jsonl" |
 
 The report combines segments by session ID. Its TCP RTT percentiles describe the retained socket samples. The slowest HEVC and RFB intervals are identified by UTC and their within-interval P95. A new file starts at 4 MiB. Rotation prunes old, closed segments toward a 64 MiB directory budget. Multiple viewers can record concurrently.
 
+For example, 30 HEVC presentations containing new strips over a 1,250 ms interval yield 24 frames/s. The CLI reports the highest rate across complete timer intervals and excludes the partial interval at detach. A session shorter than one timer interval can still record presentations in its final JSON row.
+
 ## Interpreting the fields
 
 | Fields | Measurement |
@@ -30,6 +32,7 @@ The report combines segments by session ID. Its TCP RTT percentiles describe the
 | `rtcpReceived`, `rtcpSent`, `pictureAcksSent`, `authFailures`, `lastVideoPacketAgeMs` | Cumulative control datagrams received and sent, successful picture ACK sends, video-port authentication failures, and time since the last accepted RTP packet. |
 | `recoveryAttempts`, `refreshRequestsSent`, `completedRecoveries` | Cumulative decoder-reference restarts, FIR requests sent, and refreshes with all visible strips ready to present. A short RTP reorder can fill a gap without starting recovery. |
 | `decodedStrips`, `presentedStrips`, `packetToDecodedP95Ms`, `packetToPresentP95Ms` | Counts and per-interval P95 from the strip's closing packet being read to decode completion or submission to Present. Strips superseded before presentation contribute only to the decode timing. Physical display scanout and Mac-side capture/encoding are outside the measurement. |
+| `hevcPresentedFrames` | Successful swap-chain presentations containing at least one newly uploaded strip within the HEVC canvas. Multiple strips submitted together count as one frame. The whole canvas counts when panned. A static canvas yields zero, including during viewport-only redraws. Divide by `intervalMs / 1000` for frames/s. The field is absent in older files and in intervals that ended on another path with no new HEVC presentation. |
 | `rfbPaintedUpdates`, `rfbUpdateBytes`, `rfbUpdateMbps`, `rfbRequestToFirstByteP95Ms` | Per-interval count, decrypted message bytes, bitrate, and request-to-first-record P95 for framebuffer updates that painted or copied pixels. This delay includes waiting for the Mac to produce an update. |
 
 Missing observations have no JSON field. Zero bitrate in a measured stream can simply mean the screen stayed still. An RTP receiver can detect gaps only between observed sequence numbers. Screen fidelity and input-to-photon latency require a separate visual experiment.

@@ -29,7 +29,7 @@ public class HevcDepacketizerTests
         var units = Push(new(), Rtp(1, 1, [0x02, 0x01, 0x00, 0x07, 0xaa, 0xbb], padding: 3));
         var unit = Assert.Single(units);
         Assert.Equal(7, unit.Don);
-        Assert.Equal(new byte[] { 0x02, 0x01, 0xaa, 0xbb }, unit.Data);
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 0x02, 0x01, 0xaa, 0xbb }, unit.AnnexB);
         Assert.Equal(1, unit.Type);
     }
 
@@ -41,7 +41,7 @@ public class HevcDepacketizerTests
         packet[1] |= 0x80;
         var units = Push(new(), packet);
         Assert.Equal([(32, 0x10, false), (33, 0x10, true)], units.Select(u => (u.Type, (int)u.Don, u.Last)));
-        Assert.Equal(new byte[] { 0x40, 0x01, 0x0c }, units[0].Data);
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 0x40, 0x01, 0x0c }, units[0].AnnexB);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public class HevcDepacketizerTests
             Rtp(2, 1, [0x62, 0x01, 20, 0x00, 0x05, 3]),
             Rtp(3, 1, [0x62, 0x01, 0x40 | 20, 0x00, 0x05, 4]));
         var unit = Assert.Single(units);
-        Assert.Equal(new byte[] { 20 << 1, 0x01, 1, 2, 3, 4 }, unit.Data);
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 20 << 1, 0x01, 1, 2, 3, 4 }, unit.AnnexB);
         Assert.Equal(5, unit.Don);
     }
 
@@ -68,17 +68,25 @@ public class HevcDepacketizerTests
         var expected = Assert.Single(Push(new(), start, middle, end));
         var order = new RtpPacketOrder();
         var packets = new List<OrderedRtpPacket>();
-        order.Add(1, 100, start, 1, packets);
-        order.Add(1, 102, end, 2, packets);
-        order.Add(1, 101, middle, 3, packets);
         var units = new List<NalUnit>();
-        foreach (var packet in packets)
+        // Each socket read overwrites the previous datagram.
+        var buffer = new byte[start.Length];
+        void Receive(byte[] data, ulong index, long arrived)
         {
-            Assert.False(packet.GapBefore);
-            depacketizer.Push(packet.Data, units, packet.Arrived);
+            data.CopyTo(buffer, 0);
+            order.Add(1, index, buffer, arrived, packets);
+            foreach (var packet in packets)
+            {
+                Assert.False(packet.GapBefore);
+                depacketizer.Push(packet.Data.Span, units, packet.Arrived);
+            }
+            packets.Clear();
         }
+        Receive(start, 100, 1);
+        Receive(end, 102, 2);
+        Receive(middle, 101, 3);
         var picture = Assert.Single(units);
-        Assert.Equal(expected.Data, picture.Data);
+        Assert.Equal(expected.AnnexB, picture.AnnexB);
         Assert.True(picture.Last);
         Assert.Equal(3, picture.ArrivedTimestamp);
         Assert.Equal(0, depacketizer.Abandoned + depacketizer.Orphans);
@@ -116,11 +124,15 @@ public class HevcDepacketizerTests
             Rtp(1, 1, [0x62, 0x01, 0x80 | 1, 0x00, 0x05, 1]),
             Rtp(9, 2, [0x62, 0x01, 0x80 | 1, 0x00, 0x06, 7]),
             Rtp(2, 1, [0x62, 0x01, 0x40 | 1, 0x00, 0x05, 2]),
+            Rtp(3, 1, [0x62, 0x01, 0x80 | 1, 0x00, 0x07, 3]),
+            Rtp(4, 1, [0x62, 0x01, 0x40 | 1, 0x00, 0x07, 4]),
             Rtp(10, 2, [0x62, 0x01, 0x40 | 1, 0x00, 0x06, 8]));
-        Assert.Equal([(5, 1u), (6, 2u)], units.Select(u => ((int)u.Don, u.Ssrc)));
+        Assert.Equal([(5, 1u), (7, 1u), (6, 2u)], units.Select(u => ((int)u.Don, u.Ssrc)));
+        Assert.Equal(["0000000102010102", "0000000102010304", "0000000102010708"],
+            units.Select(u => Convert.ToHexString(u.AnnexB)));
     }
 
-    private static NalUnit Unit(int don, bool last = true, int type = 1) => new(0, 0, (ushort)don, [(byte)(type << 1), 1], last);
+    private static NalUnit Unit(int don, bool last = true, int type = 1) => new(0, 0, (ushort)don, [0, 0, 0, 1, (byte)(type << 1), 1], last);
     private static NalUnit Idr(int don) => Unit(don, type: 20);
 
     private static List<int> Order(DonOrder order, params NalUnit[] units)
@@ -222,6 +234,6 @@ public class HevcDepacketizerTests
         }
         Assert.Equal([(1u, 10, 32), (1u, 10, 33), (1u, 10, 34), (1u, 10, 20), (2u, 11, 1)],
             output.Select(u => (u.Ssrc, (int)u.Don, u.Type)));
-        Assert.Equal(new byte[] { 20 << 1, 0x01, 1, 2 }, output[3].Data);
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 20 << 1, 0x01, 1, 2 }, output[3].AnnexB);
     }
 }

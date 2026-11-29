@@ -1,6 +1,6 @@
 using RfbDesk.App.Remote;
 
-namespace RfbDesk.App.Tests;
+namespace RfbDesk.Viewer.Core.Tests;
 
 public class ViewportTests
 {

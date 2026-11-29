@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="src/RfbDesk.Protocol/RfbDesk.Protocol.csproj" />
   <Project Path="src/RfbDesk.Cli/RfbDesk.Cli.csproj" />
+  <Project Path="src/RfbDesk.Viewer.Core/RfbDesk.Viewer.Core.csproj" />
   <Project Path="tests/RfbDesk.Protocol.Tests/RfbDesk.Protocol.Tests.csproj" />
+  <Project Path="tests/RfbDesk.Viewer.Core.Tests/RfbDesk.Viewer.Core.Tests.csproj" />
 </Solution>

@@ -149,8 +149,7 @@ public sealed partial class RfbSession
         try
         {
             await io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
-            await AutoUpdate(CancellationToken.None);
-            await RequestUpdate(incremental: false, CancellationToken.None);
+            await RearmFramebuffer(CancellationToken.None);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
         {
@@ -182,6 +181,14 @@ public sealed partial class RfbSession
 
     private ValueTask AutoUpdate(CancellationToken ct) =>
         io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct);
+
+    private async ValueTask RearmFramebuffer(CancellationToken ct)
+    {
+        var frame = Framebuffer;
+        await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(frame.Width, frame.Height), ct,
+            ("FramebufferUpdateRequest", Messages.FrameRequest(frame.Width, frame.Height)));
+        Volatile.Write(ref requested, Stopwatch.GetTimestamp());
+    }
 
     private async Task ReadServerMessage(CancellationToken ct)
     {
@@ -243,8 +250,8 @@ public sealed partial class RfbSession
         // afterwards, once it is known whether a full frame is still needed.
         // While video arrives over media, the Mac still pushes cursor and layout rectangles unasked,
         // as it does for the native client, so framebuffer requests stop.
-        bool video = media is { State: MediaState.Active };
-        bool early = Framebuffer.IsComplete && Probe.Poll && !video;
+        bool pollAfter = media is not { State: MediaState.Active };
+        bool early = Framebuffer.IsComplete && Probe.Poll && pollAfter;
         Task? next = early ? RequestUpdate(incremental: !Probe.Full, ct) : null;
         for (int i = 0; i < count; i++)
         {
@@ -291,14 +298,13 @@ public sealed partial class RfbSession
                     }
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
                     if (resume) await io.Send("SetEncodings", Messages.SetEncodings(Encodings), ct);
-                    await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct,
-                        ("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height)));
-                    Volatile.Write(ref requested, Stopwatch.GetTimestamp());
+                    await RearmFramebuffer(ct);
+                    pollAfter = false;
                     LayoutChanged?.Invoke(layout);
                     break;
-                case 0x453: _ = Metadata.Keysyms(await Blob16(ct)); break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
-                case 0x456: // DeviceInfo message_size counts bytes after its u16 prefix.
+                case 0x453: // VendorKeysyms
+                case 0x456: // DeviceInfo
                     await io.Skip(await ReadU16(ct), ct);
                     break;
                 case 0x3f2: // Media announcement or answer, §8.8.
@@ -323,9 +329,10 @@ public sealed partial class RfbSession
         }
         long read = Stopwatch.GetTimestamp();
         if (next is not null) await next;
-        // The first update can carry only metadata. Media that started during this update needs no
-        // request; media that stopped during it has sent its own.
-        else if (!video && media is not { State: MediaState.Active } && (Probe.Poll || !Framebuffer.IsComplete)) await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
+        // A layout or a media fallback rearms the Mac with its own full-frame request.
+        else if (pollAfter && Volatile.Read(ref resync) == 0 && media is not { State: MediaState.Active } &&
+            (Probe.Poll || !Framebuffer.IsComplete))
+            await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
         long delivering = Stopwatch.GetTimestamp();
         if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly(), arrived));
         UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),

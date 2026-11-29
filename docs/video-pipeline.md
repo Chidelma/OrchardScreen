@@ -27,6 +27,30 @@ FFmpeg 9.1 on the Windows test machine (i7-13700H, RTX 4060 Laptop with driver 5
 
 The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. A CLI probe on Windows over Tailscale received every packet with no firewall change, running as `dotnet.exe`.
 
+## Display scaling
+
+When a 3840×2160 desktop fits into a 960×540 window, one output pixel covers 16 source pixels. A one-pixel-wide white line across that area has 25% coverage. A WARP pixel test checks that its output stays at 64/255 at each of four positions. The old sampler returned black at the first position.
+
+Offscreen D3D11 timings on the RTX 4060 Laptop GPU, in milliseconds per draw. Each cell is the median of seven groups of twelve draws with 4K textures already resident. The GPU timestamps cover drawing into the target. Decode, texture uploads, presentation and scanout are separate stages.
+
+| Output | RGB before | RGB after | YUV before | YUV after |
+|---|---:|---:|---:|---:|
+| 960×540 | 0.120 | 0.107 | 0.019 | 0.042 |
+| 1920×1080 | 0.178 | 0.174 | 0.086 | 0.051 |
+| 3840×2160 | 0.175 | 0.173 | 0.130 | 0.127 |
+
+Only the 960×540 case uses the additional samples. Its YUV drawing cost increased by 0.023 ms in this run.
+
+## Comparing receiver builds
+
+Use the same plaintext `.rtp` capture from `--probe-media --dump` for both builds. The CLI loads it once, warms up with one replay, and reports median elapsed time and managed allocations over seven more replays. Each replay assembles Annex B pictures in decoding order and hashes their bytes. Check the SHA-256, picture count and loss counters before comparing timings.
+
+```sh
+dotnet run -c Release --project src/RfbDesk.Cli -- depacketize --measure out/long.rtp
+```
+
+On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and 71,881,782 identical bytes before and after the fragment-storage change. With tiered compilation disabled for both builds, managed allocation fell from 343.0 MB to 77.3 MB. Across two processes per build, median replay time was 35.0–41.1 ms before and 28.3–30.7 ms after. These measurements cover depacketizing, ordering, assembly and hashing. The viewer's connection metrics cover packet-to-Present timing during a session.
+
 ## Decisions
 
 | Area | Decision | Reason |
@@ -39,9 +63,11 @@ The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. 
 | Access units | Built from `NalUnit.Last` (the marker bit); no FFmpeg parser | A parser waits for the next picture to end the current one, which stalls a static screen |
 | Canvas | Resident full-screen texture sized to the backing size from `0x451`, three `R8` planes in software, filled per strip and clipped | Unsent strips keep their last content; padding rows never reach the screen |
 | Colour | Shader with full-range BT.709 (the SPS VUI), Y/U/V zero point 128/255 | Matches the stream; one draw pass |
+| Scaling | Match the actual texture size to the drawn size. Use point sampling at 1:1 and linear sampling for ordinary resizing. For each axis reduced by more than 2:1, average two linear samples spaced half an output pixel apart | At an aligned 4:1 reduction, each source column or row contributes equally. The two-axis path samples four locations per plane. This preserves thin lines as their position changes during scrolling |
 | Threads | Receive thread → bounded channel of access units → decode thread → render inbox; the render thread copies every decoded strip at once, then presents | Decode jitter cannot overflow the socket buffer; decoded frames are released immediately |
 | Video feedback | Send a receiver report every second and a separate rate-control report every 50 ms after video arrives. Send picture acknowledgements from the decode path. All three share the video SRTCP sender and port. | The Mac receives link measurements and learns which strip pictures the decoder can reference, including pictures superseded before presentation |
 | Framebuffer requests | Stop while media is active; on fallback, request a full frame | Matches the native client; the Mac keeps pushing cursor shapes |
+| First HEVC frame | Keep showing RFB until every visible strip has decoded. If the first canvas is incomplete five seconds after the answer, request a refresh when video packets have arrived, or return directly to RFB when none arrived | On a static desktop the last initial strip can be lost without a later packet revealing the gap |
 | Reordered fragments | Deliver contiguous RTP immediately. Hold packets behind a sequence gap for up to 10 ms within the SRTP replay window, independently per SSRC | A late fragment can still complete its strip without delaying the other sources |
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
 | Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow, resize or graphics-device failure | RFB remains available when video cannot deliver a complete picture |

@@ -65,6 +65,13 @@ public class MediaNegotiationTests
 
         public Task Media(byte[] payload) => Update(0x3f2, payload);
 
+        public async Task AssertNoQueuedRequests()
+        {
+            // A distinguishable record delimits the loopback peer's replies without a timeout.
+            await Session.SendKeyAsync(0xffe1, false, ct);
+            Assert.Equal(Messages.KeyEvent(0xffe1, false), await Next());
+        }
+
         public async ValueTask DisposeAsync()
         {
             await Session.DisposeAsync();
@@ -121,9 +128,9 @@ public class MediaNegotiationTests
             // Without ports the Mac sends pixels only once 0x3f2 is withdrawn.
             Assert.Equal(Messages.SetEncodings(Messages.Encodings), await Next());
             Assert.Equal(9, (await Next())[0]);
-            Assert.Equal(Messages.FrameRequest(2, 1), await Next());
         }
         Assert.Equal(3, (await Next())[0]);
+        await fixture.AssertNoQueuedRequests();
         await Update(announcement);
         Assert.Equal(3, (await Next())[0]);
         await Update(Answer);
@@ -174,6 +181,7 @@ public class MediaNegotiationTests
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(9, (await fixture.Next())[0]);
         Assert.Equal(Messages.FrameRequest(4, 2), await fixture.Next());
+        await fixture.AssertNoQueuedRequests();
         // A further update asks for the frame that is still missing; no second resume set came before it.
         await fixture.Media(Answer);
         Assert.Equal(Messages.FrameRequest(4, 2), await fixture.Next());
@@ -189,6 +197,6 @@ public class MediaNegotiationTests
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(9, (await fixture.Next())[0]);
         Assert.Equal(3, (await fixture.Next())[0]);
-        Assert.Equal(3, (await fixture.Next())[0]);
+        await fixture.AssertNoQueuedRequests();
     }
 }

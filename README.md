@@ -23,7 +23,7 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 | Protocol, session | C# / .NET, no UI dependency |
 | UI | WinUI 3 |
 | Video | FFmpeg (LGPL build) decoding, Direct3D 11 rendering |
-| Audio | FDK AAC decoding (AAC-ELD-SBR), WASAPI playback |
+| Audio (planned) | FDK AAC decoding (AAC-ELD-SBR), WASAPI playback |
 
 ## Roadmap
 
@@ -31,7 +31,7 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 |---|---|---|
 | M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
 | M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | Done |
-| M3 Media | HEVC video and audio over SRTP/UDP | |
+| M3 Media | HEVC video and audio over SRTP/UDP | HEVC video available |
 | M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Clipboard done |
 | M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
 
@@ -40,19 +40,21 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 ```
 src/RfbDesk.Protocol/         protocol library (net11.0)
 src/RfbDesk.Cli/              development CLI
+src/RfbDesk.Viewer.Core/      portable viewer input, clipboard, layout and metrics
 src/RfbDesk.App/              WinUI 3 viewer (Windows only)
 tests/RfbDesk.Protocol.Tests/
-tests/RfbDesk.App.Tests/      viewer logic and offscreen D3D11 rendering (Windows only)
+tests/RfbDesk.Viewer.Core.Tests/
+tests/RfbDesk.App.Tests/      HEVC decoding and D3D11 rendering (Windows only)
 scripts/win                   sync to a Windows machine and run commands there
 docs/media-negotiation.md     High Performance media negotiation, observed with `rfbdesk-cli relay` and `--probe-media`
 docs/video-pipeline.md        HEVC decode and display design, with decoder measurements
 ```
 
-`dotnet test` at the root covers the protocol library and the CLI on any OS. Build the viewer on Windows with `dotnet build src/RfbDesk.App`. Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
-
-For viewer video decoding, run `scripts/fetch-ffmpeg.ps1` before building.
+`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/RfbDesk.App` to build the viewer and `dotnet test --project tests/RfbDesk.App.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
 
 ## Connection metrics
+
+The launcher enables **Use HEVC video when available** by default. Clear it to compare the RFB framebuffer on the same Mac. The full-color and 16-bit settings apply to framebuffer updates, including after a media fallback. Reconnect after changing these settings.
 
 The viewer saves one local sample per second while connected. The **Save connection metrics on this PC** checkbox in the launcher applies to future connections. Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
 

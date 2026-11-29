@@ -28,6 +28,35 @@ public class SrtpTests
     }
 
     [Fact]
+    public void SessionEncryptsAlternatingPacketSizesThroughTheLastByte()
+    {
+        using var session = new SrtpReceiver.Session(MasterKey, MasterSalt, 0);
+        using var aes = Aes.Create();
+        aes.Key = Convert.FromHexString("5ba1064e30ec51613cad926c5a28ef731ec7fb397f70a960653caf06554cd8c4");
+        byte[] salt = Convert.FromHexString("fa31791685ca444a9e07c6c64e93");
+        var random = new Random(17);
+        ulong index = 0x10002;
+        const uint source = 0x12345678;
+        foreach (int size in new[] { 1200, 1, 65501, 16, 0, 17, 1199 })
+        {
+            var payload = new byte[size];
+            random.NextBytes(payload);
+            byte[] counters = new byte[(size + 15) / 16 * 16];
+            for (int b = 0; b < counters.Length / 16; b++)
+            {
+                var block = counters.AsSpan(b * 16, 16);
+                BinaryPrimitives.WriteUInt32BigEndian(block[4..], source);
+                BinaryPrimitives.WriteUInt64BigEndian(block[8..], index << 16 | (uint)b);
+                for (int i = 0; i < salt.Length; i++) block[i] ^= salt[i];
+            }
+            var stream = aes.EncryptEcb(counters, PaddingMode.None);
+            var expected = payload.Select((value, i) => (byte)(value ^ stream[i])).ToArray();
+            session.Crypt(payload, source, index++);
+            Assert.Equal(expected, payload);
+        }
+    }
+
+    [Fact]
     public void RtpRoundTripsAcrossSequenceWrap()
     {
         byte[] blob = [.. MasterKey, .. MasterSalt];
@@ -36,9 +65,10 @@ public class SrtpTests
         {
             byte[] payload = [0x40, 0x01, (byte)seq, 0xaa, 0xbb];
             var packet = Protect(seq, roc, 0x1234_5678, payload);
-            var plain = receiver.UnprotectRtp(packet);
-            Assert.NotNull(plain);
-            Assert.Equal(payload, plain.AsSpan(12).ToArray());
+            var plain = receiver.UnprotectRtp(packet, out bool authenticated, out ulong index);
+            Assert.True(authenticated);
+            Assert.Equal(((ulong)roc << 16) | seq, index);
+            Assert.Equal(payload, plain[12..].ToArray());
         }
     }
 
@@ -48,15 +78,18 @@ public class SrtpTests
         using var receiver = new SrtpReceiver([.. MasterKey, .. MasterSalt]);
         var packet = Protect(7, 0, 1, [1, 2, 3]);
         packet[^1] ^= 1;
-        Assert.Null(receiver.UnprotectRtp(packet));
+        var original = packet.ToArray();
+        Assert.True(receiver.UnprotectRtp(packet, out bool authenticated, out _).IsEmpty);
+        Assert.False(authenticated);
+        Assert.Equal(original, packet);
     }
 
     [Fact]
     public void FirstPacketMayFollowAnUnseenWrap()
     {
         using var receiver = new SrtpReceiver([.. MasterKey, .. MasterSalt]);
-        Assert.NotNull(receiver.UnprotectRtp(Protect(0, 1, 9, [1])));
-        Assert.NotNull(receiver.UnprotectRtp(Protect(1, 1, 9, [2])));
+        Assert.False(receiver.UnprotectRtp(Protect(0, 1, 9, [1]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(1, 1, 9, [2]), out _, out _).IsEmpty);
     }
 
     [Fact]
@@ -64,12 +97,15 @@ public class SrtpTests
     {
         using var receiver = new SrtpReceiver([.. MasterKey, .. MasterSalt]);
         var late = Protect(8, 0, 3, [8]);
-        Assert.NotNull(receiver.UnprotectRtp(Protect(10, 0, 3, [10])));
-        Assert.NotNull(receiver.UnprotectRtp(late));
-        Assert.Null(receiver.UnprotectRtp(late));
-        Assert.Null(receiver.UnprotectRtp(Protect(10, 0, 3, [10])));
-        Assert.NotNull(receiver.UnprotectRtp(Protect(100, 0, 3, [100])));
-        Assert.Null(receiver.UnprotectRtp(Protect(20, 0, 3, [20])));
+        var replay = late.ToArray();
+        Assert.False(receiver.UnprotectRtp(Protect(10, 0, 3, [10]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(late, out _, out _).IsEmpty);
+        Assert.True(receiver.UnprotectRtp(replay, out bool authenticated, out ulong index).IsEmpty);
+        Assert.True(authenticated);
+        Assert.Equal(8UL, index);
+        Assert.True(receiver.UnprotectRtp(Protect(10, 0, 3, [10]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(100, 0, 3, [100]), out _, out _).IsEmpty);
+        Assert.True(receiver.UnprotectRtp(Protect(20, 0, 3, [20]), out _, out _).IsEmpty);
     }
 
     [Theory]

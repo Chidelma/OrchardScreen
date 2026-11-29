@@ -8,23 +8,76 @@ namespace RfbDesk.App.Tests;
 
 public class RenderTests
 {
+    // The four output columns/rows place a one-texel line at each possible phase of a 4:1 reduction.
+    // On an unscaled axis, alternating lines reveal any filtering across adjacent output pixels.
+    private static bool Line(int coordinate, int reduction) =>
+        reduction == 1 ? coordinate % 2 == 0 : coordinate % 4 == coordinate / 4;
+
     [Fact]
-    public void DirtyRegionCoalescesContainedAndAdjacentStripsWhileKeepingDistantRectsSeparate()
+    public void WarpPreservesFineRgbLinesAtQuarterSize()
     {
-        // Stacked horizontal strips collapse into one upload with zero wasted pixels.
-        var strips = new List<Rectangle> { new(0, 0, 1920, 64), new(0, 64, 1920, 64), new(0, 128, 1920, 64) };
-        DirtyRegion.Coalesce(strips);
-        Assert.Equal([new Rectangle(0, 0, 1920, 192)], strips);
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        const int size = 16;
+        var pixels = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int i = (y * size + x) * 4;
+                pixels[i] = Line(x, 4) ? (byte)255 : (byte)0;
+                pixels[i + 1] = Line(x, 4) && Line(y, 4) ? (byte)255 : (byte)0;
+                pixels[i + 2] = Line(y, 4) ? (byte)255 : (byte)0;
+                pixels[i + 3] = 255;
+            }
+        using var frame = new CpuFrameSource(size, size);
+        using var batch = DirtyBatch.Copy(pixels, size, new Rectangle[] { new(0, 0, size, size) });
+        frame.Remember(batch);
+        frame.Bind(gpu);
+        var view = Viewport.Create(new(4, 4, 1, 1), size, size, ScaleMode.Fit, 0, 0);
+        byte[] image = ReadPixels(gpu, frame, view);
+        // One column, one dot, one row respectively cover 4, 1, 4 out of 16 source texels.
+        for (int i = 0; i < image.Length; i += 4)
+            Assert.Equal(new byte[] { 64, 16, 64, 255 }, image.AsSpan(i, 4).ToArray());
+    }
 
-        // Duplicate and contained rectangles collapse cleanly.
-        var overlap = new List<Rectangle> { new(10, 10, 100, 100), new(20, 20, 30, 30), new(10, 10, 100, 100), new(0, 0, 0, 5) };
-        DirtyRegion.Coalesce(overlap);
-        Assert.Equal([new Rectangle(10, 10, 100, 100)], overlap);
-
-        // Tiny rects at opposite corners stay separate instead of uploading the whole screen.
-        var distant = new List<Rectangle> { new(0, 0, 16, 16), new(1900, 1060, 16, 16) };
-        DirtyRegion.Coalesce(distant);
-        Assert.Equal(2, distant.Count);
+    [Theory]
+    [InlineData(4, 4)]
+    [InlineData(4, 1)]
+    [InlineData(1, 4)]
+    public unsafe void WarpPreservesFineYuvLinesOnEachReducedAxis(int reduceX, int reduceY)
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        int width = 4 * reduceX, height = 4 * reduceY;
+        canvas.Resize(gpu, width, height, height);
+        void Fill(ID3D11ShaderResourceView plane, Func<int, int, byte> sample)
+        {
+            var data = new byte[width * height];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++) data[y * width + x] = sample(x, y);
+            using var texture = plane.Resource;
+            fixed (byte* start = data)
+                gpu.Context.UpdateSubresource(texture, 0, null, (nint)start, (uint)width, 0);
+        }
+        Fill(canvas.Y, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)128);
+        Fill(canvas.U, (x, _) => Line(x, reduceX) ? (byte)176 : (byte)112);
+        Fill(canvas.V, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)112);
+        var view = Viewport.Create(new(4, 4, 1, 1), 16, 16, ScaleMode.Fit, 0, 0);
+        byte[] image = ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                double column = reduceX == 4 ? 0.25 : Line(x, 1) ? 1 : 0;
+                double row = reduceY == 4 ? 0.25 : Line(y, 1) ? 1 : 0;
+                double luma = 128 + 48 * row, cb = -16 + 64 * column, cr = -16 + 64 * row;
+                double[] channels = [luma + 1.8556 * cb, luma - 0.187324 * cb - 0.468124 * cr, luma + 1.5748 * cr];
+                for (int c = 0; c < channels.Length; c++)
+                {
+                    int expected = (int)Math.Clamp(Math.Round(channels[c]), 0, 255);
+                    Assert.InRange((int)image[(y * 4 + x) * 4 + c], expected - 1, expected + 1);
+                }
+            }
     }
 
     [Fact]
@@ -46,10 +99,11 @@ public class RenderTests
             new byte[] { 200, 0, 0, 255 }.CopyTo(pixels, y * 16 + 4);
         }
         new byte[] { 0, 120, 0, 255 }.CopyTo(pixels, 28);
-        using var batch = DirtyBatch.Copy(pixels, 4, [new Rectangle(0, 0, 2, 2), new Rectangle(3, 1, 1, 1)]);
+        Rectangle[] regions = [new(0, 0, 2, 2), new(3, 1, 1, 1)];
+        using var batch = DirtyBatch.Copy(pixels, 4, regions);
         Array.Fill(pixels, (byte)0xff);
         frame.Remember(batch);
-        Assert.Equal(20L, frame.Upload(gpu, [new Rectangle(0, 0, 2, 2), new Rectangle(3, 1, 1, 1)]));
+        Assert.Equal(20L, frame.Upload(gpu, regions));
 
         var fit = Viewport.Create(new(8, 8, 1, 1), 4, 2, ScaleMode.Fit, 0, 0);
         var image = ReadPixels(gpu, frame, fit);

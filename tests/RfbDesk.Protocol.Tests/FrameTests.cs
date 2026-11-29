@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using RfbDesk.Protocol;
 
@@ -24,9 +25,6 @@ public class FrameTests
         var compact = Metadata.Layout(Convert.FromHexString("0005078004380F000870"), default);
         Assert.Equal((1920,1080,3840,2160), (compact.LogicalWidth, compact.LogicalHeight, compact.Width, compact.Height));
 
-        var vendor = Convert.FromHexString("0014000100041008FD001008FD011008FD021008FD03");
-        Assert.Equal(vendor.Length - 2, Wire.U16(vendor));
-        Assert.Equal(new uint[] { 0x1008fd00, 0x1008fd01, 0x1008fd02, 0x1008fd03 }, Metadata.Keysyms(vendor[2..]));
         byte[] keyboard = [.. Convert.FromHexString("001F0001000000000017"), .. "com.apple.keylayout.ABC"u8];
         Assert.Equal(keyboard.Length - 2, Wire.U16(keyboard));
         Assert.Equal("com.apple.keylayout.ABC", Metadata.InputSource(keyboard[2..]));
@@ -119,6 +117,44 @@ public class FrameTests
     }
 
     [Fact]
+    public void PartialPaintsAndInvalidationsKeepCoverageAcrossWordAndRowBoundaries()
+    {
+        // Each row starts two bits further into a coverage word.
+        var frame = new Framebuffer(130, 3);
+        void Paint(Rectangle r) => frame.Paint(r, new byte[r.Width * r.Height * 4], Bgrx);
+        Paint(new(2, 0, 127, 3));
+        Paint(new(0, 0, 3, 3));
+        Assert.False(frame.IsComplete);
+        frame.Invalidate(new(63, 0, 2, 3));
+        Paint(new(128, 0, 2, 3));
+        Paint(new(63, 0, 2, 2));
+        Assert.False(frame.IsComplete);
+        Paint(new(63, 2, 2, 1));
+        Assert.True(frame.IsComplete);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(-1, 0)]
+    [InlineData(0, 1)]
+    [InlineData(0, -1)]
+    public void CopyRectKeepsTheKnownPartOfAnOverlappingScroll(int dx, int dy)
+    {
+        // Before the scroll the middle pixel is missing. It must move with the pixels:
+        // repainting its new position completes the frame.
+        int width = dx == 0 ? 1 : 3, height = dy == 0 ? 1 : 3;
+        var frame = new Framebuffer(width, height);
+        frame.Paint(new(0, 0, width, height), new byte[width * height * 4], Bgrx);
+        int x = width / 2, y = height / 2;
+        frame.Invalidate(new(x, y, 1, 1));
+        frame.Copy(Math.Max(0, -dx), Math.Max(0, -dy),
+            new(Math.Max(0, dx), Math.Max(0, dy), width - Math.Abs(dx), height - Math.Abs(dy)));
+        Assert.False(frame.IsComplete);
+        frame.Paint(new(x + dx, y + dy, 1, 1), new byte[4], Bgrx);
+        Assert.True(frame.IsComplete);
+    }
+
+    [Fact]
     public void Rgb565PixelsExpandToFullRangeBgra()
     {
         var format = PixelFormat.Parse(Messages.SetPixelFormat565.AsSpan(4));
@@ -136,16 +172,18 @@ public class FrameTests
     {
         var format = PixelFormat.Parse(Messages.SetPixelFormat565.AsSpan(4));
         Assert.True(format.IsRgb565);
-        var frame = new Framebuffer(256, 256);
-        var pixels = new byte[65536 * 2];
-        for (int v = 0; v < 65536; v++) (pixels[2 * v], pixels[2 * v + 1]) = ((byte)v, (byte)(v >> 8));
-        frame.Paint(new(0, 0, 256, 256), pixels, format);
-        var expected = new byte[4];
-        for (int v = 0; v < 65536; v++)
+        const int width = 257, height = 256; // Every 16-bit value, with a scalar tail on each row.
+        var frame = new Framebuffer(width, height);
+        var pixels = new byte[width * height * 2];
+        var expected = new byte[width * height * 4];
+        for (int i = 0; i < width * height; i++)
         {
-            format.Convert(pixels.AsSpan(2 * v, 2), expected);
-            Assert.Equal(expected, frame.Bgra.Span.Slice(4 * v, 4).ToArray());
+            var pixel = pixels.AsSpan(2 * i, 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(pixel, (ushort)i);
+            format.Convert(pixel, expected.AsSpan(4 * i, 4));
         }
+        frame.Paint(new(0, 0, width, height), pixels, format);
+        Assert.Equal(expected, frame.Bgra.ToArray());
     }
 
     [Fact(Timeout = 5000)]

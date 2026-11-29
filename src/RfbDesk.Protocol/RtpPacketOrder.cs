@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace RfbDesk.Protocol;
 
-internal readonly record struct OrderedRtpPacket(byte[] Data, long Arrived, bool GapBefore = false);
+internal readonly record struct OrderedRtpPacket(ReadOnlyMemory<byte> Data, long Arrived, bool GapBefore = false);
 
 /// <summary>Orders authenticated packets by their extended SRTP index within each source.
 /// Contiguous packets pass immediately. Only packets following a gap incur a wait.</summary>
@@ -20,7 +20,8 @@ internal sealed class RtpPacketOrder
         internal readonly SortedList<ulong, OrderedRtpPacket> Waiting = [];
     }
 
-    internal void Add(uint ssrc, ulong index, byte[] data, long arrived, List<OrderedRtpPacket> output)
+    /// <summary>Consume output before the caller reuses the input buffer. Packets kept behind a gap own their bytes.</summary>
+    internal void Add(uint ssrc, ulong index, ReadOnlyMemory<byte> data, long arrived, List<OrderedRtpPacket> output)
     {
         AdvanceTime(arrived, output);
         if (!sources.TryGetValue(ssrc, out var source))
@@ -35,16 +36,15 @@ internal sealed class RtpPacketOrder
         }
         source.LastArrival = arrived;
         if (index < source.Next) return;
-        var packet = new OrderedRtpPacket(data, arrived);
         if (index == source.Next)
         {
-            output.Add(packet);
+            output.Add(new(data, arrived));
             source.Next++;
             Drain(source, output, gapBefore: false);
             return;
         }
 
-        source.Waiting.TryAdd(index, packet);
+        if (!source.Waiting.ContainsKey(index)) source.Waiting.Add(index, new(data.ToArray(), arrived));
         nextDeadline = Math.Min(nextDeadline, arrived + WaitTicks);
         // Once the missing index falls outside SRTP's replay window it cannot be accepted.
         while (source.Waiting.Count > 0 && index >= source.Next + ReplayWindow)

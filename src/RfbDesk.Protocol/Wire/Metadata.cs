@@ -73,16 +73,6 @@ internal static class Metadata
             header.Height > 0 ? header.Height : backing.Height, current, flags, displays.AsReadOnly());
     }
 
-    internal static uint[] Keysyms(byte[] payload)
-    {
-        var f = new Fields(payload);
-        _ = f.Word();
-        int count = f.Word();
-        var keys = new uint[count];
-        for (int i = 0; i < count; i++) keys[i] = f.Dword();
-        return keys;
-    }
-
     internal static string InputSource(byte[] payload)
     {
         var f = new Fields(payload);

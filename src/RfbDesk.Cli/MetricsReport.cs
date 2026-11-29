@@ -42,6 +42,7 @@ internal static class MetricsReport
         private readonly List<double> rtt = [];
         private SessionMetricRow? slowestPresent, slowestUpdate;
         private double hevcMs, rfbMs, waitingMs, rfbPeak, videoPeak;
+        private double? peakHevcFps;
         private long paintedUpdates;
 
         public void Add(SessionMetricRow row)
@@ -54,6 +55,8 @@ internal static class MetricsReport
                 default: waitingMs += row.IntervalMs; break;
             }
             if (row.TcpRttMs is double ms) rtt.Add(ms);
+            if (!row.Final && row.IntervalMs > 0 && row.HevcPresentedFrames is int frames)
+                peakHevcFps = Math.Max(peakHevcFps ?? 0, frames * 1000.0 / row.IntervalMs);
             if (row.PacketToPresentP95Ms is double present && present > (slowestPresent?.PacketToPresentP95Ms ?? -1))
                 slowestPresent = row;
             if (row.RfbRequestToFirstByteP95Ms is double update && update > (slowestUpdate?.RfbRequestToFirstByteP95Ms ?? -1))
@@ -81,6 +84,8 @@ internal static class MetricsReport
                 Line($"  HEVC SRTP: peak {videoPeak:F2} Mbit/s, latest gaps {missing}/{last.ExpectedPackets} ({100.0 * missing / last.ExpectedPackets:F3}%), reordered {last.ReorderedPackets}");
             if (last.RecoveryAttempts is > 0)
                 Line($"  HEVC recovery: {last.CompletedRecoveries}/{last.RecoveryAttempts} completed, {last.RefreshRequestsSent} keyframe requests sent");
+            if (peakHevcFps is double fps)
+                Line($"  Peak HEVC presentation rate {fps:F2} frames/s across complete intervals");
             if (slowestPresent is { } slow)
                 Line($"  Highest HEVC interval p95, last packet to Present: {slow.PacketToPresentP95Ms:F2} ms at {slow.Utc:u}");
             if (paintedUpdates > 0)

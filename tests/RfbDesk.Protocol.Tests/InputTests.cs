@@ -134,13 +134,13 @@ public class InputTests
         Assert.InRange(layout, 1, messages.Count - 2);
         const string fullRequest = "03000000000001000100";
         Assert.Equal(fullRequest, messages[layout + 1]);
-        Assert.Equal(2, messages.Count(m => m == fullRequest)); // layout and first DeviceInfo
+        Assert.Single(messages, m => m == fullRequest);
         foreach (int i in Enumerable.Range(0, producers))
         {
             string expected = i % 2 == 0 ? $"04000000{i:X8}" : $"0500{i:X4}{i + 1:X4}";
             Assert.Contains(expected, messages);
         }
-        Assert.Equal(1 + producers + 3, messages.Count);
+        Assert.Equal(1 + producers + 2, messages.Count);
     }
 
     [Fact(Timeout = 5000)]

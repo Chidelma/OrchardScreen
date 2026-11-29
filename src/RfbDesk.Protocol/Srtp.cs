@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace RfbDesk.Protocol;
@@ -20,17 +22,16 @@ internal sealed class SrtpReceiver : IDisposable
         rtcp = new(blob[..32], blob[32..], 3);
     }
 
-    /// <summary>Authenticates and decrypts an SRTP packet. Returns the plaintext packet without its tag,
-    /// or null when the tag does not match or the packet repeats one already accepted.</summary>
-    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet) => UnprotectRtp(packet, out _, out _);
-
-    /// <summary>Index is the packet's 48-bit SRTP index, ROC || seq, once accepted.</summary>
-    internal byte[]? UnprotectRtp(ReadOnlySpan<byte> packet, out bool authenticated, out ulong index)
+    /// <summary>Authenticates an SRTP packet, then decrypts it in place. The returned slice excludes the
+    /// tag and borrows the input buffer. Rejected packets return an empty slice; an authenticated replay
+    /// still reports its 48-bit index, ROC || seq.</summary>
+    internal ReadOnlyMemory<byte> UnprotectRtp(Memory<byte> datagram, out bool authenticated, out ulong index)
     {
         authenticated = false;
         index = 0;
+        var packet = datagram.Span;
         int header = RtpHeaderLength(packet);
-        if (header < 0 || packet.Length < header + TagLength) return null;
+        if (header < 0 || packet.Length < header + TagLength) return default;
         uint ssrc = Wire.U32(packet, 8);
         ushort seq = Wire.U16(packet, 2);
         var body = packet[..^TagLength];
@@ -45,14 +46,13 @@ internal sealed class SrtpReceiver : IDisposable
             BinaryPrimitives.WriteUInt32BigEndian(trailer, candidate);
             if (rtp.Verify(body, trailer, packet[^TagLength..])) { roc = candidate; break; }
         }
-        if (roc is not uint found) return null;
+        if (roc is not uint found) return default;
         authenticated = true;
         index = ((ulong)found << 16) | seq;
         if (stream is null) streams[ssrc] = new(index);
-        else if (!stream.Accept(index)) return null;
-        var plain = body.ToArray();
-        rtp.Crypt(plain.AsSpan(header), ssrc, index);
-        return plain;
+        else if (!stream.Accept(index)) return default;
+        rtp.Crypt(body[header..], ssrc, index);
+        return datagram[..body.Length];
     }
 
     /// <summary>Authenticates and decrypts an SRTCP compound packet. Returns the plaintext without the
@@ -123,6 +123,7 @@ internal sealed class SrtpReceiver : IDisposable
         private readonly Aes cipher = Aes.Create();
         private readonly IncrementalHash hmac;
         private readonly byte[] salt;
+        private byte[] workspace = []; // Packet processing is serial within this key session.
 
         internal Session(ReadOnlySpan<byte> masterKey, ReadOnlySpan<byte> masterSalt, byte firstLabel)
         {
@@ -154,12 +155,10 @@ internal sealed class SrtpReceiver : IDisposable
         {
             Span<byte> iv = stackalloc byte[16];
             salt.CopyTo(iv);
-            Span<byte> mix = stackalloc byte[16];
-            // The 48-bit index lands in bytes 8..13; the SSRC then fills 4..7.
-            BinaryPrimitives.WriteUInt64BigEndian(mix[6..], index);
-            BinaryPrimitives.WriteUInt32BigEndian(mix[4..], ssrc);
-            for (int i = 0; i < 16; i++) iv[i] ^= mix[i];
-            Keystream(cipher, iv, data);
+            iv[14..].Clear();
+            Wire.Put32(iv, 4, Wire.U32(iv, 4) ^ ssrc);
+            BinaryPrimitives.WriteUInt64BigEndian(iv[8..], Wire.U64(iv[8..]) ^ (index << 16));
+            Keystream(cipher, iv, data, ref workspace);
         }
 
         public void Dispose()
@@ -167,6 +166,7 @@ internal sealed class SrtpReceiver : IDisposable
             cipher.Dispose();
             hmac.Dispose();
             CryptographicOperations.ZeroMemory(salt);
+            CryptographicOperations.ZeroMemory(workspace);
         }
     }
 
@@ -176,6 +176,7 @@ internal sealed class SrtpReceiver : IDisposable
         using var aes = Aes.Create();
         aes.Key = masterKey.ToArray();
         Span<byte> iv = stackalloc byte[16];
+        iv.Clear();
         masterSalt.CopyTo(iv);
         iv[7] ^= label;
         var output = new byte[length];
@@ -186,17 +187,36 @@ internal sealed class SrtpReceiver : IDisposable
     /// <summary>XORs AES counter-mode keystream into data; the counter is the IV's low 16 bits.</summary>
     internal static void Keystream(Aes aes, ReadOnlySpan<byte> iv, Span<byte> data)
     {
-        int blocks = (data.Length + 15) / 16;
-        if (blocks > 0x10000) throw new ArgumentException("SRTP payload exceeds the 16-bit block counter.");
-        var counters = new byte[blocks * 16];
-        for (int b = 0; b < blocks; b++)
+        byte[] workspace = [];
+        Keystream(aes, iv, data, ref workspace);
+        CryptographicOperations.ZeroMemory(workspace);
+    }
+
+    private static void Keystream(Aes aes, ReadOnlySpan<byte> iv, Span<byte> data, ref byte[] workspace)
+    {
+        if (data.Length > 0x10000 * 16) throw new ArgumentException("SRTP payload exceeds the 16-bit block counter.");
+        if (data.IsEmpty) return;
+        int padded = (data.Length + 15) & ~15;
+        if (workspace.Length < 2 * padded)
         {
-            var block = counters.AsSpan(b * 16, 16);
-            iv.CopyTo(block);
-            BinaryPrimitives.WriteUInt16BigEndian(block[14..], (ushort)(Wire.U16(iv, 14) + b));
+            CryptographicOperations.ZeroMemory(workspace);
+            workspace = new byte[2 * padded];
         }
-        var stream = aes.EncryptEcb(counters, PaddingMode.None);
-        for (int i = 0; i < data.Length; i++) data[i] ^= stream[i];
+        var counters = workspace.AsSpan(0, padded);
+        var stream = workspace.AsSpan(padded, padded);
+        var prefix = iv[..14];
+        ushort first = Wire.U16(iv, 14);
+        for (int b = 0; b < padded / 16; b++)
+        {
+            var block = counters.Slice(b * 16, 16);
+            prefix.CopyTo(block);
+            BinaryPrimitives.WriteUInt16BigEndian(block[14..], (ushort)(first + b));
+        }
+        aes.EncryptEcb(counters, stream, PaddingMode.None);
+        var words = MemoryMarshal.Cast<byte, Vector<byte>>(data);
+        var mask = MemoryMarshal.Cast<byte, Vector<byte>>(stream);
+        for (int i = 0; i < words.Length; i++) words[i] ^= mask[i];
+        for (int i = words.Length * Vector<byte>.Count; i < data.Length; i++) data[i] ^= stream[i];
     }
 }
 

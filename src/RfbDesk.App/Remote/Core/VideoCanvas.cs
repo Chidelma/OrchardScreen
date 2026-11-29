@@ -4,8 +4,7 @@ using Vortice.Mathematics;
 
 namespace RfbDesk.App.Remote;
 
-/// <summary>The full-screen YUV canvas that strip pictures are copied into. It shows the screen only once
-/// every strip has arrived; until then the rows of missing strips are black.</summary>
+/// <summary>The resident YUV planes for decoded strips. The viewer presents them once all rows have been uploaded.</summary>
 internal sealed class VideoCanvas : IDisposable
 {
     private readonly ID3D11Texture2D[] planes = new ID3D11Texture2D[3];
@@ -20,26 +19,20 @@ internal sealed class VideoCanvas : IDisposable
     public ID3D11ShaderResourceView U => views[1];
     public ID3D11ShaderResourceView V => views[2];
 
-    /// <summary>Clears the canvas to black for strips of width × stripHeight that fill height rows.</summary>
-    public unsafe void Resize(FrameRenderer gpu, int width, int height, int stripHeight)
+    public void Resize(FrameRenderer gpu, int width, int height, int stripHeight)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stripHeight);
-        var black = new byte[checked(width * height)];
         var desc = new Texture2DDescription(Format.R8_UNorm, (uint)width, (uint)height,
             mipLevels: 1, bindFlags: BindFlags.ShaderResource);
         Dispose();
         try
         {
-            fixed (byte* data = black)
+            for (int i = 0; i < planes.Length; i++)
             {
-                for (int i = 0; i < planes.Length; i++)
-                {
-                    if (i == 1) Array.Fill(black, (byte)128);
-                    planes[i] = gpu.Device.CreateTexture2D(desc, new SubresourceData((nint)data, (uint)width));
-                    views[i] = gpu.Device.CreateShaderResourceView(planes[i]);
-                }
+                planes[i] = gpu.Device.CreateTexture2D(desc);
+                views[i] = gpu.Device.CreateShaderResourceView(planes[i]);
             }
             this.width = width;
             this.height = height;

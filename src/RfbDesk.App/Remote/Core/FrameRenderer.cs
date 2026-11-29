@@ -21,28 +21,50 @@ internal sealed class FrameRenderer : IDisposable
         SamplerState sampler0 : register(s0);
         """;
 
-    private const string RgbShader = Shader + """
+    private const string RgbShader = """
         Texture2D frame : register(t0);
-        float4 ps(Vertex v) : SV_Target { return float4(frame.Sample(sampler0, v.uv).rgb, 1); }
+        float3 ReadPixel(float2 uv) { return frame.Sample(sampler0, uv).rgb; }
+        float3 ToRgb(float3 channels) { return channels; }
         """;
 
-    private const string YuvShader = Shader + """
+    private const string YuvShader = """
         Texture2D<float> luma : register(t0);
         Texture2D<float> u : register(t1);
         Texture2D<float> v : register(t2);
+        float3 ReadPixel(float2 uv) {
+            return float3(luma.Sample(sampler0, uv), u.Sample(sampler0, uv), v.Sample(sampler0, uv));
+        }
+        float3 ToRgb(float3 channels) {
+            float y = channels.x, cb = channels.y - 128.0 / 255.0, cr = channels.z - 128.0 / 255.0;
+            return saturate(float3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb));
+        }
+        """;
+
+    private const string FilterShader = """
         float4 ps(Vertex input) : SV_Target {
-            float y = luma.Sample(sampler0, input.uv);
-            float cb = u.Sample(sampler0, input.uv) - 128.0 / 255.0;
-            float cr = v.Sample(sampler0, input.uv) - 128.0 / 255.0;
-            float3 rgb = float3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
-            return float4(saturate(rgb), 1);
+            float2 uv = input.uv;
+        #if REDUCE_X || REDUCE_Y
+            // Sample each half of the output pixel's footprint on strongly reduced axes.
+            // At aligned 4:1 scale the linear sampler weights all four source texels equally.
+            float2 offset = 0.25 * float2(REDUCE_X * ddx(uv.x), REDUCE_Y * ddy(uv.y));
+            float3 channels = ReadPixel(uv - offset) + ReadPixel(uv + offset);
+        #if REDUCE_X && REDUCE_Y
+            offset.y = -offset.y;
+            channels = (channels + ReadPixel(uv - offset) + ReadPixel(uv + offset)) * 0.25;
+        #else
+            channels *= 0.5;
+        #endif
+        #else
+            float3 channels = ReadPixel(uv);
+        #endif
+            return float4(ToRgb(channels), 1);
         }
         """;
 
     public ID3D11Device Device { get; }
     public ID3D11DeviceContext Context { get; }
     private readonly ID3D11VertexShader vertex;
-    private readonly ID3D11PixelShader pixel, yuvPixel;
+    private readonly ID3D11PixelShader?[] rgbShaders = new ID3D11PixelShader?[4], yuvShaders = new ID3D11PixelShader?[4];
     private readonly ID3D11SamplerState point, linear;
 
     public FrameRenderer(DriverType driver)
@@ -57,11 +79,7 @@ internal sealed class FrameRenderer : IDisposable
             using var protection = Context.QueryInterface<ID3D11Multithread>();
             protection.SetMultithreadProtected(true);
             var vs = Compiler.Compile(Shader, "vs", "RemoteFrame", "vs_5_0");
-            var ps = Compiler.Compile(RgbShader, "ps", "RemoteFrame", "ps_5_0");
             vertex = Device.CreateVertexShader(vs.Span);
-            pixel = Device.CreatePixelShader(ps.Span);
-            var yuv = Compiler.Compile(YuvShader, "ps", "VideoCanvas", "ps_5_0");
-            yuvPixel = Device.CreatePixelShader(yuv.Span);
             point = Device.CreateSamplerState(SamplerDescription.PointClamp);
             linear = Device.CreateSamplerState(SamplerDescription.LinearClamp);
         }
@@ -70,7 +88,7 @@ internal sealed class FrameRenderer : IDisposable
 
     public void Draw(ID3D11RenderTargetView target, ID3D11ShaderResourceView source, Viewport view)
     {
-        PrepareDraw(target, view, pixel);
+        PrepareDraw(target, view, view.FrameWidth, view.FrameHeight, video: false);
         Context.PSSetShaderResource(0, source);
         Context.Draw(3, 0);
         Context.PSUnsetShaderResource(0);
@@ -79,7 +97,7 @@ internal sealed class FrameRenderer : IDisposable
 
     public void DrawYuv(ID3D11RenderTargetView target, VideoCanvas canvas, Viewport view)
     {
-        PrepareDraw(target, view, yuvPixel);
+        PrepareDraw(target, view, canvas.Width, canvas.Height, video: true);
         Context.PSSetShaderResource(0, canvas.Y);
         Context.PSSetShaderResource(1, canvas.U);
         Context.PSSetShaderResource(2, canvas.V);
@@ -90,24 +108,36 @@ internal sealed class FrameRenderer : IDisposable
         Context.UnsetRenderTargets();
     }
 
-    private void PrepareDraw(ID3D11RenderTargetView target, Viewport view, ID3D11PixelShader shader)
+    private void PrepareDraw(ID3D11RenderTargetView target, Viewport view, int sourceWidth, int sourceHeight, bool video)
     {
+        float width = (float)(view.FrameWidth * view.Scale), height = (float)(view.FrameHeight * view.Scale);
         Context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1));
         Context.OMSetRenderTargets(target);
-        Context.RSSetViewport((float)view.Left, (float)view.Top,
-            (float)(view.FrameWidth * view.Scale), (float)(view.FrameHeight * view.Scale));
+        Context.RSSetViewport((float)view.Left, (float)view.Top, width, height);
         Context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         Context.VSSetShader(vertex);
-        Context.PSSetShader(shader);
-        Context.PSSetSampler(0, view.Scale == 1 ? point : linear);
+        Context.PSSetShader(PixelShader(video, sourceWidth > 2 * width, sourceHeight > 2 * height));
+        Context.PSSetSampler(0, width == sourceWidth && height == sourceHeight ? point : linear);
+    }
+
+    // Compile each sampling pattern on first use. Ordinary scaling keeps its single-sample shader.
+    private ID3D11PixelShader PixelShader(bool video, bool reduceX, bool reduceY)
+    {
+        var shaders = video ? yuvShaders : rgbShaders;
+        int index = (reduceX ? 1 : 0) | (reduceY ? 2 : 0);
+        if (shaders[index] is { } shader) return shader;
+        var defines = $"#define REDUCE_X {(reduceX ? 1 : 0)}\n#define REDUCE_Y {(reduceY ? 1 : 0)}\n";
+        string source = defines + Shader + (video ? YuvShader : RgbShader) + FilterShader;
+        var code = Compiler.Compile(source, "ps", video ? "VideoCanvas" : "RemoteFrame", "ps_5_0");
+        return shaders[index] = Device.CreatePixelShader(code.Span);
     }
 
     public void Dispose()
     {
         linear?.Dispose();
         point?.Dispose();
-        yuvPixel?.Dispose();
-        pixel?.Dispose();
+        foreach (var shader in yuvShaders) shader?.Dispose();
+        foreach (var shader in rgbShaders) shader?.Dispose();
         vertex?.Dispose();
         Context.Dispose();
         Device.Dispose();

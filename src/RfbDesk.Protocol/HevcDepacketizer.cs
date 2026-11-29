@@ -2,12 +2,13 @@ using System.Diagnostics;
 
 namespace RfbDesk.Protocol;
 
-/// <summary>One HEVC NAL unit (header included) with the decoding-order number its packet carried.
+/// <summary>One HEVC NAL unit with its Annex B start code and the decoding-order number its packet carried.
 /// Last is set on the final unit of a picture: the one completed by a packet with the RTP marker bit.</summary>
-internal readonly record struct NalUnit(uint Ssrc, uint Timestamp, ushort Don, byte[] Data, bool Last = false, long ArrivedTimestamp = 0)
+internal readonly record struct NalUnit(uint Ssrc, uint Timestamp, ushort Don, byte[] AnnexB, bool Last = false, long ArrivedTimestamp = 0)
 {
+    internal static ReadOnlySpan<byte> StartCode => [0, 0, 0, 1];
     internal bool Irap => Type is >= 16 and <= 21;
-    internal int Type => (Data[0] >> 1) & 0x3f;
+    internal int Type => (AnnexB[StartCode.Length] >> 1) & 0x3f;
 }
 
 /// <summary>Turns decrypted video RTP (§10.6) into NAL units. Every structure carries a DONL: a single
@@ -20,8 +21,14 @@ internal sealed class HevcDepacketizer
 {
     private const int Aggregation = 48, Fragment = 49, MaxUnit = 8 << 20;
     private readonly Dictionary<uint, Reassembly> fragments = [];
+    // Keep one scratch buffer across finished pictures. Interleaved sources own their active buffers.
+    private MemoryStream? spare;
 
-    internal void DiscardFragments() => fragments.Clear();
+    internal void DiscardFragments()
+    {
+        fragments.Clear();
+        spare = null;
+    }
 
     /// <summary>Units abandoned partway through reassembly.</summary>
     internal long Abandoned { get; private set; }
@@ -68,7 +75,7 @@ internal sealed class HevcDepacketizer
                     int size = Wire.U16(units);
                     if (size < 2 || 2 + size > units.Length) { Malformed++; break; }
                     units = units[2..];
-                    output.Add(new(ssrc, timestamp, don, units[..size].ToArray(), marker && units.Length == size, arrived));
+                    output.Add(new(ssrc, timestamp, don, [.. NalUnit.StartCode, .. units[..size]], marker && units.Length == size, arrived));
                     units = units[size..];
                 }
                 break;
@@ -80,7 +87,9 @@ internal sealed class HevcDepacketizer
                 if ((fu & 0x80) != 0)
                 {
                     if (state.Unit is not null) Abandon(state);
-                    state.Unit = new();
+                    state.Unit = spare ?? new();
+                    spare = null;
+                    state.Unit.Write(NalUnit.StartCode);
                     state.Unit.WriteByte((byte)((payload[0] & 0x81) | ((fu & 0x3f) << 1)));
                     state.Unit.WriteByte(payload[1]);
                     state.Don = fragmentDon;
@@ -93,7 +102,7 @@ internal sealed class HevcDepacketizer
                     Orphans++;
                     return;
                 }
-                if (state.Unit.Length + data.Length > MaxUnit)
+                if (state.Unit.Length + data.Length > MaxUnit + NalUnit.StartCode.Length)
                 {
                     Abandon(state);
                     return;
@@ -103,11 +112,13 @@ internal sealed class HevcDepacketizer
                 if ((fu & 0x40) != 0)
                 {
                     output.Add(new(ssrc, timestamp, state.Don, state.Unit.ToArray(), marker, state.LastArrival));
+                    state.Unit.SetLength(0);
+                    spare = state.Unit;
                     state.Unit = null;
                 }
                 break;
             default:
-                output.Add(new(ssrc, timestamp, Wire.U16(payload, 2), [payload[0], payload[1], .. payload[4..]], marker, arrived));
+                output.Add(new(ssrc, timestamp, Wire.U16(payload, 2), [.. NalUnit.StartCode, payload[0], payload[1], .. payload[4..]], marker, arrived));
                 break;
         }
     }

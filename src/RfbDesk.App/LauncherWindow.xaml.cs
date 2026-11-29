@@ -18,6 +18,8 @@ public sealed partial class LauncherWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.Resize(new(480, 780));
         var settings = SettingsStore.Load();
+        VideoBox.IsChecked = settings.Video;
+        VideoBox.Click += (_, _) => SettingsStore.Save(SettingsStore.Load() with { Video = VideoBox.IsChecked == true });
         QualityChoice.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         QualityChoice.SelectionChanged += (_, _) => SettingsStore.Save(SettingsStore.Load() with { Depth = Depth });
         MetricsBox.IsChecked = settings.SessionMetrics;

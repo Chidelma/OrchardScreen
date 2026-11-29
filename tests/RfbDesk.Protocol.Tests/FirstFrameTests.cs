@@ -27,8 +27,9 @@ public class FirstFrameTests
         byte[] init = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000");
         byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
         byte[] deviceInfo = Convert.FromHexString("00000000000000000000045600020102");
+        byte[] keysyms = Convert.FromHexString("0000000000000000000004530014000100041008FD001008FD011008FD021008FD03");
         byte[] pixels = Convert.FromHexString("0000000000020001000000003322110066554400");
-        byte[] first = pixelsInFirstUpdate ? [0,0,0,2, ..deviceInfo, ..pixels] : [0,0,0,1, ..deviceInfo];
+        byte[] first = pixelsInFirstUpdate ? [0,0,0,3, ..deviceInfo, ..keysyms, ..pixels] : [0,0,0,1, ..deviceInfo];
         byte[] second = [0,0,0,1, ..deviceInfo];
         byte[] bootstrap = [..init, ..rekeyHeader, ..rekey];
         await stream.WriteAsync(bootstrap, ct);

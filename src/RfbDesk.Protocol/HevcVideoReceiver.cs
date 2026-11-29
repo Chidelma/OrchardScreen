@@ -72,18 +72,18 @@ internal sealed class HevcVideoReceiver
         return true;
     }
 
-    internal void Receive(byte[]? video, ulong index, long now, ChannelWriter<VideoAccessUnit> output)
+    internal void Receive(ReadOnlyMemory<byte> video, ulong index, long now, ChannelWriter<VideoAccessUnit> output)
     {
-        if (video is null) packets.AdvanceTime(now, ready);
+        if (video.IsEmpty) packets.AdvanceTime(now, ready);
         else
         {
             HasVideoPackets = true;
-            packets.Add(Wire.U32(video, 8), index, video, now, ready);
+            packets.Add(Wire.U32(video.Span, 8), index, video, now, ready);
         }
         foreach (var packet in ready)
         {
             long losses = Depacketizer.Abandoned + Depacketizer.Orphans + Depacketizer.Malformed;
-            Depacketizer.Push(packet.Data, reassembled, packet.Arrived);
+            Depacketizer.Push(packet.Data.Span, reassembled, packet.Arrived);
             if (packet.GapBefore || losses != Depacketizer.Abandoned + Depacketizer.Orphans + Depacketizer.Malformed)
                 LoseReference(now);
             foreach (var unit in reassembled)
