@@ -99,7 +99,9 @@ public sealed partial class ViewerWindow : Window
             session.Framebuffer.Width, session.Framebuffer.Height,
             MonitorRefresh.ForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)),
             error => DispatcherQueue.TryEnqueue(() => ShowNotice($"Performance log: {error}", seconds: 4))) : null;
-        Remote.Attach(session, log);
+        var metrics = settings.SessionMetrics ? new SessionMetrics(session, Path.Combine(SettingsStore.Folder, "metrics"),
+            error => DispatcherQueue.TryEnqueue(() => ShowNotice($"Connection metrics: {error}", seconds: 4))) : null;
+        Remote.Attach(session, log, metrics);
         clipboard.Attach(session);
         FocusRemote();
         var current = session;

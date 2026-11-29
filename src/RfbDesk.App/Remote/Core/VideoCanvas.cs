@@ -14,6 +14,7 @@ internal sealed class VideoCanvas : IDisposable
     private bool[] covered = [];
 
     public int Width => width;
+    public int Height => height;
     public bool Complete => width > 0 && missing == 0;
     public ID3D11ShaderResourceView Y => views[0];
     public ID3D11ShaderResourceView U => views[1];

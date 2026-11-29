@@ -17,6 +17,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly RfbSession session;
     private readonly PerfLog? log;
     private readonly PerfCounters? perf;
+    private readonly SessionMetrics? metrics;
     private long pendingBytes; // guarded by inbox
     private readonly Action notifyBinding;
     private readonly Action<Exception> reportFailure;
@@ -34,10 +35,11 @@ internal sealed class RenderLoop : IDisposable
     private ScaleMode mode;
     private double panX, panY;
 
-    public RenderLoop(RfbSession session, PerfLog? log, Action notifyBinding, Action<Exception> reportFailure)
+    public RenderLoop(RfbSession session, PerfLog? log, SessionMetrics? metrics, Action notifyBinding, Action<Exception> reportFailure)
     {
         this.session = session;
         this.log = log;
+        this.metrics = metrics;
         perf = log?.Counters;
         (width, height) = (session.Framebuffer.Width, session.Framebuffer.Height);
         this.reportFailure = reportFailure;
@@ -86,7 +88,7 @@ internal sealed class RenderLoop : IDisposable
             if (closed || subscribed is not null || media.State is MediaState.Unavailable or MediaState.Failed) return;
             subscribed = video = media;
             staleFramebuffer = session.Framebuffer;
-            feed = new VideoFeed(media, () => changed.Set());
+            feed = new VideoFeed(media, () => session.Framebuffer, () => changed.Set(), metrics);
             media.StateChanged += VideoStateChanged;
             // A failure raised before the subscription was missed.
             if (media.State == MediaState.Failed) EndVideo();
@@ -109,11 +111,11 @@ internal sealed class RenderLoop : IDisposable
         changed.Set();
     }
 
-    private void StopVideo(string reason)
+    private void StopVideo(string reason, MediaEndReason endReason)
     {
         MediaSession? current;
         lock (inbox) current = video;
-        current?.Stop(reason);
+        current?.Stop(reason, endReason);
     }
 
     private void Frame(FrameUpdate update)
@@ -170,6 +172,8 @@ internal sealed class RenderLoop : IDisposable
         int sourceDimensions = -1, sourceLayout = -1;
         // The shadow can collect batches across several Ready wakes before one Present.
         List<BatchTiming>? toPresent = perf is null ? null : [];
+        // A newer upload to the same strip replaces it before presentation.
+        Dictionary<int, long>? stripArrivals = metrics is null ? null : [];
         var dirty = new List<Rectangle>();
         long readyWait = 0;
         // A changed wake or timeout only interrupts this wait. Charge blocked time (excluding
@@ -230,11 +234,13 @@ internal sealed class RenderLoop : IDisposable
                     {
                         canvas.Dispose();
                         canvas = null;
+                        stripArrivals?.Clear();
                     }
                     if (sourceDimensions != sizeGeneration)
                     {
                         canvas?.Dispose();
                         canvas = null;
+                        stripArrivals?.Clear();
                         source?.Dispose();
                         source = new(view.FrameWidth, view.FrameHeight);
                         dirty.Clear();
@@ -288,18 +294,20 @@ internal sealed class RenderLoop : IDisposable
                                 // padding rows below it are dropped.
                                 if (canvas!.Width == 0)
                                     canvas.Resize(gpu, picture.Width,
-                                        (int)Math.Round((double)view.FrameHeight * picture.Width / view.FrameWidth), picture.Height);
+                                        DecodedStripBuffer.CanvasHeight(view.FrameWidth, view.FrameHeight, picture.Width), picture.Height);
                                 if (!canvas.Apply(gpu, strip.Strip, picture))
                                 {
                                     reshaped = true;
                                     break;
                                 }
                                 toPresent?.Add(new(strip.Decoded, strip.Arrived));
+                                if (stripArrivals is not null && strip.Strip * (long)picture.Height < canvas.Height)
+                                    stripArrivals[strip.Strip] = strip.Arrived;
                             }
                         }
                         finally { foreach (var strip in pictures) strip.Picture.Dispose(); }
                         // Unchanged strips are never resent, so a canvas of another shape cannot be refilled.
-                        if (reshaped) StopVideo("The video picture size changed.");
+                        if (reshaped) StopVideo("The video picture size changed.", MediaEndReason.PictureSizeChanged);
                     }
 
                     needsPresent = true;
@@ -330,8 +338,11 @@ internal sealed class RenderLoop : IDisposable
                     }
                     if (canvas is { Complete: true }) gpu.DrawYuv(target.Target, canvas, view);
                     else gpu.Draw(target.Target, source.View!, view);
-                    long presentStart = perf is null ? 0 : Stopwatch.GetTimestamp();
+                    long presentStart = perf is null && metrics is null ? 0 : Stopwatch.GetTimestamp();
                     target.Chain.Present(1, PresentFlags.None).CheckError();
+                    bool hevc = canvas is { Complete: true };
+                    metrics?.Presented(hevc, stripArrivals, presentStart);
+                    if (hevc) stripArrivals?.Clear();
                     perf?.Presented(toPresent!, presentStart, Stopwatch.GetTimestamp());
                     toPresent?.Clear();
                     hasPermit = needsPresent = false;
@@ -348,7 +359,8 @@ internal sealed class RenderLoop : IDisposable
                         // Unchanged strips are never resent, so the lost canvas cannot be rebuilt.
                         canvas.Dispose();
                         canvas = null;
-                        StopVideo("The graphics device was reset.");
+                        stripArrivals?.Clear();
+                        StopVideo("The graphics device was reset.", MediaEndReason.GraphicsDeviceReset);
                     }
                     gpu.Dispose();
                     gpu = null;

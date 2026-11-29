@@ -17,8 +17,11 @@ public sealed partial class LauncherWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.Resize(new(480, 780));
-        QualityChoice.SelectedIndex = SettingsStore.Load().Depth == PixelDepth.Bits16 ? 1 : 0;
+        var settings = SettingsStore.Load();
+        QualityChoice.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         QualityChoice.SelectionChanged += (_, _) => SettingsStore.Save(SettingsStore.Load() with { Depth = Depth });
+        MetricsBox.IsChecked = settings.SessionMetrics;
+        MetricsBox.Click += (_, _) => SettingsStore.Save(SettingsStore.Load() with { SessionMetrics = MetricsBox.IsChecked == true });
         ShowRecent();
         var last = (RecentList.ItemsSource as List<SavedHost>)?.FirstOrDefault();
         if (last != null) Fill(last);

@@ -26,7 +26,7 @@ public class ReceptionReportTests
         var reports = new ReceptionReports(0x01020304, "rfbdesk", 90000);
         long t = Stopwatch.GetTimestamp();
         // Source 10: sequence numbers 5..9 with 7 missing; ROC 1.
-        foreach (ushort seq in new ushort[] { 5, 6, 8, 9 }) reports.Packet(10, (1UL << 16) | seq, 1000, t);
+        foreach (ushort seq in new ushort[] { 5, 6, 8, 9 }) reports.Packet(10, (1UL << 16) | seq, 1000, t, 1200);
         byte[] sr = new byte[28];
         sr[0] = 0x80;
         sr[1] = 200;
@@ -56,5 +56,32 @@ public class ReceptionReportTests
         Assert.Equal(0, packet.Length % 4);
         // The next interval reports no new loss.
         Assert.Equal(0, reports.Build(t)[12]);
+    }
+
+    [Fact]
+    public void TransportTotalsTrackIndependentSequenceRangesAndLatePacketsAcrossRollover()
+    {
+        var reports = new ReceptionReports(7, "rfbdesk", VideoRateFeedback.ClockRate);
+        long t = Stopwatch.Frequency;
+        reports.Packet(10, 65534, 24000, t, 100);
+        reports.Packet(11, 10, 42, t, 200);
+        Assert.Null(reports.Totals().MaxJitterMs);
+        reports.Packet(10, 65536, 24000, t * 2, 300);
+        var gap = reports.Totals();
+        Assert.Equal(3, gap.Received);
+        Assert.Equal(4, gap.Expected);
+        Assert.Equal(62.5, gap.MaxJitterMs);
+        Assert.Equal(600, reports.ReceivedBytes);
+        Assert.Equal(0, reports.ReorderedPackets);
+
+        var firstReport = reports.Build(t * 2);
+        Assert.Equal(256 / 3, firstReport[12]); // Reading totals preserves the RR interval.
+        Assert.Equal(1, firstReport[15]);
+        reports.Packet(10, 65535, 24000, t * 2 + 1, 80);
+        Assert.Equal(4, reports.Totals().Received);
+        Assert.Equal(4, reports.Totals().Expected);
+        Assert.Equal(1, reports.ReorderedPackets);
+        Assert.Equal(t * 2 + 1, reports.LastPacketTimestamp);
+        Assert.Equal(680, reports.ReceivedBytes);
     }
 }

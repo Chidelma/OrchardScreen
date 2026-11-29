@@ -98,7 +98,7 @@ public sealed partial class RfbSession
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (payload.Length < 22 || Wire.U16(payload, 8) == 0 || Wire.U16(payload, 14) == 0)
-                created = new(MediaState.Unavailable);
+                created = new(MediaState.Unavailable, MediaEndReason.NoPorts);
             else
             {
                 var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
@@ -106,7 +106,7 @@ public sealed partial class RfbSession
                 catch (SocketException error)
                 {
                     bindError = error.Message;
-                    created = new(MediaState.Failed);
+                    created = new(MediaState.Failed, MediaEndReason.BindFailed);
                 }
             }
             media = created;
@@ -284,7 +284,7 @@ public sealed partial class RfbSession
                         if (media is { State: MediaState.Active } resized)
                         {
                             resizing = true;
-                            try { resized.Stop("The Mac's display size changed."); }
+                            try { resized.Stop("The Mac's display size changed.", MediaEndReason.PictureSizeChanged); }
                             finally { resizing = false; }
                             resume = true;
                         }

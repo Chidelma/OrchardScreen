@@ -6,31 +6,27 @@ namespace RfbDesk.App.Remote;
 /// <summary>A decoded strip picture. Arrived is when its last packet arrived; Decoded is when decoding ended.</summary>
 internal readonly record struct StripPicture(int Strip, DecodedPicture Picture, long Arrived, long Decoded);
 
-/// <summary>Decodes a media session's strip pictures on a worker and keeps only the newest picture of each
-/// strip until the render thread takes them: a strip picture covers its whole strip, so older ones are
-/// never needed. Until loss recovery exists, a decode error or a picture the session lost leaves later
-/// pictures referencing missing data, so the feed stops media and the viewer falls back to RFB.</summary>
+/// <summary>One decode worker owns the four strips' shared HEVC reference pictures.</summary>
 internal sealed class VideoFeed : IDisposable
 {
+    private readonly Func<Framebuffer> getFramebuffer;
     private readonly MediaSession media;
     private readonly Action changed;
-    private readonly Func<HevcDecoder> createDecoder;
+    private readonly SessionMetrics? metrics;
     private readonly Lock gate = new();
-    private readonly Dictionary<int, StripPicture> latest = [];
+    private DecodedStripBuffer? strips;
     private readonly CancellationTokenSource stop = new();
     private readonly Task worker;
     private bool disposed;
 
-    public VideoFeed(MediaSession media, Action changed, Func<HevcDecoder>? createDecoder = null)
+    public VideoFeed(MediaSession media, Func<Framebuffer> getFramebuffer, Action changed, SessionMetrics? metrics = null)
     {
+        this.getFramebuffer = getFramebuffer;
         this.media = media;
         this.changed = changed;
-        this.createDecoder = createDecoder ?? (() => new HevcDecoder());
-        media.PictureLost += Lost;
+        this.metrics = metrics;
         worker = Task.Run(Run);
     }
-
-    private void Lost() => media.Stop("The media session lost a picture.");
 
     internal static StripPicture? DecodePicture(HevcDecoder decoder, VideoAccessUnit unit,
         Action<VideoAccessUnit> acknowledge)
@@ -52,52 +48,72 @@ internal sealed class VideoFeed : IDisposable
     /// <summary>Newest decoded picture per strip since the last call. The caller disposes them.</summary>
     public List<StripPicture> Take()
     {
-        lock (gate)
-        {
-            var pictures = latest.Values.ToList();
-            latest.Clear();
-            return pictures;
-        }
+        lock (gate) return strips?.Take(media.VideoGeneration) ?? [];
     }
 
-    // Never faults: every failure stops media, which the viewer observes through MediaSession.StateChanged.
     private async Task Run()
     {
         HevcDecoder decoder;
-        try { decoder = createDecoder(); }
+        try { decoder = new(); }
         catch (Exception e)
         {
-            media.Stop($"The HEVC decoder is unavailable: {e.Message}");
+            media.Stop($"The HEVC decoder is unavailable: {e.Message}", MediaEndReason.DecoderUnavailable);
             return;
         }
         using (decoder)
         {
+            int decoderGeneration = 0;
+            (int Width, int Height)? size = null;
             Action<VideoAccessUnit> acknowledge = media.AcknowledgePicture;
             try
             {
                 await foreach (var unit in media.Video.ReadAllAsync(stop.Token))
                 {
+                    if (unit.Generation != media.VideoGeneration) continue;
+                    if (unit.Generation != decoderGeneration)
+                    {
+                        if (!unit.Irap) continue;
+                        decoder.ResetReferences();
+                        decoderGeneration = unit.Generation;
+                    }
                     if (DecodePicture(decoder, unit, acknowledge) is not { } decoded)
                     {
-                        media.Stop("An HEVC picture failed to decode.");
+                        media.RequestVideoRecovery(unit.Generation);
+                        continue;
+                    }
+                    var shape = (decoded.Picture.Width, decoded.Picture.Height);
+                    size ??= shape;
+                    if (size != shape)
+                    {
+                        decoded.Picture.Dispose();
+                        media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
                         return;
                     }
+                    bool restored, ready;
                     lock (gate)
                     {
-                        if (disposed)
+                        if (disposed || media.VideoGeneration != unit.Generation)
                         {
                             decoded.Picture.Dispose();
-                            return;
+                            continue;
                         }
-                        if (latest.Remove(unit.Strip, out var older)) older.Picture.Dispose();
-                        latest[unit.Strip] = decoded;
+                        if (strips is null)
+                        {
+                            // The Mac can report its backing dimensions between the offer and answer.
+                            var framebuffer = getFramebuffer();
+                            strips = new(framebuffer.Width, framebuffer.Height);
+                        }
+                        restored = strips.Add(unit.Generation, decoded);
+                        ready = strips.Ready;
                     }
-                    changed();
+                    metrics?.Decoded(decoded.Arrived, decoded.Decoded);
+                    if (restored) media.ConfirmVideoRecovery(unit.Generation);
+                    if (ready) changed();
                 }
             }
             // The channel ends with the reason media stopped, or with cancellation on Dispose.
             catch (Exception) when (stop.IsCancellationRequested || media.State == MediaState.Failed) { }
-            catch (Exception e) { media.Stop($"Video decoding failed: {e.Message}"); }
+            catch (Exception e) { media.Stop($"Video decoding failed: {e.Message}", MediaEndReason.DecodeFailed); }
         }
     }
 
@@ -108,10 +124,9 @@ internal sealed class VideoFeed : IDisposable
             if (disposed) return;
             disposed = true;
         }
-        media.PictureLost -= Lost;
         stop.Cancel();
         worker.Wait();
-        foreach (var picture in Take()) picture.Picture.Dispose();
+        lock (gate) strips?.Dispose();
         stop.Dispose();
     }
 }

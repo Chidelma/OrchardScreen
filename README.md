@@ -52,6 +52,10 @@ docs/video-pipeline.md        HEVC decode and display design, with decoder measu
 
 For viewer video decoding, run `scripts/fetch-ffmpeg.ps1` before building.
 
+## Connection metrics
+
+The viewer saves one local sample per second while connected. The **Save connection metrics on this PC** checkbox in the launcher applies to future connections. Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
+
 ## License
 
 [MIT](LICENSE). Third-party codecs keep their own licenses.

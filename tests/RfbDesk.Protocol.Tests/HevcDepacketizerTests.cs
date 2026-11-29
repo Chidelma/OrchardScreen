@@ -58,6 +58,33 @@ public class HevcDepacketizerTests
     }
 
     [Fact]
+    public void LateMiddleFragmentCompletesThePictureWithoutLoss()
+    {
+        var depacketizer = new HevcDepacketizer();
+        byte[] start = Rtp(100, 1, [0x62, 1, 0x80 | 20, 0, 5, 1]);
+        byte[] middle = Rtp(101, 1, [0x62, 1, 20, 0, 5, 2]);
+        byte[] end = Rtp(102, 1, [0x62, 1, 0x40 | 20, 0, 5, 3]);
+        end[1] |= 0x80;
+        var expected = Assert.Single(Push(new(), start, middle, end));
+        var order = new RtpPacketOrder();
+        var packets = new List<OrderedRtpPacket>();
+        order.Add(1, 100, start, 1, packets);
+        order.Add(1, 102, end, 2, packets);
+        order.Add(1, 101, middle, 3, packets);
+        var units = new List<NalUnit>();
+        foreach (var packet in packets)
+        {
+            Assert.False(packet.GapBefore);
+            depacketizer.Push(packet.Data, units, packet.Arrived);
+        }
+        var picture = Assert.Single(units);
+        Assert.Equal(expected.Data, picture.Data);
+        Assert.True(picture.Last);
+        Assert.Equal(3, picture.ArrivedTimestamp);
+        Assert.Equal(0, depacketizer.Abandoned + depacketizer.Orphans);
+    }
+
+    [Fact]
     public void SequenceGapDropsTheFragmentedUnit()
     {
         var d = new HevcDepacketizer();

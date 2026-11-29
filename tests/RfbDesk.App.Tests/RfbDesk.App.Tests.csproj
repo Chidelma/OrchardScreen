@@ -14,6 +14,8 @@
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
     <Compile Include="../../src/RfbDesk.App/Remote/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/SessionMetricRow.cs" Link="Diagnostics/SessionMetricRow.cs" />
+    <Compile Include="../RfbDesk.Protocol.Tests/SrtpSender.cs" Link="Fixtures/SrtpSender.cs" />
     <Compile Include="../../src/RfbDesk.App/Clipboard/Core/*.cs" Link="Clipboard/Core/%(Filename)%(Extension)" />
     <Using Include="Xunit" />
   </ItemGroup>

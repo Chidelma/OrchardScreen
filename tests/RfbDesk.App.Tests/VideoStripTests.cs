@@ -1,5 +1,9 @@
 using RfbDesk.App.Remote;
 using RfbDesk.Protocol;
+using RfbDesk.Protocol.Tests;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using Vortice.Direct3D;
 
 namespace RfbDesk.App.Tests;
@@ -28,6 +32,143 @@ public class VideoStripTests
         }
         Assert.Null(VideoFeed.DecodePicture(decoder, invalid, acknowledged.Add));
         Assert.Equal([first, second], acknowledged);
+    }
+
+    [Fact]
+    public void ARecoveryGenerationReplacesTheVisibleStripsTogether()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var strips = new DecodedStripBuffer(64, 60);
+        var units = ReadStrips();
+        StripPicture Decode(VideoAccessUnit unit) =>
+            VideoFeed.DecodePicture(decoder, unit, _ => { })!.Value;
+
+        foreach (var unit in units) strips.Add(0, Decode(unit));
+        Assert.Empty(strips.Take(1));
+
+        decoder.ResetReferences();
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.False(strips.Add(1, Decode(units[i])));
+            Assert.Empty(strips.Take(1));
+        }
+        Assert.True(strips.Add(1, Decode(units[3])));
+        var batch = strips.Take(1);
+        try { Assert.Equal([0, 1, 2, 3], batch.Select(strip => strip.Strip).Order()); }
+        finally { foreach (var strip in batch) strip.Picture.Dispose(); }
+
+        // The Mac can send just one changed strip again once the refreshed screen is complete.
+        Assert.False(strips.Add(1, Decode(units[0])));
+        using var single = Assert.Single(strips.Take(1)).Picture;
+    }
+
+    [Fact]
+    public unsafe void RecoveryIdrUsesTheSessionsParameterSetsToRestartTheSharedDecoder()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        var units = ReadStrips();
+        foreach (var unit in units) { using var picture = decoder.Decode(unit); Assert.NotNull(picture); }
+        decoder.ResetReferences();
+        byte[] data = units[0].Data;
+        int slice = Enumerable.Range(0, data.Length - 4).First(i =>
+            data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 && (data[i + 3] >> 1 & 63) < 32);
+        units[0] = units[0] with { Data = data[slice..] };
+        foreach (var unit in units)
+        {
+            using var picture = decoder.Decode(unit);
+            Assert.NotNull(picture);
+            Assert.Equal(Samples[unit.Strip].Y, *(byte*)picture.Plane(0));
+        }
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task UdpLossRequestsARefreshAndReplacesAllDecodedPixelsInTheSameSession()
+    {
+        RequireFFmpeg();
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        byte[] offer = media.CreateOffer();
+        int keyOffset = 0x80 + Wire.U16(offer, 0x0a);
+        byte[] videoKey = offer.AsSpan(keyOffset + 46, 46).ToArray();
+        using var feedback = new SrtpReceiver(offer.AsSpan(keyOffset, 46));
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framebuffer = new Framebuffer(64, 60);
+        using var feed = new VideoFeed(media, () => framebuffer, () =>
+        {
+            var stats = media.TransportStats;
+            if (stats.CompletedRecoveries == 1) restored.TrySetResult();
+            else if (stats.PictureAcksSent == 4) first.TrySetResult();
+        });
+        media.Answered();
+
+        async Task Send(int strip, ushort seq, byte[] payload, bool marker = true) =>
+            await peer.SendAsync(SrtpSender.Protect(videoKey, seq, 0, (uint)(100 + strip), payload, marker),
+                media.LocalVideoEndPoint, ct);
+        async Task WaitFeedback(Func<byte[], bool> expected)
+        {
+            while (true)
+            {
+                byte[] wire = (await peer.ReceiveAsync(ct)).Buffer;
+                byte[] packet = Assert.IsType<byte[]>(feedback.UnprotectRtcp(wire));
+                if (expected(packet)) return;
+            }
+        }
+        var nals = FixtureNals();
+        byte[] Slice(int i, byte don)
+        {
+            var nal = nals[i + 3]; // VPS, SPS, PPS precede the four slices.
+            return [nal[0], nal[1], 0, don, .. nal.AsSpan(2)];
+        }
+        (byte Y, byte U, byte V)[] Pixels()
+        {
+            var batch = feed.Take();
+            try
+            {
+                return batch.OrderBy(s => s.Strip).Select(s =>
+                    (Marshal.ReadByte(s.Picture.Plane(0)), Marshal.ReadByte(s.Picture.Plane(1)),
+                     Marshal.ReadByte(s.Picture.Plane(2)))).ToArray();
+            }
+            finally { foreach (var s in batch) s.Picture.Dispose(); }
+        }
+
+        var parameters = new List<byte> { 0x60, 1, 0, 10 };
+        foreach (var nal in nals.Take(3))
+        {
+            parameters.Add((byte)(nal.Length >> 8));
+            parameters.Add((byte)nal.Length);
+            parameters.AddRange(nal);
+        }
+        await Send(0, 0, parameters.ToArray(), marker: false);
+        for (int i = 0; i < 4; i++) await Send(i, (ushort)(i == 0 ? 1 : 0), Slice(i, (byte)(10 + i)));
+        await first.Task.WaitAsync(ct);
+        Assert.Equal(Samples, Pixels());
+
+        // Withhold the middle fragment, then deliver it after the receiver has requested a refresh.
+        await Send(1, 1, [0x62, 1, 0x81, 0, 14, 11], marker: false);
+        await Send(1, 3, [0x62, 1, 0x41, 0, 14, 33]);
+        await WaitFeedback(p => p[1] == 192);
+        await Send(1, 2, [0x62, 1, 0x01, 0, 14, 22], marker: false);
+
+        // Restart with a bare base IDR and put two following P pictures on different strip SSRCs.
+        await Send(0, 2, Slice(0, 20));
+        await Send(2, 1, Slice(1, 21));
+        await Send(1, 4, Slice(2, 22));
+        await WaitFeedback(p => p[1] == 204 && Wire.U32(p, 8) == 5 && Wire.U32(p, 12) == 22);
+        Assert.Empty(feed.Take());
+        await Send(3, 1, Slice(3, 23));
+        await restored.Task.WaitAsync(ct);
+        Assert.Equal([Samples[0], Samples[2], Samples[1], Samples[3]], Pixels());
+        var result = media.TransportStats;
+        Assert.Equal(1, result.RecoveryAttempts);
+        Assert.Equal(1, result.CompletedRecoveries);
+        Assert.Equal(1, result.ReorderedPackets);
+        Assert.Equal(0, result.MissingPackets);
+        Assert.Equal(8, result.PictureAcksSent);
+        Assert.Equal(MediaState.Active, media.State);
     }
 
     [Fact]
@@ -110,28 +251,37 @@ public class VideoStripTests
                 $"Expected opaque black at pixel {i / 4}.");
     }
 
-    private static List<VideoAccessUnit> ReadStrips()
+    private static List<byte[]> FixtureNals()
     {
         var data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", "strips444.h265"));
-        var starts = new List<(int Start, int Type)>();
+        var nals = new List<byte[]>();
+        int offset = -1;
         for (int i = 0; i + 4 < data.Length; i++)
         {
             if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) continue;
             int start = i > 0 && data[i - 1] == 0 ? i - 1 : i;
-            starts.Add((start, (data[i + 3] >> 1) & 63));
+            if (offset >= 0) nals.Add(data[offset..start]);
+            offset = i + 3;
             i += 2;
         }
+        nals.Add(data[offset..]);
+        return nals;
+    }
 
+    private static List<VideoAccessUnit> ReadStrips()
+    {
         // This fixture has one slice per picture. Keep leading parameter sets in the first AU.
         var units = new List<VideoAccessUnit>();
-        int offset = 0;
-        for (int n = 0; n < starts.Count; n++)
+        var accessUnit = new List<byte>();
+        foreach (var nal in FixtureNals())
         {
-            if (starts[n].Type >= 32) continue;
-            int end = n + 1 < starts.Count ? starts[n + 1].Start : data.Length;
+            accessUnit.AddRange([0, 0, 0, 1]);
+            accessUnit.AddRange(nal);
+            int type = (nal[0] >> 1) & 63;
+            if (type >= 32) continue;
             int strip = units.Count;
-            units.Add(new(strip, (uint)strip, (ushort)strip, starts[n].Type is >= 16 and <= 23, 0, data[offset..end]));
-            offset = end;
+            units.Add(new(strip, (uint)strip, (ushort)strip, type is >= 16 and <= 23, 0, accessUnit.ToArray()));
+            accessUnit.Clear();
         }
         Assert.Equal(Samples.Length, units.Count);
         return units;

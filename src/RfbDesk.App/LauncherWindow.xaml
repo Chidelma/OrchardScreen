@@ -67,6 +67,7 @@
             </TextBlock>
           </RadioButton>
         </RadioButtons>
+        <CheckBox x:Name="MetricsBox" Content="Save connection metrics on this PC" />
         <TextBlock Text="Applies to new connections." Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
       </StackPanel>

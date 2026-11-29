@@ -36,6 +36,7 @@ public sealed partial class RemoteView : UserControl
     private bool drainScheduled;
     private RenderLoop? renderer;
     private PerfLog? perfLog;
+    private SessionMetrics? metrics;
     private InputSender? sender;
     private WindowKeyboard? keyboard;
     private RfbSession? session;
@@ -115,19 +116,20 @@ public sealed partial class RemoteView : UserControl
         picture.PointerCanceled += (_, e) => { if (captured == e.Pointer.PointerId) ReleasePointer(); };
     }
 
-    public void Attach(RfbSession session) => Attach(session, null);
+    public void Attach(RfbSession session) => Attach(session, null, null);
 
-    internal void Attach(RfbSession session, PerfLog? log)
+    internal void Attach(RfbSession session, PerfLog? log, SessionMetrics? metrics)
     {
         ArgumentNullException.ThrowIfNull(session);
         Detach();
         this.session = session;
+        this.metrics = metrics;
         perfLog = log;
         if (log is not null) session.UpdateMeasured += log.Counters.Update;
         released = false;
         (frameWidth, frameHeight) = (session.Framebuffer.Width, session.Framebuffer.Height);
         var ui = DispatcherQueue;
-        var loop = new RenderLoop(session, log, () => ui.TryEnqueue(() => renderer?.BindOnUI(SetSwapChain)),
+        var loop = new RenderLoop(session, log, metrics, () => ui.TryEnqueue(() => renderer?.BindOnUI(SetSwapChain)),
             ex => ui.TryEnqueue(() =>
             {
                 if (this.session != session) return;
@@ -174,6 +176,8 @@ public sealed partial class RemoteView : UserControl
         old!.Dispose();
         perfLog?.Dispose();
         perfLog = null;
+        metrics?.Dispose();
+        metrics = null;
         renderError.Visibility = Visibility.Collapsed;
         remoteCursor = null;
         showingRemote = false;

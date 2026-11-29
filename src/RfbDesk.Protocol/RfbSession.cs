@@ -63,6 +63,9 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<CursorShape>? CursorChanged;
     public event Action<UpdateStats>? UpdateMeasured;
     public MediaSession? Media => media;
+    /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
+    public double? GetTcpRoundTripTimeMs() =>
+        ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
     /// <summary>Raised once on the reader for the first announcement, including one without ports.</summary>
     public event Action<MediaSession>? MediaStarted;
     internal Experiment Probe { get; set; } = new();

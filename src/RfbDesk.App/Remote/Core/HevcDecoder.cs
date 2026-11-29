@@ -67,6 +67,13 @@ internal sealed unsafe class HevcDecoder : IDisposable
         return null;
     }
 
+    /// <summary>Discards reference pictures and preserves the session's parameter sets for the refresh IDR.</summary>
+    public void ResetReferences()
+    {
+        ObjectDisposedException.ThrowIf(context == null, this);
+        ffmpeg.avcodec_flush_buffers(context);
+    }
+
     public void Dispose()
     {
         fixed (AVPacket** p = &packet) ffmpeg.av_packet_free(p);

@@ -42,7 +42,9 @@ The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. 
 | Threads | Receive thread → bounded channel of access units → decode thread → render inbox; the render thread copies every decoded strip at once, then presents | Decode jitter cannot overflow the socket buffer; decoded frames are released immediately |
 | Video feedback | Send a receiver report every second and a separate rate-control report every 50 ms after video arrives. Send picture acknowledgements from the decode path. All three share the video SRTCP sender and port. | The Mac receives link measurements and learns which strip pictures the decoder can reference, including pictures superseded before presentation |
 | Framebuffer requests | Stop while media is active; on fallback, request a full frame | Matches the native client; the Mac keeps pushing cursor shapes |
-| Fallback | No ports in the announcement, no answer, a decode error, a dropped picture, a display size change or a lost graphics device: return to the RFB framebuffer path on the same TCP session | Until loss recovery and re-offers exist, video after any of these would show wrong or stale strips |
+| Reordered fragments | Deliver contiguous RTP immediately. Hold packets behind a sequence gap for up to 10 ms within the SRTP replay window, independently per SSRC | A late fragment can still complete its strip without delaying the other sources |
+| Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
+| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow, resize or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
 
 From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless; audio is a later step).
 
@@ -54,12 +56,12 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.App` | `RfbDesk.App.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
-| 5 | Loss recovery (FIR), re-offer after `0x451` resizes, audio | Live tests with induced loss and resizes |
+| 5 | Media re-offer after `0x451` resizes, audio | Live tests with resizes and audio |
 
 ## Risks
 
 | Risk | Plan |
 |---|---|
-| A lost packet breaks every strip that references it, and the only IDR is at the start | Step 5; until then, report decode errors and fall back to RFB |
+| The server may omit a visible strip after a keyframe request | Track recovery attempts and completed canvases during live use. The three-second deadline includes waiting for visible strip coverage |
 | The packaged `RfbDesk.exe` may trigger a Windows firewall prompt for inbound UDP | Check at step 3 |
 | CPU load of software decode at 4K | Measure at step 3; NVDEC at step 4 |

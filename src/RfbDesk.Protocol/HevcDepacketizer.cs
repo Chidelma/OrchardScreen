@@ -15,12 +15,13 @@ internal readonly record struct NalUnit(uint Ssrc, uint Timestamp, ushort Don, b
 /// u16-sized units; a fragmentation unit (type 49) is header, FU header, then a DONL in every fragment.
 /// The live Mac numbers pictures, not NAL units: a VPS/SPS/PPS aggregation packet and the slice after it
 /// share one DON. Fragments are reassembled per SSRC; a sequence gap, an unparseable packet or an
-/// oversized unit abandons the unit being reassembled. Packets are taken in arrival order: reordering
-/// within an SSRC also abandons a unit.</summary>
+/// oversized unit abandons the unit being reassembled. Supply packets in sequence order per SSRC.</summary>
 internal sealed class HevcDepacketizer
 {
     private const int Aggregation = 48, Fragment = 49, MaxUnit = 8 << 20;
     private readonly Dictionary<uint, Reassembly> fragments = [];
+
+    internal void DiscardFragments() => fragments.Clear();
 
     /// <summary>Units abandoned partway through reassembly.</summary>
     internal long Abandoned { get; private set; }
@@ -33,6 +34,7 @@ internal sealed class HevcDepacketizer
     {
         internal ushort NextSeq;
         internal ushort Don;
+        internal long LastArrival;
         internal MemoryStream? Unit;
     }
 
@@ -82,6 +84,7 @@ internal sealed class HevcDepacketizer
                     state.Unit.WriteByte((byte)((payload[0] & 0x81) | ((fu & 0x3f) << 1)));
                     state.Unit.WriteByte(payload[1]);
                     state.Don = fragmentDon;
+                    state.LastArrival = arrived;
                 }
                 else if (state.Unit is null || fragmentDon != state.Don)
                 {
@@ -96,9 +99,10 @@ internal sealed class HevcDepacketizer
                     return;
                 }
                 state.Unit.Write(data);
+                state.LastArrival = Math.Max(state.LastArrival, arrived);
                 if ((fu & 0x40) != 0)
                 {
-                    output.Add(new(ssrc, timestamp, state.Don, state.Unit.ToArray(), marker, arrived));
+                    output.Add(new(ssrc, timestamp, state.Don, state.Unit.ToArray(), marker, state.LastArrival));
                     state.Unit = null;
                 }
                 break;
@@ -129,16 +133,31 @@ internal sealed class DonOrder(int window = 32)
     private readonly Queue<NalUnit> pending = [];
     private long current = -1;
     private bool complete = true;
+    private bool requireIdr;
+    private uint? idrSource;
 
     internal long Skipped { get; private set; }
     internal long Late { get; private set; }
+    // First NAL following the most recent Skip in the caller's output list.
+    internal int LastGapOffset { get; private set; }
+
+    internal void WaitForIdr(uint? source)
+    {
+        waiting.Clear();
+        pending.Clear();
+        current = -1;
+        complete = true;
+        requireIdr = true;
+        idrSource = source;
+    }
 
     internal void Add(NalUnit unit, List<NalUnit> output)
     {
         AdvanceTime(unit.ArrivedTimestamp, output);
         if (current < 0)
         {
-            if (!unit.Irap)
+            bool anchor = requireIdr ? unit.Type is 19 or 20 && (idrSource is null || unit.Ssrc == idrSource) : unit.Irap;
+            if (!anchor)
             {
                 pending.Enqueue(unit);
                 if (pending.Count > MaxPending) { pending.Dequeue(); Late++; }
@@ -190,6 +209,7 @@ internal sealed class DonOrder(int window = 32)
     private void Skip(List<NalUnit> output)
     {
         long first = waiting.Keys.First();
+        LastGapOffset = output.Count;
         Skipped += first - current - (complete ? 1 : 0);
         current = first - 1;
         complete = true;

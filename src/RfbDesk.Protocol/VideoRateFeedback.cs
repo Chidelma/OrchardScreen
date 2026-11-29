@@ -13,6 +13,10 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
     private uint echoTimestamp;
     private double queueSeconds, deliveryFraction = 1, capacityKbps;
     private bool stable;
+    internal long? LastSampleTimestamp { get; private set; }
+
+    internal int RateKbps => (int)(capacityKbps * deliveryFraction / 8) * 8;
+    internal int QueueDelayUnits => (int)Math.Min(ushort.MaxValue, Math.Round(queueSeconds * 8192));
 
     private sealed class PacketTrain
     {
@@ -70,6 +74,7 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
         train.LastIndex = index;
         if (!marker || train.Count < 4 || arrived <= train.Started) return;
 
+        LastSampleTimestamp = arrived;
         // Count the wire bytes of interleaved strips, too: they share the same link.
         // A static screen or a single datagram offers no packet-spacing measurement.
         double seconds = (arrived - train.Started) / (double)Stopwatch.Frequency;
@@ -93,9 +98,9 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
         double holdMs = (now - echoArrived) * 1000.0 / Stopwatch.Frequency;
         Wire.Put16(packet, 22, (int)Math.Clamp(holdMs, 0, ushort.MaxValue));
         Wire.Put16(packet, 24, (int)((long)(now * (1024.0 / Stopwatch.Frequency)) & 0xffff));
-        Wire.Put16(packet, 26, (int)Math.Min(ushort.MaxValue, Math.Round(queueSeconds * 8192)));
+        Wire.Put16(packet, 26, QueueDelayUnits);
         Wire.Put16(packet, 28, (int)(echoPacketCount & 0xfff)); // Per-source loss is reported by RR.
-        int rate = (int)(capacityKbps * deliveryFraction / 8) * 8;
+        int rate = RateKbps;
         Wire.Put16(packet, 30, stable && deliveryFraction == 1 && rate > 0 ? rate | 1 : rate);
         return packet;
     }

@@ -41,6 +41,7 @@ public class VideoRateFeedbackTests
         Assert.InRange(Wire.U16(feedback.Build(Milliseconds(210))!, 30), expectedKbps - 8, expectedKbps + 1);
         feedback.Packet(50, 800, 6, Milliseconds(217), 160, true);
         Assert.InRange(Wire.U16(feedback.Build(Milliseconds(5000))!, 30), expectedKbps - 8, expectedKbps + 1);
+        Assert.Equal(Milliseconds(200 + 5 * spacingMs), feedback.LastSampleTimestamp);
     }
 
     [Fact]

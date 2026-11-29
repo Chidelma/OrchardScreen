@@ -27,35 +27,51 @@ public sealed class MediaSession : IDisposable
     private ReceptionReports? reports;
     private VideoRateFeedback? rateFeedback;
     private SocketAddress? feedbackPeer;
-    private long rtcpReceived, rtcpSent;
+    private long rtcpReceived, rtcpSent, pictureAcksSent, refreshRequestsSent;
+    private int? reportedRateKbps;
+    private double? reportedQueueMs;
+    private long? lastRateSampleTimestamp;
     private volatile MediaState state = MediaState.Negotiating;
     private volatile bool disposed;
+    private MediaEndReason? endReason;
 
-    private readonly HevcDepacketizer depacketizer = new();
-    private readonly DonOrder order = new();
-    private readonly AccessUnitAssembler assembler = new();
-    private readonly List<NalUnit> reassembled = [], ordered = [];
-    private long videoPackets, audioPackets, authFailures, accessUnits, overflows;
+    private readonly HevcVideoReceiver pictures = new();
+    private long videoPackets, audioPackets, authFailures;
 
     public MediaState State => state;
+    public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
+    public MediaEndReason? EndReason { get { lock (lifecycle) return endReason; } }
     /// <summary>Raised on the control reader, a media receive thread, or the thread that calls Stop or Dispose.
     /// Disposing a live session also ends in Failed.</summary>
     public event Action<MediaState>? StateChanged;
-    /// <summary>Raised on the video receive thread when packet loss costs a picture: a fragment abandoned or
-    /// orphaned, a malformed aggregation packet, or a picture left incomplete or skipped.</summary>
+    /// <summary>Raised on the receive thread when the incoming stream needs a new decoding reference.</summary>
     public event Action? PictureLost;
     /// <summary>Complete pictures in decoding order. One consumer reads this 64-picture channel.
     /// A full channel fails the session and completes the channel with an error.</summary>
     public ChannelReader<VideoAccessUnit> Video => video.Reader;
     /// <summary>Authenticated video RTCP datagrams received from the Mac and feedback datagrams sent to it.</summary>
     public (long Received, long Sent) Rtcp => (Interlocked.Read(ref rtcpReceived), Interlocked.Read(ref rtcpSent));
+    public MediaTransportStats TransportStats
+    {
+        get
+        {
+            lock (statsLock)
+            {
+                var totals = reports?.Totals() ?? default;
+                return new(reports?.ReceivedBytes ?? 0, totals.Received, totals.Expected, reports?.ReorderedPackets ?? 0,
+                    totals.MaxJitterMs, reports?.LastPacketTimestamp, Interlocked.Read(ref rtcpReceived),
+                    rtcpSent, pictureAcksSent, reportedRateKbps, reportedQueueMs, lastRateSampleTimestamp,
+                    pictures.Generation, pictures.CompletedRecoveries, refreshRequestsSent);
+            }
+        }
+    }
     public MediaStats Stats
     {
         get
         {
             lock (statsLock) return new(videoPackets, Interlocked.Read(ref audioPackets), authFailures,
-                accessUnits, assembler.Incomplete, depacketizer.Abandoned, depacketizer.Orphans,
-                depacketizer.Malformed, order.Skipped, order.Late, overflows);
+                pictures.AccessUnits, pictures.Assembler.Incomplete, pictures.Depacketizer.Abandoned, pictures.Depacketizer.Orphans,
+                pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows);
         }
     }
 
@@ -63,12 +79,13 @@ public sealed class MediaSession : IDisposable
     internal IPEndPoint LocalVideoEndPoint => (IPEndPoint)videoSocket!.LocalEndPoint!;
     internal IPEndPoint LocalAudioEndPoint => (IPEndPoint)audioSocket!.LocalEndPoint!;
     internal Action<ReadOnlySpan<byte>>? VideoPacketTap { get; set; }
-    /// <summary>After the answer, the Mac starts with an IDR of every strip; no picture by then means the
-    /// video packets do not reach this socket.</summary>
+    /// <summary>Deadline for the initial media burst following the answer.</summary>
     internal TimeSpan FirstPictureDeadline { get; set; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan RecoveryDeadline { get; set; } = TimeSpan.FromSeconds(3);
 
-    internal MediaSession(MediaState terminal)
+    internal MediaSession(MediaState terminal, MediaEndReason reason)
     {
+        endReason = reason;
         state = terminal;
         video.Writer.Complete();
     }
@@ -120,7 +137,7 @@ public sealed class MediaSession : IDisposable
                 byte[] offer = MediaOffer.Create(keys, out uint videoSsrc);
                 receiver = new(keys.VideoToViewer);
                 feedback = new(keys.VideoToServer);
-                reports = new(videoSsrc, "rfbdesk", VideoRateFeedback.ClockRate);
+                lock (statsLock) reports = new(videoSsrc, "rfbdesk", VideoRateFeedback.ClockRate);
                 rateFeedback = new(videoSsrc);
                 videoThread = Start("RfbDesk video", ReceiveVideoAfterAnswer);
                 return offer;
@@ -163,7 +180,7 @@ public sealed class MediaSession : IDisposable
         var thread = new Thread(() =>
         {
             try { receive(); }
-            catch (Exception e) { Fail(e); }
+            catch (Exception e) { Fail(e, MediaEndReason.ReceiveFailed); }
         }) { Name = name, IsBackground = true };
         thread.Start();
         return thread;
@@ -203,8 +220,12 @@ public sealed class MediaSession : IDisposable
             }
         }
         if (state == MediaState.Negotiating && !disposed)
-            Fail(new IOException("The Mac sent no media answer within 10 seconds."), onlyNegotiating: true);
-        if (!disposed && state == MediaState.Active) ReceiveVideo();
+            Fail(new IOException("The Mac sent no media answer within 10 seconds."), MediaEndReason.NegotiationTimeout, onlyNegotiating: true);
+        if (!disposed && state == MediaState.Active)
+        {
+            try { ReceiveVideo(); }
+            finally { lock (statsLock) pictures.DiscardBuffers(); }
+        }
     }
 
     private void ReceiveVideo()
@@ -222,6 +243,7 @@ public sealed class MediaSession : IDisposable
             }
             long now = Stopwatch.GetTimestamp();
             byte[]? plain = null;
+            ulong index = 0;
             bool rejected = false;
             if (size >= 0)
             {
@@ -238,16 +260,9 @@ public sealed class MediaSession : IDisposable
                 }
                 else
                 {
-                    plain = receiver!.UnprotectRtp(packet, out bool authenticated, out ulong index);
+                    plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
                     rejected = !authenticated;
-                    if (plain is not null)
-                    {
-                        VideoPacketTap?.Invoke(plain);
-                        uint source = Wire.U32(plain, 8), timestamp = Wire.U32(plain, 4);
-                        reports!.Packet(source, index, timestamp, now);
-                        if ((plain[1] & 0x7f) == 100)
-                            rateFeedback!.Packet(source, timestamp, index, now, size, (plain[1] & 0x80) != 0);
-                    }
+                    if (plain is not null) VideoPacketTap?.Invoke(plain);
                 }
                 // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
                 if (!rejected && !from.Equals(feedbackPeer))
@@ -257,6 +272,39 @@ public sealed class MediaSession : IDisposable
                     lock (lifecycle) feedbackPeer = peer;
                 }
             }
+            bool lost, refreshDue, overflow, initialTimeout;
+            int? expiredGeneration;
+            lock (statsLock)
+            {
+                int generation = pictures.Generation;
+                byte[]? hevc = null;
+                if (size >= 0) videoPackets++;
+                if (rejected) authFailures++;
+                if (plain is not null)
+                {
+                    uint source = Wire.U32(plain, 8), timestamp = Wire.U32(plain, 4);
+                    reports!.Packet(source, index, timestamp, now, size);
+                    if ((plain[1] & 0x7f) == 100)
+                    {
+                        rateFeedback!.Packet(source, timestamp, index, now, size, (plain[1] & 0x80) != 0);
+                        hevc = plain;
+                    }
+                }
+                pictures.Receive(hevc, index, now, video.Writer);
+                initialTimeout = pictures.AccessUnits == 0 && pictures.RecoveryStarted is null &&
+                    Stopwatch.GetElapsedTime(answeredAt!.Value, now) > FirstPictureDeadline;
+                if (initialTimeout && pictures.HasVideoPackets)
+                {
+                    pictures.RequestRecovery(generation, now);
+                    initialTimeout = false;
+                }
+                lost = generation != pictures.Generation;
+                overflow = pictures.Overflows > 0;
+                expiredGeneration = pictures.RecoveryStarted is long started &&
+                    Stopwatch.GetElapsedTime(started, now) >= RecoveryDeadline ? pictures.Generation : null;
+                refreshDue = expiredGeneration is null && pictures.RefreshDue(now);
+            }
+            if (refreshDue) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: true);
             if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
             {
                 reported = now;
@@ -265,43 +313,35 @@ public sealed class MediaSession : IDisposable
             if (now - rateReported >= Stopwatch.Frequency / 20)
             {
                 rateReported = now;
-                if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate);
+                if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate, rate: rateFeedback);
             }
-
-            bool lost;
-            lock (statsLock)
+            if (overflow)
             {
-                long losses = Losses();
-                if (size >= 0) videoPackets++;
-                if (rejected) authFailures++;
-                if (plain is not null && (plain[1] & 0x7f) == 100)
-                    depacketizer.Push(plain, reassembled, now);
-                if (reassembled.Count == 0) order.AdvanceTime(now, ordered);
-                foreach (var unit in reassembled) order.Add(unit, ordered);
-                reassembled.Clear();
-                foreach (var unit in ordered)
-                {
-                    if (assembler.Add(unit) is not { } picture) continue;
-                    if (!video.Writer.TryWrite(picture))
-                    {
-                        if (disposed || state != MediaState.Active) return;
-                        overflows++;
-                        break;
-                    }
-                    accessUnits++;
-                }
-                ordered.Clear();
-                lost = Losses() != losses;
-            }
-            if (overflows > 0)
-            {
-                Fail(new IOException("The media video channel is full."));
+                Fail(new IOException("The media video channel is full."), MediaEndReason.ChannelFull);
                 return;
             }
             if (lost) PictureLost?.Invoke();
-            if (accessUnits == 0 && Stopwatch.GetElapsedTime(answeredAt!.Value) > FirstPictureDeadline)
-                Fail(new IOException($"No video arrived within {FirstPictureDeadline.TotalSeconds:0} seconds of the media answer."));
+            if (expiredGeneration is int expired)
+                Fail(new IOException("HEVC recovery timed out before all visible strips decoded."),
+                    MediaEndReason.RecoveryTimeout, recoveryGeneration: expired);
+            if (initialTimeout)
+                Fail(new IOException($"No video arrived within {FirstPictureDeadline.TotalSeconds:0} seconds of the media answer."),
+                    MediaEndReason.FirstPictureTimeout);
         }
+    }
+
+    /// <summary>Requests a fresh video reference after a decode failure in the specified generation.</summary>
+    public void RequestVideoRecovery(int generation)
+    {
+        lock (statsLock)
+            if (state == MediaState.Active) pictures.RequestRecovery(generation, Stopwatch.GetTimestamp());
+    }
+
+    /// <summary>The decoder has rebuilt every visible strip from the refresh.</summary>
+    public void ConfirmVideoRecovery(int generation)
+    {
+        lock (statsLock)
+            if (state == MediaState.Active) pictures.ConfirmRecovery(generation);
     }
 
     /// <summary>Acknowledges a successfully decoded strip, including when a newer strip supersedes it
@@ -314,38 +354,54 @@ public sealed class MediaSession : IDisposable
         Wire.Put32(ack, 4, reports.Ssrc);
         Wire.Put32(ack, 8, 5);
         Wire.Put32(ack, 12, unit.Don);
-        SendFeedback(ack);
+        SendFeedback(ack, pictureGeneration: unit.Generation);
     }
 
-    private void SendFeedback(ReadOnlySpan<byte> plain)
+    private void SendFeedback(ReadOnlySpan<byte> plain, VideoRateFeedback? rate = null, int? pictureGeneration = null,
+        bool refresh = false)
     {
         // The receive and decode threads share one SRTCP index and send in that same order.
         lock (lifecycle)
+        lock (statsLock)
         {
             if (state != MediaState.Active || feedbackPeer is null) return;
+            if (pictureGeneration is int gen && gen != pictures.Generation) return;
+            if (refresh && pictures.RecoveryStarted is null) return;
             var packet = feedback!.Protect(plain);
             try
             {
                 videoSocket!.SendTo(packet, SocketFlags.None, feedbackPeer);
-                Interlocked.Increment(ref rtcpSent);
             }
-            catch (SocketException) { } // Feedback is best effort over UDP.
+            catch (SocketException) { return; } // Feedback is best effort over UDP.
+            Interlocked.Increment(ref rtcpSent);
+            if (pictureGeneration.HasValue) pictureAcksSent++;
+            if (refresh) refreshRequestsSent++;
+            if (rate is not null)
+            {
+                reportedRateKbps = rate.RateKbps;
+                reportedQueueMs = rate.QueueDelayUnits * (1000.0 / 8192);
+                lastRateSampleTimestamp = rate.LastSampleTimestamp;
+            }
         }
     }
 
-    private long Losses() => depacketizer.Abandoned + depacketizer.Orphans + depacketizer.Malformed +
-        assembler.Incomplete + order.Skipped;
-
     /// <summary>Gives up the media path: the session fails, the video channel completes with an error,
     /// and RfbSession goes back to framebuffer updates. Safe to call from any thread.</summary>
-    public void Stop(string reason) => Fail(new IOException(reason));
+    public void Stop(string reason) => Stop(reason, MediaEndReason.Stopped);
 
-    private void Fail(Exception error, bool onlyNegotiating = false)
+    public void Stop(string reason, MediaEndReason endReason) => Fail(new IOException(reason), endReason);
+
+    private void Fail(Exception error, MediaEndReason reason, bool onlyNegotiating = false, int? recoveryGeneration = null)
     {
         lock (lifecycle)
         {
-            if (disposed || state == MediaState.Failed || (onlyNegotiating && state != MediaState.Negotiating)) return;
-            state = MediaState.Failed;
+            lock (statsLock)
+            {
+                if (disposed || state == MediaState.Failed || (onlyNegotiating && state != MediaState.Negotiating)) return;
+                if (recoveryGeneration is int gen && (pictures.Generation != gen || pictures.RecoveryStarted is null)) return;
+                endReason = reason;
+                state = MediaState.Failed;
+            }
             CloseSockets();
             video.Writer.TryComplete(error);
             Monitor.PulseAll(lifecycle); // Wakes a video thread still waiting for the offer to go out.
@@ -365,7 +421,11 @@ public sealed class MediaSession : IDisposable
         lock (lifecycle)
         {
             ended = !disposed && state is MediaState.Negotiating or MediaState.Active;
-            if (ended) state = MediaState.Failed;
+            if (ended)
+            {
+                endReason = MediaEndReason.Disposed;
+                state = MediaState.Failed;
+            }
             disposed = true;
             Monitor.PulseAll(lifecycle);
             CloseSockets();

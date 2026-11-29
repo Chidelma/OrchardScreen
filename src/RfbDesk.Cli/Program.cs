@@ -103,11 +103,18 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); Console.WriteLine(VideoDump.Usage); return 0; }
+        if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); Console.WriteLine(VideoDump.Usage); Console.WriteLine(MetricsReport.Usage); return 0; }
         try
         {
             if (args is ["relay", .. var rest]) return await Relay.Run(rest, Password);
             if (args is ["depacketize", .. var files]) return VideoDump.Replay(files);
+            if (args is ["metrics"] or ["metrics", _])
+            {
+                MetricsReport.Write(args.Length == 2 ? args[1] : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RfbDesk", "metrics"),
+                    Console.Out);
+                return 0;
+            }
             var a = Arguments.Parse(args);
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
