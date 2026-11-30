@@ -87,7 +87,11 @@ public class SessionMetricsTests
         using var metrics = new SessionMetrics(session, dir.Path, errors.Add);
         MediaTransportStats controlOnly = default;
         var sample = metrics.TakeSample(controlOnly with { RtcpReceived = 3, RecoveryAttempts = 1, RefreshRequestsSent = 1 }, MediaState.Failed,
-            MediaEndReason.FirstPictureTimeout, authFailures: 2, final: false);
+            MediaEndReason.FirstPictureTimeout, default(MediaStats) with
+            {
+                AuthFailures = 2, AudioReceiveErrors = 1, AudioSocketReopens = 1,
+                LastAudioSocketError = System.Net.Sockets.SocketError.OperationAborted,
+            }, final: false);
         Assert.Null(sample.VideoMbps);
         Assert.Null(sample.ReceivedPackets);
         Assert.Null(sample.MissingPackets);
@@ -97,6 +101,9 @@ public class SessionMetricsTests
         Assert.Equal(1, sample.RefreshRequestsSent);
         Assert.Equal(0, sample.CompletedRecoveries);
         Assert.Equal(2, sample.AuthFailures);
+        Assert.Equal(1, sample.AudioReceiveErrors);
+        Assert.Equal(1, sample.AudioSocketReopens);
+        Assert.Equal((int)System.Net.Sockets.SocketError.OperationAborted, sample.LastAudioSocketError);
         Assert.Equal("FirstPictureTimeout", sample.MediaEndReason);
     }
 

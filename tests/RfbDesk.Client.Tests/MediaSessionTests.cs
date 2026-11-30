@@ -164,6 +164,42 @@ public class MediaSessionTests
     }
 
     [Fact(Timeout = 5000)]
+    public async Task AudioResumesOnTheSamePortWithTheSameSrtpStateAfterLosingItsSocket()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var offer = media.CreateOffer();
+        var key = offer[0x52..(0x52 + SrtpReceiver.BlobLength)];
+        var endpoint = media.LocalAudioEndPoint;
+        media.Answered(Stopwatch.GetTimestamp());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        byte[] first = SrtpSender.Protect(key, ushort.MaxValue, 0, 42, [91], true, 480, 101);
+        await peer.SendAsync(first, endpoint, ct);
+        Assert.Equal(ushort.MaxValue, (await media.Audio.ReadAsync(ct)).Sequence);
+
+        // Invalidate only the actual UDP socket while the authenticated session stays connected.
+        var field = typeof(MediaSession).GetField("audioSocket",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        ((Socket)field.GetValue(media)!).Dispose();
+        byte[] next = SrtpSender.Protect(key, 0, 1, 42, [92], true, 960, 101);
+        var received = media.Audio.ReadAsync(ct).AsTask();
+        while (!received.IsCompleted)
+        {
+            await peer.SendAsync(first, endpoint, ct); // An old packet must still be rejected as a replay.
+            await peer.SendAsync(next, endpoint, ct);
+            await Task.WhenAny(received, Task.Delay(TimeSpan.FromMilliseconds(10), ct));
+        }
+
+        var packet = await received;
+        Assert.Equal(((ushort)0, (byte)92), (packet.Sequence, Assert.Single(packet.Payload)));
+        await peer.SendAsync(SrtpSender.Protect(key, 1, 1, 42, [93], true, 1440, 101), endpoint, ct);
+        Assert.Equal((ushort)1, (await media.Audio.ReadAsync(ct)).Sequence);
+        Assert.Equal(MediaState.Active, media.State);
+        Assert.Equal(1, media.Stats.AudioReceiveErrors);
+        Assert.Equal(1, media.Stats.AudioSocketReopens);
+    }
+
+    [Fact(Timeout = 5000)]
     public async Task UnansweredOfferExpiresAndIgnoresALateAnswer()
     {
         var ct = TestContext.Current.CancellationToken;

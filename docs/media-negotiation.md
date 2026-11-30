@@ -135,6 +135,12 @@ In a live session on 2026-11-30 the Mac sent one raw AAC-ELD access unit per aut
 
 Windows plays this format through the default multimedia endpoint using shared-mode WASAPI. Audio has its own reorder buffer, decoder and playback queue. A video keyframe request leaves audio running. A process-loopback measurement of the released viewer detected the Mac’s 660, 990 and 770 Hz tones in order on both repetitions.
 
+The playback queue preserves packet order during ordinary jitter. When a device read finds more than two 10 ms packets beyond the requested frames, it skips older audio and leaves one packet queued after the read. A 2 ms crossfade smooths the cut.
+
+If the audio UDP socket fails during an active session, the receiver can rebind the negotiated port and keep its SRTP replay window, packet order and decoder. Session metrics report receive errors, successful reopens and the last socket error code. In a Windows loopback test, interrupting the socket produced Winsock error 10004. The same decoder then received and decoded a further 20 authenticated packets on the original port.
+
+During ten minutes of 1080p60 playback on Windows, all 121 timed tones reached the viewer’s process loopback. Relative to the first composited frame of each flash, the median audio lag was 95.5 ms (5th–95th percentile 87.5–100.2 ms). The session recorded one audio receive error (997) and one successful reopen. The subsequent markers continued in the same viewer session.
+
 ## Video stream
 
 Observed in three sessions on 2026-11-29 (`--probe-media --dump`, 1920×1080 logical), decoded with FFmpeg's software HEVC decoder.

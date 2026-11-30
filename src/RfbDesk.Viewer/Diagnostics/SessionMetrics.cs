@@ -79,7 +79,7 @@ internal sealed class SessionMetrics : IDisposable
     private bool WriteSample(bool final)
     {
         var media = session.Media;
-        var row = TakeSample(media?.TransportStats, media?.State, media?.EndReason, media?.Stats.AuthFailures, final);
+        var row = TakeSample(media?.TransportStats, media?.State, media?.EndReason, media?.Stats, final);
         try
         {
             files.Write(JsonSerializer.SerializeToUtf8Bytes(row, SessionMetricJson.Default.SessionMetricRow));
@@ -95,7 +95,7 @@ internal sealed class SessionMetrics : IDisposable
     }
 
     internal SessionMetricRow TakeSample(MediaTransportStats? transport, MediaState? state, MediaEndReason? reason,
-        long? authFailures, bool final)
+        MediaStats? stats, bool final)
     {
         long now = Stopwatch.GetTimestamp();
         double seconds = Stopwatch.GetElapsedTime(previous, now).TotalSeconds;
@@ -135,7 +135,7 @@ internal sealed class SessionMetrics : IDisposable
             RtcpReceived: transport?.RtcpReceived, RtcpSent: transport?.RtcpSent, PictureAcksSent: transport?.PictureAcksSent,
             ReportedRateKbps: transport?.ReportedRateKbps, ReportedQueueMs: transport?.ReportedQueueMs,
             LastVideoPacketAgeMs: AgeMs(transport?.LastVideoPacketTimestamp),
-            RateSampleAgeMs: AgeMs(transport?.LastRateSampleTimestamp), AuthFailures: authFailures,
+            RateSampleAgeMs: AgeMs(transport?.LastRateSampleTimestamp), AuthFailures: stats?.AuthFailures,
             DecodedStrips: strips.Count, PacketToDecodedP95Ms: strips.Percentile(95),
             PresentedStrips: submitted.Count, PacketToPresentP95Ms: submitted.Percentile(95),
             RfbPaintedUpdates: painted, RfbUpdateBytes: bytes, RfbUpdateMbps: Mbps(bytes),
@@ -145,7 +145,9 @@ internal sealed class SessionMetrics : IDisposable
             RefreshRequestsSent: transport?.RefreshRequestsSent,
             HevcPresentedFrames: frames > 0 || display == "hevc" ? frames : null,
             LastHevcCanvasWidth: canvas?.Width, LastHevcCanvasHeight: canvas?.Height,
-            InputWidth: input.Width, InputHeight: input.Height);
+            InputWidth: input.Width, InputHeight: input.Height,
+            AudioReceiveErrors: stats?.AudioReceiveErrors, AudioSocketReopens: stats?.AudioSocketReopens,
+            LastAudioSocketError: (int?)stats?.LastAudioSocketError);
         previous = now;
         previousBytes = videoBytes;
         return row;

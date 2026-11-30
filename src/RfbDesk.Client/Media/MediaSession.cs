@@ -11,11 +11,17 @@ public enum MediaState { Negotiating, Unavailable, Active, Failed }
 public readonly record struct MediaStats(
     long VideoPackets, long AudioPackets, long AuthFailures,
     long AccessUnits, long Incomplete, long Abandoned, long Orphans, long Malformed,
-    long SkippedPictures, long LateUnits, long Overflows);
+    long SkippedPictures, long LateUnits, long Overflows)
+{
+    public int AudioReceiveErrors { get; init; }
+    public int AudioSocketReopens { get; init; }
+    public SocketError? LastAudioSocketError { get; init; }
+}
 
 public sealed class MediaSession : IDisposable
 {
     private const int VideoReceiveTimeoutMs = 5;
+    private static readonly int AudioReceiveTimeoutMs = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
     private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(
         new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     // A slow output device must not block the UDP reader or accumulate stale audio.
@@ -23,7 +29,9 @@ public sealed class MediaSession : IDisposable
         new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
     private readonly object lifecycle = new();
     private readonly Lock statsLock = new();
-    private readonly Socket? videoSocket, audioSocket;
+    private readonly Socket? videoSocket;
+    private readonly IPEndPoint? audioEndPoint;
+    private Socket? audioSocket;
     private Thread? videoThread, audioThread;
     private long? offerSentAt;
     private SrtpReceiver? receiver, audioReceiver;
@@ -41,6 +49,9 @@ public sealed class MediaSession : IDisposable
 
     private readonly HevcVideoReceiver pictures = new();
     private long videoPackets, audioPackets, authFailures;
+    private int audioReceiveErrors, audioSocketReopens;
+    private SocketError? lastAudioSocketError;
+    private long? lastAudioReopenAttempt;
 
     public MediaState State => state;
     public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
@@ -76,13 +87,17 @@ public sealed class MediaSession : IDisposable
         {
             lock (statsLock) return new(videoPackets, Interlocked.Read(ref audioPackets), authFailures,
                 pictures.AccessUnits, pictures.Assembler.Incomplete, pictures.Depacketizer.Abandoned, pictures.Depacketizer.Orphans,
-                pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows);
+                pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows)
+            {
+                AudioReceiveErrors = audioReceiveErrors, AudioSocketReopens = audioSocketReopens,
+                LastAudioSocketError = lastAudioSocketError,
+            };
         }
     }
 
     internal bool IsDisposed => disposed;
     internal IPEndPoint LocalVideoEndPoint => (IPEndPoint)videoSocket!.LocalEndPoint!;
-    internal IPEndPoint LocalAudioEndPoint => (IPEndPoint)audioSocket!.LocalEndPoint!;
+    internal IPEndPoint LocalAudioEndPoint => audioEndPoint!;
     internal Action<ReadOnlySpan<byte>>? VideoPacketTap { get; set; }
 
     internal MediaSession(MediaState terminal, MediaEndReason reason)
@@ -98,11 +113,10 @@ public sealed class MediaSession : IDisposable
         if (local.IsIPv4MappedToIPv6) local = local.MapToIPv4();
         try
         {
-            audioSocket = Bind(local, audioPort);
             // On macOS closing a UDP socket can leave its blocking receive in recvmsg.
-            audioSocket.ReceiveTimeout = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
-            videoSocket = Bind(local, videoPort);
-            videoSocket.ReceiveTimeout = VideoReceiveTimeoutMs;
+            audioSocket = Bind(new(local, audioPort), AudioReceiveTimeoutMs);
+            audioEndPoint = (IPEndPoint)audioSocket.LocalEndPoint!;
+            videoSocket = Bind(new(local, videoPort), VideoReceiveTimeoutMs);
         }
         catch
         {
@@ -112,13 +126,14 @@ public sealed class MediaSession : IDisposable
         }
     }
 
-    private static Socket Bind(IPAddress local, int port)
+    private static Socket Bind(IPEndPoint endPoint, int receiveTimeoutMs)
     {
-        var socket = new Socket(local.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        var socket = new Socket(endPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         try
         {
             socket.ReceiveBufferSize = 4 << 20;
-            socket.Bind(new IPEndPoint(local, port));
+            socket.ReceiveTimeout = receiveTimeoutMs;
+            socket.Bind(endPoint);
             return socket;
         }
         catch
@@ -190,8 +205,71 @@ public sealed class MediaSession : IDisposable
         return thread;
     }
 
-    private static bool IsReceiveTimeout(SocketError error) =>
+    private static bool IsReceiveTimeout(SocketError? error) =>
         error is SocketError.TimedOut or SocketError.WouldBlock;
+
+    private int ReceiveAudioDatagram(byte[] buffer)
+    {
+        SocketError? error;
+        try
+        {
+            int size = audioSocket!.Receive(buffer, SocketFlags.None, out var result);
+            if (result == SocketError.Success) return size;
+            error = result;
+        }
+        catch (SocketException ex) { error = ex.SocketErrorCode; }
+        catch (ObjectDisposedException) { error = null; }
+
+        if (!IsReceiveTimeout(error)) RecoverAudioReceive(error);
+        return -1;
+    }
+
+    private void RecoverAudioReceive(SocketError? error)
+    {
+        lock (lifecycle)
+        {
+            if (disposed || state != MediaState.Active) return;
+            lock (statsLock)
+            {
+                audioReceiveErrors++;
+                lastAudioSocketError = error;
+            }
+            // These errors describe an individual UDP datagram (including ICMP port unreachable).
+            if (error is SocketError.MessageSize or SocketError.ConnectionReset or SocketError.ConnectionRefused)
+                return;
+
+            audioSocket!.Dispose();
+            audioSocket = null;
+            // The peer keeps sending to the negotiated endpoint. Preserve the SRTP replay
+            // window, RTP packet order and decoder's channel while replacing this socket.
+            while (!disposed && state == MediaState.Active)
+            {
+                // Reopen a failed socket immediately. Pace repeated failures while this address is unavailable.
+                if (lastAudioReopenAttempt is long attempted)
+                {
+                    var remaining = TimeSpan.FromMilliseconds(250) - Stopwatch.GetElapsedTime(attempted);
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        Monitor.Wait(lifecycle, remaining);
+                        continue;
+                    }
+                }
+                lastAudioReopenAttempt = Stopwatch.GetTimestamp();
+                try
+                {
+                    audioSocket = Bind(audioEndPoint!, AudioReceiveTimeoutMs);
+                    lock (statsLock) audioSocketReopens++;
+                    break;
+                }
+                catch (SocketException ex)
+                {
+                    lock (statsLock) lastAudioSocketError = ex.SocketErrorCode;
+                    if (ex.SocketErrorCode is not (SocketError.AddressAlreadyInUse or SocketError.AddressNotAvailable
+                        or SocketError.NetworkDown or SocketError.NoBufferSpaceAvailable)) throw;
+                }
+            }
+        }
+    }
 
     private void ReceiveAudio()
     {
@@ -202,12 +280,11 @@ public sealed class MediaSession : IDisposable
         {
             while (!disposed && state == MediaState.Active)
             {
-                int size = audioSocket!.Receive(buffer, SocketFlags.None, out var error);
+                int size = ReceiveAudioDatagram(buffer);
                 long now = Stopwatch.GetTimestamp();
-                if (IsReceiveTimeout(error)) order.AdvanceTime(now, ready);
+                if (size < 0) order.AdvanceTime(now, ready);
                 else
                 {
-                    if (error != SocketError.Success) throw new SocketException((int)error);
                     Interlocked.Increment(ref audioPackets);
                     // RTCP shares this socket. Only audio RTP belongs in the decoder.
                     if (size >= 12 && (buffer[1] & 0x7f) == 101)
