@@ -22,6 +22,80 @@ public class HevcVideoReceiverTests
 
     private VideoReceiveResult Idle(long now) => receiver.Receive(default, 0, now, output.Writer);
 
+    private VideoReceiveResult Fragment(byte seq, byte don, byte flags, long now, byte source = 20, byte? timestamp = null,
+        bool? last = null)
+    {
+        bool marker = last ?? (flags & 0x40) != 0;
+        byte[] packet = [0x80, marker ? (byte)0xe4 : (byte)100, 0, seq, 0, 0, 0, timestamp ?? don, 0, 0, 0, source,
+            0x62, 1, (byte)(flags | 1), 0, don, 7];
+        return receiver.Receive(packet, seq, now, output.Writer);
+    }
+
+    [Fact]
+    public void PictureEndCanRequestARefreshWhileItsLateFragmentStillRepairsThePicture()
+    {
+        Send(1, 20, Start);
+        Assert.Equal([1], ReadDons(0));
+        Fragment(2, 2, 0x80, Start + 1);
+        var end = Fragment(4, 2, 0x40, Start + 2);
+        Assert.True(end.RequestRefresh);
+        receiver.EarlyRefreshSent(Assert.IsType<FragmentGap>(end.EarlyRefresh), Start + 2);
+        Assert.False(end.PictureLost);
+        Assert.Equal(0, end.Generation);
+        Assert.False(Fragment(3, 2, 0, Start + 3).RequestRefresh);
+        Assert.Equal([2], ReadDons(0));
+
+        // The next gap is unrelated. It gets no second speculative FIR during the cooldown,
+        // but its confirmed loss still requests a new reference immediately.
+        Fragment(5, 3, 0x80, Start + 4);
+        Assert.False(Fragment(7, 3, 0x40, Start + 5).RequestRefresh);
+        Assert.True(Idle(AfterTimeout).RequestRefresh);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConfirmedLossReusesOnlyAnEarlyFirThatReachedTheSocket(bool sent)
+    {
+        Send(1, 20, Start);
+        Fragment(2, 2, 0x80, Start + 1);
+        var end = Fragment(5, 2, 0x40, Start + 2);
+        var gap = Assert.IsType<FragmentGap>(end.EarlyRefresh);
+        Assert.Equal(new FragmentGap(20, 3, 5), gap);
+        if (sent) receiver.EarlyRefreshSent(gap, Start + 3);
+        // One of two missing fragments arrives. The remaining hole belongs to the same request.
+        Fragment(3, 2, 0, Start + 4);
+        var loss = Idle(AfterTimeout);
+        Assert.True(loss.PictureLost);
+        Assert.Equal(1, loss.Generation);
+        Assert.Equal(!sent, loss.RequestRefresh);
+        Assert.Null(loss.EarlyRefresh);
+        Assert.True(Idle(AfterTimeout + Stopwatch.Frequency).RequestRefresh);
+    }
+
+    [Fact]
+    public void ReorderingThatResolvesBeforeTheMarkerNeedsNoFir()
+    {
+        Send(1, 20, Start);
+        Fragment(2, 2, 0x80, Start + 1);
+        Assert.False(Fragment(4, 2, 0, Start + 2).RequestRefresh);
+        Assert.False(Fragment(3, 2, 0, Start + 3).RequestRefresh);
+        Assert.False(Fragment(5, 2, 0x40, Start + 4).RequestRefresh);
+        Assert.Equal([1, 2], ReadDons(0));
+    }
+
+    [Theory]
+    [InlineData(21, 2, 2, true)]  // Another strip cannot order a returning base IDR behind its gap.
+    [InlineData(20, 3, 2, true)]  // A different picture number.
+    [InlineData(20, 2, 3, true)]  // A different source timestamp.
+    [InlineData(20, 2, 2, false)] // FU end without an RTP picture marker.
+    public void OnlyTheEndOfTheOpenBasePictureCanRequestEarlyFir(byte source, byte endDon, byte endTimestamp, bool marker)
+    {
+        Send(1, 20, Start);
+        Fragment(2, 2, 0x80, Start + 1, source);
+        Assert.False(Fragment(4, endDon, 0x40, Start + 2, source, endTimestamp, marker).RequestRefresh);
+    }
+
     private int[] ReadDons(int generation)
     {
         var result = new List<int>();

@@ -22,6 +22,7 @@ public partial class App : Application
             launcher.Closed += (_, _) => launcher = null;
         }
         if (host != null) launcher.Prefill(host, focusPassword);
+        else launcher.ShowHome();
         launcher.AppWindow.Show();
         launcher.Activate();
     }

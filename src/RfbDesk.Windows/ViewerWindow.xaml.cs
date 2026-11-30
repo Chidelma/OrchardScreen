@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -40,8 +39,14 @@ public sealed partial class ViewerWindow : Window
         FitToMac(session.Framebuffer.Width, session.Framebuffer.Height);
 
         revealTimer = Timer(400, () => FullScreenBar.Visibility = Visibility.Visible);
-        hideTimer = Timer(250, () => { if (!SessionMenu.IsOpen) FullScreenBar.Visibility = Visibility.Collapsed; });
+        hideTimer = Timer(250, () =>
+        {
+            if (SessionMenu.IsOpen) return;
+            FullScreenBar.Visibility = Visibility.Collapsed;
+            BarHint.Visibility = Visibility.Collapsed;
+        });
         noticeTimer = Timer(2500, () => Notice.Visibility = Visibility.Collapsed);
+        AppWindow.Changed += OnAppWindowChanged;
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnPointerMoved), handledEventsToo: true);
 
         Remote.ScaleMode = settings.Scale;
@@ -51,7 +56,7 @@ public sealed partial class ViewerWindow : Window
         LabelsItem.IsChecked = settings.Modifiers == ModifierLayout.Labels;
         PositionalItem.IsChecked = !LabelsItem.IsChecked;
 
-        clipboard = new(WinRT.Interop.WindowNative.GetWindowHandle(this)) { Enabled = settings.SyncClipboard };
+        clipboard = new(NativeWindow.Handle(this)) { Enabled = settings.SyncClipboard };
         ClipboardItem.IsChecked = settings.SyncClipboard;
         clipboard.Notice += text => ShowNotice(text, seconds: 4);
         // Windows → Mac when the window comes forward, Mac → Windows when it goes back.
@@ -81,15 +86,12 @@ public sealed partial class ViewerWindow : Window
         return timer;
     }
 
-    [LibraryImport("user32.dll")]
-    private static partial uint GetDpiForWindow(nint hwnd);
-
     /// <summary>Sizes the window so the Mac's screen fills it at 1:1, or at the largest scale
     /// that fits 90% of the work area, with no black bars.</summary>
     private void FitToMac(int width, int height)
     {
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        int titleBar = (int)Math.Ceiling(32 * GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0);
+        int titleBar = (int)Math.Ceiling(32 * NativeWindow.Scale(this));
         double scale = Math.Min(1, Math.Min(area.Width * 0.9 / width, (area.Height * 0.9 - titleBar) / height));
         AppWindow.ResizeClient(new((int)(width * scale), (int)(height * scale) + titleBar));
     }
@@ -102,10 +104,10 @@ public sealed partial class ViewerWindow : Window
         });
         PerfLog? CreateLog() => settings.PerfLog ? new PerfLog(Path.Combine(SettingsStore.Folder, "perf.log"),
             session.Framebuffer.Width, session.Framebuffer.Height,
-            MonitorRefresh.ForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)),
-            error => Dispatch(() => ShowNotice($"Performance log: {error}", seconds: 4))) : null;
-        SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, Path.Combine(SettingsStore.Folder, "metrics"),
-            error => Dispatch(() => ShowNotice($"Connection metrics: {error}", seconds: 4))) : null;
+            MonitorRefresh.ForWindow(NativeWindow.Handle(this)),
+            error => Dispatch(() => ShowNotice($"Couldn't save the performance log: {error}", seconds: 4))) : null;
+        SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, SettingsStore.MetricsFolder,
+            error => Dispatch(() => ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4))) : null;
         Remote.Attach(session, CreateLog, CreateMetrics);
         clipboard.Attach(session);
         FocusRemote();
@@ -118,7 +120,7 @@ public sealed partial class ViewerWindow : Window
             }
             catch (Exception error)
             {
-                if (!token.IsCancellationRequested) Dispatch(() => ShowEnded(Errors.Describe(error, host), signIn: false));
+                if (!token.IsCancellationRequested) Dispatch(() => ShowEnded(Errors.DescribeEnded(error, host), signIn: false));
             }
         });
     }
@@ -128,6 +130,7 @@ public sealed partial class ViewerWindow : Window
         try
         {
             using var listener = clipboard;
+            AppWindow.Changed -= OnAppWindowChanged;
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
@@ -143,14 +146,26 @@ public sealed partial class ViewerWindow : Window
 
     private void ShowEnded(string detail, bool signIn)
     {
+        // Full screen would hide the way back to Windows behind the overlay.
+        if (IsFullScreen) ToggleFullScreen();
         clipboard.Detach();
         Remote.Detach();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
         EndedDetail.Text = detail;
-        ReconnectButton.Content = signInNeeded ? "Sign in…" : "Reconnect";
-        ReconnectButton.IsEnabled = true;
+        SetReconnecting(false);
         EndedOverlay.Visibility = Visibility.Visible;
         ReconnectButton.Focus(FocusState.Programmatic);
+    }
+
+    private void SetReconnecting(bool reconnecting)
+    {
+        EndedTitle.Text = reconnecting ? $"Reconnecting to {host.DisplayName}…" : "Disconnected";
+        EndedDetail.Visibility = reconnecting ? Visibility.Collapsed : Visibility.Visible;
+        ReconnectBusy.IsActive = reconnecting;
+        ReconnectButton.Content = signInNeeded ? "Sign in…" : "Reconnect";
+        ReconnectButton.IsEnabled = !reconnecting;
+        CloseButton.Content = reconnecting ? "Cancel" : "Close";
+        if (reconnecting) CloseButton.Focus(FocusState.Programmatic);
     }
 
     private async void OnReconnect(object sender, RoutedEventArgs e)
@@ -163,8 +178,7 @@ public sealed partial class ViewerWindow : Window
             Close();
             return;
         }
-        ReconnectButton.IsEnabled = false;
-        ReconnectBusy.IsActive = true;
+        SetReconnecting(true);
         try
         {
             var settings = SettingsStore.Load();
@@ -179,16 +193,22 @@ public sealed partial class ViewerWindow : Window
         catch (Exception error)
         {
             if (connection.Current is null) return;
-            if (error is AuthenticationException) ShowEnded("The Mac rejected the saved password. Sign in again to update it.", signIn: true);
+            if (error is AuthenticationException) ShowEnded("Your saved password wasn't accepted. Sign in again to update it.", signIn: true);
             else ShowEnded(Errors.Describe(error, host), signIn: false);
         }
         finally
         {
-            if (connection.Current is not null) ReconnectBusy.IsActive = false;
+            // Also after Cancel, which ends the attempt without an error.
+            if (connection.Current is not null && EndedOverlay.Visibility == Visibility.Visible) SetReconnecting(false);
         }
     }
 
-    private void OnClose(object sender, RoutedEventArgs e) => Close();
+    /// <summary>Cancels a reconnect, or closes this Mac's window and returns to the launcher.</summary>
+    private void OnClose(object sender, RoutedEventArgs e)
+    {
+        if (connection.IsConnecting) connection.CancelConnect();
+        else OnDisconnect(sender, e);
+    }
 
     private void OnDisconnect(object sender, RoutedEventArgs e)
     {
@@ -208,6 +228,18 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
+    // The same shortcuts when the screen doesn't have the keyboard; G then takes it back.
+    private void OnShortcut(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        switch (sender.Key)
+        {
+            case global::Windows.System.VirtualKey.F: ToggleFullScreen(); break;
+            case global::Windows.System.VirtualKey.M: ShowMenu(); break;
+            case global::Windows.System.VirtualKey.G: OnReleaseKeyboard(sender, new RoutedEventArgs()); break;
+        }
+    }
+
     private void OnReleaseKeyboard(object sender, RoutedEventArgs e)
     {
         if (!keyboardReleased) ReleaseKeyboard();
@@ -223,15 +255,16 @@ public sealed partial class ViewerWindow : Window
         if (IsFullScreen) ToggleFullScreen();
         SetKeyboardReleased(true);
         MenuButton.Focus(FocusState.Programmatic);
-        ShowNotice("Keyboard released. Click the screen to control the Mac again.");
+        ShowNotice("Keyboard released. Click the screen or press Ctrl+Alt+Shift+G to resume.");
     }
 
     private void SetKeyboardReleased(bool value)
     {
+        // Taking control back dismisses the "Keyboard released" notice.
+        if (keyboardReleased && !value) Notice.Visibility = Visibility.Collapsed;
         keyboardReleased = value;
-        ViewerTitleBar.Subtitle = value ? "Keyboard released · Click the screen to control" : host.Login;
-        ReleaseItem.Text = value ? "Control Mac" : "Release keyboard";
-        ReleaseItem.KeyboardAcceleratorTextOverride = value ? "" : "Ctrl+Alt+Shift+G";
+        ViewerTitleBar.Subtitle = value ? "Keyboard released · Click the screen to resume" : host.Login;
+        ReleaseItem.Text = value ? "Resume control" : "Release keyboard";
     }
 
     /// <summary>Typing goes to the Mac after opening, reconnecting and closing the menu.</summary>
@@ -270,6 +303,7 @@ public sealed partial class ViewerWindow : Window
     private void OnMenuOpened(object? sender, object e) => hideTimer.Stop();
     private void OnMenuClosed(object? sender, object e)
     {
+        hideTimer.Interval = TimeSpan.FromMilliseconds(250);
         if (IsFullScreen) hideTimer.Start();
         FocusRemote();
     }
@@ -280,15 +314,40 @@ public sealed partial class ViewerWindow : Window
 
     private void ToggleFullScreen()
     {
-        bool full = !IsFullScreen;
-        AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        ViewerTitleBar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
-        FullScreenItem.Text = full ? "Exit full screen" : "Full screen";
-        Remote.CaptureSystemKeys = full;
-        // Show the way out once; afterwards the bar waits at the top centre.
-        FullScreenBar.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
-        if (full) { hideTimer.Interval = TimeSpan.FromSeconds(2); hideTimer.Start(); }
+        if (IsFullScreen)
+        {
+            AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+        }
+        else
+        {
+            // Release the caption drag region while the windowed presenter still owns it.
+            ExtendsContentIntoTitleBar = false;
+            AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+        }
+        // ReleaseKeyboard can focus the title bar as soon as this call returns.
+        UpdateFullScreenControls();
         FocusRemote();
+    }
+
+    private void OnAppWindowChanged(AppWindow window, AppWindowChangedEventArgs args)
+    {
+        if (args.DidPresenterChange) UpdateFullScreenControls();
+    }
+
+    private void UpdateFullScreenControls()
+    {
+        bool full = IsFullScreen;
+        if (full == (ViewerTitleBar.Visibility == Visibility.Collapsed)) return;
+        revealTimer.Stop();
+        hideTimer.Stop();
+        ViewerTitleBar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        if (!full) ExtendsContentIntoTitleBar = true;
+        FullScreenItem.Text = full ? "Exit full screen" : "Full screen";
+        FullScreenIcon.Glyph = full ? "\uE73F" : "\uE740";
+        Remote.CaptureSystemKeys = full;
+        // Show the way out once, with its shortcut; afterwards the bar waits at the top centre.
+        FullScreenBar.Visibility = BarHint.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
+        if (full) { hideTimer.Interval = TimeSpan.FromSeconds(3); hideTimer.Start(); }
     }
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)

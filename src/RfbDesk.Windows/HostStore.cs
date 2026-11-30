@@ -41,10 +41,12 @@ public static class HostStore
         File.WriteAllText(Path, JsonSerializer.Serialize(hosts, HostJson.Default.ListSavedHost));
     }
 
-    /// <summary>Parses "host", "host:port", "[v6]" or "[v6]:port".</summary>
+    /// <summary>Parses "host", "host:port", "[v6]" or "[v6]:port", optionally as a vnc:// URL,
+    /// which is how macOS shows the address under Screen Sharing.</summary>
     public static bool TryParseAddress(string text, out string host, out int port)
     {
         text = text.Trim();
+        if (text.StartsWith("vnc://", StringComparison.OrdinalIgnoreCase)) text = text[6..].TrimEnd('/');
         host = text;
         port = 5900;
         if (text.StartsWith('['))

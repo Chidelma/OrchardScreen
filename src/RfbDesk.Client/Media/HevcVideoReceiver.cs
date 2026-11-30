@@ -3,8 +3,10 @@ using System.Threading.Channels;
 
 namespace RfbDesk.Client;
 
+internal readonly record struct FragmentGap(uint Ssrc, ulong FirstMissing, ulong MarkerIndex);
+
 internal readonly record struct VideoReceiveResult(int Generation, bool PictureLost, bool RequestRefresh,
-    MediaEndReason? EndReason);
+    MediaEndReason? EndReason, FragmentGap? EarlyRefresh = null);
 
 /// <summary>One shared decoding order across the strip sources. Callers serialize packet input
 /// and decoder notifications so a picture can never be published across a broken reference chain.</summary>
@@ -19,6 +21,8 @@ internal sealed class HevcVideoReceiver
     private bool waitingForIdr;
     private ushort? restartDon;
     private long? lastRefresh;
+    private long? lastEarlyAttempt;
+    private (FragmentGap Gap, long Sent)? earlyRefreshSent;
     private long answeredAt;
     private bool awaitingFirstCanvas, hasVideoPackets;
     internal static readonly TimeSpan FirstPictureDeadline = TimeSpan.FromSeconds(5);
@@ -33,6 +37,9 @@ internal sealed class HevcVideoReceiver
     internal void Answered(long timestamp) => answeredAt = timestamp;
 
     internal void RequireInitialCanvas() => awaitingFirstCanvas = true;
+
+    // Called only after the protected FIR was successfully sent to the video peer.
+    internal void EarlyRefreshSent(FragmentGap gap, long now) => earlyRefreshSent = (gap, now);
 
     internal void DiscardBuffers()
     {
@@ -87,18 +94,30 @@ internal sealed class HevcVideoReceiver
     internal VideoReceiveResult Receive(ReadOnlyMemory<byte> video, ulong index, long now, ChannelWriter<VideoAccessUnit> output)
     {
         int previousGeneration = Generation;
+        ulong? behindGap = null;
+        uint source = 0;
         if (video.IsEmpty) packets.AdvanceTime(now, ready);
         else
         {
             hasVideoPackets = true;
-            packets.Add(Wire.U32(video.Span, 8), index, video, now, ready);
+            source = Wire.U32(video.Span, 8);
+            behindGap = packets.Add(source, index, video, now, ready);
         }
         foreach (var packet in ready)
         {
             long losses = Depacketizer.Abandoned + Depacketizer.Orphans + Depacketizer.Malformed;
             Depacketizer.Push(packet.Data.Span, reassembled, packet.Arrived);
             if (packet.GapBefore || losses != Depacketizer.Abandoned + Depacketizer.Orphans + Depacketizer.Malformed)
+            {
+                // Reuse an early FIR only for a gap it covered. A late fragment may have
+                // repaired that picture before an unrelated loss on this or another strip.
+                if (RecoveryStarted is null && earlyRefreshSent is { } sent && packet.FirstMissing is ulong missing &&
+                    missing >= sent.Gap.FirstMissing && missing < sent.Gap.MarkerIndex &&
+                    Wire.U32(packet.Data.Span, 8) == sent.Gap.Ssrc)
+                    lastRefresh = sent.Sent;
+                earlyRefreshSent = null;
                 LoseReference(now);
+            }
             foreach (var unit in reassembled)
             {
                 Assembler.RememberParameterSet(unit);
@@ -112,7 +131,17 @@ internal sealed class HevcVideoReceiver
         long before = Order.Skipped;
         Order.AdvanceTime(now, ordered);
         Publish(now, output, before);
-        return CheckDeadlines(previousGeneration, now);
+        var result = CheckDeadlines(previousGeneration, now);
+        // An early base IDR uses the same RTP sequence space: it stays behind this gap
+        // until the late fragment repairs it or the orderer declares the loss.
+        if (behindGap is ulong firstMissing && source == Assembler.BaseSsrc && RecoveryStarted is null &&
+            result.EndReason is null && (lastEarlyAttempt is not long last || now - last >= Stopwatch.Frequency) &&
+            Depacketizer.EndsOpenPicture(source, video.Span))
+        {
+            lastEarlyAttempt = now;
+            return result with { RequestRefresh = true, EarlyRefresh = new(source, firstMissing, index) };
+        }
+        return result;
     }
 
     private VideoReceiveResult CheckDeadlines(int previousGeneration, long now)

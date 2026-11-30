@@ -5,7 +5,7 @@ using RfbDesk.Viewer.Diagnostics;
 namespace RfbDesk.Windows.Video;
 
 /// <summary>A decoded strip picture. Arrived is when its last packet arrived; Decoded is when decoding ended.</summary>
-internal readonly record struct StripPicture(int Strip, DecodedPicture Picture, long Arrived, long Decoded);
+internal readonly record struct StripPicture(int Strip, uint RtpTimestamp, DecodedPicture Picture, long Arrived, long Decoded);
 
 /// <summary>One decode worker owns the four strips' shared HEVC reference pictures.</summary>
 internal sealed class VideoFeed : IDisposable
@@ -17,6 +17,7 @@ internal sealed class VideoFeed : IDisposable
     private readonly Lock gate = new();
     private DecodedStripBuffer? strips;
     private readonly CancellationTokenSource stop = new();
+    private readonly Timer releaseTimer;
     private readonly Task worker;
     private bool disposed;
 
@@ -27,6 +28,7 @@ internal sealed class VideoFeed : IDisposable
         this.changed = changed;
         this.metrics = metrics;
         media.RequireInitialVideoCanvas();
+        releaseTimer = new Timer(ReleasePartial);
         worker = Task.Run(Run);
     }
 
@@ -34,7 +36,7 @@ internal sealed class VideoFeed : IDisposable
         Action<VideoAccessUnit> acknowledge)
     {
         if (decoder.Decode(unit) is not { } picture) return null;
-        var decoded = new StripPicture(unit.Strip, picture, unit.ArrivedTimestamp, Stopwatch.GetTimestamp());
+        var decoded = new StripPicture(unit.Strip, unit.RtpTimestamp, picture, unit.ArrivedTimestamp, Stopwatch.GetTimestamp());
         try
         {
             acknowledge(unit);
@@ -51,6 +53,22 @@ internal sealed class VideoFeed : IDisposable
     public List<StripPicture> Take()
     {
         lock (gate) return strips?.Take(media.VideoGeneration) ?? [];
+    }
+
+    private void ScheduleRelease(long due)
+    {
+        double ms = (due - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency;
+        releaseTimer.Change(Math.Max(1, (int)Math.Ceiling(ms)), Timeout.Infinite);
+    }
+
+    private void ReleasePartial(object? state)
+    {
+        lock (gate)
+        {
+            if (disposed || strips?.ReleaseAt is not { } due) return;
+            if (strips.ReleaseIfDue(Stopwatch.GetTimestamp())) changed();
+            else ScheduleRelease(due); // A callback for an earlier group can arrive after rearming.
+        }
     }
 
     private async Task Run()
@@ -91,7 +109,7 @@ internal sealed class VideoFeed : IDisposable
                         media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
                         return;
                     }
-                    bool completedCanvas, ready;
+                    StripUpdate update;
                     lock (gate)
                     {
                         if (disposed || media.VideoGeneration != unit.Generation)
@@ -105,12 +123,13 @@ internal sealed class VideoFeed : IDisposable
                             var framebuffer = getFramebuffer();
                             strips = new(framebuffer.Width, framebuffer.Height);
                         }
-                        completedCanvas = strips.Add(unit.Generation, decoded);
-                        ready = strips.Ready;
+                        var previousDue = strips.ReleaseAt;
+                        update = strips.Add(unit.Generation, decoded);
+                        if (strips.ReleaseAt is { } due && due != previousDue) ScheduleRelease(due);
                     }
                     metrics?.Decoded(decoded.Arrived, decoded.Decoded);
-                    if (completedCanvas) media.ConfirmVideoCanvas(unit.Generation);
-                    if (ready) changed();
+                    if (update == StripUpdate.FirstCanvas) media.ConfirmVideoCanvas(unit.Generation);
+                    if (update != StripUpdate.Buffered) changed();
                 }
             }
             // The channel ends with the reason media stopped, or with cancellation on Dispose.
@@ -128,6 +147,7 @@ internal sealed class VideoFeed : IDisposable
         }
         stop.Cancel();
         worker.Wait();
+        releaseTimer.Dispose();
         lock (gate) strips?.Dispose();
         stop.Dispose();
     }

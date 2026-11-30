@@ -29,4 +29,13 @@
   <ItemGroup>
     <None Include="../../third_party/ffmpeg/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- WinUI's unpackaged build puts the compiled pages and resource index in bin only. -->
+  <Target Name="PublishWinUIResources" AfterTargets="ComputeResolvedFilesToPublishList"
+          DependsOnTargets="Prep_ComputeProcessXamlFiles">
+    <ItemGroup>
+      <_WinUIResource Include="@(GeneratedXamlDest);$(ProjectPriFullPath)" />
+      <ResolvedFileToPublish Include="@(_WinUIResource)" CopyToPublishDirectory="PreserveNewest"
+                             RelativePath="$([MSBuild]::MakeRelative('$(TargetDir)', '%(_WinUIResource.FullPath)'))" />
+    </ItemGroup>
+  </Target>
 </Project>

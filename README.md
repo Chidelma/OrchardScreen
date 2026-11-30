@@ -50,11 +50,18 @@ Production projects are under `src/`. Their tests are under `tests/`. The client
 
 ## Connection metrics
 
-Before connecting, choose **Remote desktop resolution** in the launcher. The default is **1920 × 1080 (1080p)**. Select **3840 × 2160 (4K)** to request a 4K desktop from the Mac. The selection is saved for future connections. **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel. Use its scrollbars to reach the rest of a larger desktop.
+Connection options are under **Settings** (the gear in the launcher's title bar) and apply to future connections.
 
-The launcher enables **Use HEVC video when available** by default. Clear it to compare the RFB framebuffer on the same Mac. The full-color and 16-bit settings apply to framebuffer updates, including after a media fallback. Reconnect after changing these settings.
+| Setting | Default | Effect |
+|---|---|---|
+| **Mac desktop size** | 1920 × 1080 | 3840 × 2160 (4K) requests a 4K desktop from the Mac. |
+| **HEVC video** | On | Turn it off to compare the RFB framebuffer on the same Mac. |
+| **Standard picture colors** | Full color | Full color or 16-bit for framebuffer updates, including after a media fallback. |
+| **Save connection metrics** | On | Saves one local sample per second while connected. **Open folder** shows where. |
 
-The viewer saves one local sample per second while connected. The **Save connection metrics on this PC** checkbox in the launcher applies to future connections. Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
+In the viewer, **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
+
+Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
 
 ## License
 

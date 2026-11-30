@@ -31,6 +31,7 @@ public static class SettingsStore
     internal static readonly string Folder = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RfbDesk");
     private static readonly string Path = System.IO.Path.Combine(Folder, "settings.json");
+    internal static readonly string MetricsFolder = System.IO.Path.Combine(Folder, "metrics");
 
     public static Settings Load()
     {

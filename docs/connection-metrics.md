@@ -4,7 +4,7 @@ When scrolling becomes blurry, note the time. Find the matching UTC sample and c
 
 ## Reading a session
 
-The Windows viewer records one JSON line per second and a final partial interval on detach. Files live under `%LOCALAPPDATA%\RfbDesk\metrics\`. The launcher setting **Save connection metrics on this PC** takes effect on the next connection and defaults to on. Files contain numeric measurements, timing, display dimensions, connection states, a viewer build ID and a random session ID. All processing is local.
+The Windows viewer records one JSON line per second and a final partial interval on detach. Files live under `%LOCALAPPDATA%\RfbDesk\metrics\`. The launcher setting **Save connection metrics** (under Settings) takes effect on the next connection and defaults to on. Files contain numeric measurements, timing, display dimensions, connection states, a viewer build ID and a random session ID. All processing is local.
 
 ```powershell
 rfbdesk-cli metrics
@@ -32,7 +32,7 @@ For example, 30 HEVC presentations containing new strips over a 1,250 ms interva
 | `maxJitterMs` | Largest RTP interarrival jitter estimate across measured sources, using the video stream's 24 kHz clock. |
 | `reportedRateKbps`, `reportedQueueMs`, `rateSampleAgeMs` | Bandwidth and queue delay encoded in the last successfully sent rate-control report, and age of its underlying bandwidth sample. A receiver estimate can stay unchanged while actual incoming traffic changes. |
 | `rtcpReceived`, `rtcpSent`, `pictureAcksSent`, `authFailures`, `lastVideoPacketAgeMs` | Cumulative control datagrams received and sent, successful picture ACK sends, video-port authentication failures, and time since the last accepted RTP packet. |
-| `recoveryAttempts`, `refreshRequestsSent`, `completedRecoveries` | Cumulative decoder-reference restarts, FIR requests sent, and refreshes with all visible strips ready to present. A short RTP reorder can fill a gap without starting recovery. |
+| `recoveryAttempts`, `refreshRequestsSent`, `completedRecoveries` | Cumulative decoder-reference restarts, FIR requests sent, and refreshes with all visible strips ready to present. A late base-strip fragment can fill a gap after an early FIR. In that case only the FIR counter increases. |
 | `decodedStrips`, `presentedStrips`, `packetToDecodedP95Ms`, `packetToPresentP95Ms` | Counts and per-interval P95 from the strip's closing packet being read to decode completion or submission to Present. Strips superseded before presentation contribute only to the decode timing. Physical display scanout and Mac-side capture/encoding are outside the measurement. |
 | `hevcPresentedFrames` | Successful swap-chain presentations containing at least one newly uploaded strip within the HEVC canvas. Multiple strips submitted together count as one frame. The whole canvas counts when panned. A static canvas yields zero, including during viewport-only redraws. Divide by `intervalMs / 1000` for frames/s. The field is absent in older files and in intervals that ended on another path with no new HEVC presentation. |
 | `rfbPaintedUpdates`, `rfbUpdateBytes`, `rfbUpdateMbps`, `rfbRequestToFirstByteP95Ms` | Per-interval count, decrypted message bytes, bitrate, and request-to-first-record P95 for framebuffer updates that painted or copied pixels. This delay includes waiting for the Mac to produce an update. |

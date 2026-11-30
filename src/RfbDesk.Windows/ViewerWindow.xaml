@@ -3,26 +3,40 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:RfbDesk.Windows">
   <Grid x:Name="Root" RowDefinitions="Auto,*" Background="Black">
+    <!-- While the screen has focus its keyboard hook handles these; otherwise they land here. -->
+    <Grid.KeyboardAccelerators>
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="F" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="M" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="G" Invoked="OnShortcut" />
+    </Grid.KeyboardAccelerators>
     <Grid.Resources>
       <MenuFlyout x:Key="SessionMenu" x:Name="SessionMenu" Placement="BottomEdgeAlignedRight"
                   Opened="OnMenuOpened" Closed="OnMenuClosed">
         <MenuFlyoutItem x:Name="FullScreenItem" Text="Full screen" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+F"
                         Click="OnToggleFullScreen">
-          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
+          <MenuFlyoutItem.Icon><FontIcon x:Name="FullScreenIcon" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
-        <MenuFlyoutItem x:Name="ReleaseItem" Text="Release keyboard" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard" />
+        <MenuFlyoutItem x:Name="ReleaseItem" Text="Release keyboard" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE765;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
         <MenuFlyoutSeparator />
         <RadioMenuFlyoutItem x:Name="FitItem" Text="Fit to window" GroupName="Scale" IsChecked="True" Click="OnScale" />
         <RadioMenuFlyoutItem x:Name="ActualItem" Text="Actual size" GroupName="Scale" Click="OnScale" />
         <MenuFlyoutSeparator />
-        <ToggleMenuFlyoutItem x:Name="ClipboardItem" Text="Sync clipboard" Click="OnSyncClipboard" />
+        <ToggleMenuFlyoutItem x:Name="ClipboardItem" Text="Sync clipboard" Click="OnSyncClipboard">
+          <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE77F;" /></ToggleMenuFlyoutItem.Icon>
+        </ToggleMenuFlyoutItem>
         <MenuFlyoutSubItem Text="Modifier keys">
-          <RadioMenuFlyoutItem x:Name="PositionalItem" Text="Alt → Command, Win → Option (Mac position)" GroupName="Keys" IsChecked="True" Click="OnKeys" />
-          <RadioMenuFlyoutItem x:Name="LabelsItem" Text="Win → Command, Alt → Option" GroupName="Keys" Click="OnKeys" />
+          <RadioMenuFlyoutItem x:Name="PositionalItem" Text="By position (Alt → Command, Win → Option)" GroupName="Keys" IsChecked="True" Click="OnKeys" />
+          <RadioMenuFlyoutItem x:Name="LabelsItem" Text="By key label (Alt → Option, Win → Command)" GroupName="Keys" Click="OnKeys" />
         </MenuFlyoutSubItem>
         <MenuFlyoutSeparator />
-        <MenuFlyoutItem Text="New connection…" Click="OnNewConnection" />
-        <MenuFlyoutItem Text="Disconnect" Click="OnDisconnect" />
+        <MenuFlyoutItem Text="New connection…" Click="OnNewConnection">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutItem Text="Disconnect" Click="OnDisconnect">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8CD;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
       </MenuFlyout>
     </Grid.Resources>
 
@@ -30,11 +44,13 @@
       <TitleBar.RightHeader>
         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,4,0">
           <Button Style="{StaticResource SubtleButtonStyle}" Height="32"
-                  ToolTipService.ToolTip="Full screen (Ctrl+Alt+Shift+F)" Click="OnToggleFullScreen">
+                  ToolTipService.ToolTip="Full screen (Ctrl+Alt+Shift+F)"
+                  AutomationProperties.Name="Full screen" Click="OnToggleFullScreen">
             <FontIcon Glyph="&#xE740;" FontSize="14" />
           </Button>
           <Button x:Name="MenuButton" Style="{StaticResource SubtleButtonStyle}" Height="32"
-                  ToolTipService.ToolTip="More (Ctrl+Alt+Shift+M)" Click="OnShowMenu">
+                  ToolTipService.ToolTip="More options (Ctrl+Alt+Shift+M)"
+                  AutomationProperties.Name="More options" Click="OnShowMenu">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
         </StackPanel>
@@ -47,17 +63,21 @@
          padding keeps the pointer inside the bar on its way down from the screen edge. -->
     <Grid x:Name="FullScreenBar" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
           Padding="0,8,0,8" Background="Transparent" PointerExited="OnBarExited" PointerEntered="OnBarEntered">
-      <Border Padding="12,4" CornerRadius="16" BorderThickness="1"
-              BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+      <Border Padding="12,4,4,4" CornerRadius="20" BorderThickness="1"
+              BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
               Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <TextBlock x:Name="FullScreenTitle" VerticalAlignment="Center" Margin="4,0" />
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <TextBlock x:Name="FullScreenTitle" VerticalAlignment="Center" Margin="4,0,8,0"
+                     Style="{StaticResource BodyStrongTextBlockStyle}" />
+          <TextBlock x:Name="BarHint" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"
+                     Text="Press Ctrl+Alt+Shift+F to exit full screen" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
           <Button x:Name="BarMenuButton" Style="{StaticResource SubtleButtonStyle}"
-                  ToolTipService.ToolTip="More (Ctrl+Alt+Shift+M)" Click="OnShowMenu">
+                  ToolTipService.ToolTip="More options (Ctrl+Alt+Shift+M)"
+                  AutomationProperties.Name="More options" Click="OnShowMenu">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
           <Button Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Exit full screen (Ctrl+Alt+Shift+F)"
-                  Click="OnToggleFullScreen">
+                  AutomationProperties.Name="Exit full screen" Click="OnToggleFullScreen">
             <FontIcon Glyph="&#xE73F;" FontSize="14" />
           </Button>
         </StackPanel>
@@ -65,22 +85,24 @@
     </Grid>
 
     <!-- Short notices, e.g. after the keyboard is released. -->
-    <Border x:Name="Notice" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+    <Border x:Name="Notice" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False" MaxWidth="520" HorizontalAlignment="Center" VerticalAlignment="Bottom"
             Margin="0,0,0,24" Padding="16,8" CornerRadius="8" BorderThickness="1"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
-      <TextBlock x:Name="NoticeText" />
+      <TextBlock x:Name="NoticeText" TextWrapping="Wrap" />
     </Border>
 
     <!-- Shown when the session ends; the last image stays visible behind it. -->
     <Grid x:Name="EndedOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99000000">
-      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="420"
-                  Padding="24" CornerRadius="8" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
-        <TextBlock Text="Disconnected" Style="{StaticResource SubtitleTextBlockStyle}" />
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MinWidth="320" MaxWidth="420"
+                  Padding="24" CornerRadius="8" BorderThickness="1"
+                  BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                  Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+        <TextBlock x:Name="EndedTitle" Text="Disconnected" Style="{StaticResource SubtitleTextBlockStyle}" />
         <TextBlock x:Name="EndedDetail" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,8,0,0">
           <ProgressRing x:Name="ReconnectBusy" IsActive="False" Width="20" Height="20" />
-          <Button Content="Close" Click="OnClose" />
+          <Button x:Name="CloseButton" Content="Close" Click="OnClose" />
           <Button x:Name="ReconnectButton" Style="{StaticResource AccentButtonStyle}" Click="OnReconnect" />
         </StackPanel>
       </StackPanel>

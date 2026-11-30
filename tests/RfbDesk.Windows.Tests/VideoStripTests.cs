@@ -49,26 +49,79 @@ public class VideoStripTests
 
         for (int i = 0; i < units.Count - 1; i++)
         {
-            Assert.False(strips.Add(0, Decode(units[i])));
+            Assert.Equal(StripUpdate.Buffered, strips.Add(0, Decode(units[i])));
             Assert.Empty(strips.Take(0));
         }
-        Assert.True(strips.Add(0, Decode(units[^1])));
+        Assert.Equal(StripUpdate.FirstCanvas, strips.Add(0, Decode(units[^1])));
         Assert.Empty(strips.Take(1));
 
         decoder.ResetReferences();
         for (int i = 0; i < 3; i++)
         {
-            Assert.False(strips.Add(1, Decode(units[i])));
+            Assert.Equal(StripUpdate.Buffered, strips.Add(1, Decode(units[i])));
             Assert.Empty(strips.Take(1));
         }
-        Assert.True(strips.Add(1, Decode(units[3])));
+        Assert.Equal(StripUpdate.FirstCanvas, strips.Add(1, Decode(units[3])));
         var batch = strips.Take(1);
         try { Assert.Equal(new[] { 0, 1, 2, 3 }, batch.Select(strip => strip.Strip).Order()); }
         finally { foreach (var strip in batch) strip.Picture.Dispose(); }
 
         // The Mac can send just one changed strip again once the refreshed screen is complete.
-        Assert.False(strips.Add(1, Decode(units[0])));
+        Assert.Equal(StripUpdate.Published, strips.Add(1, Decode(units[0])));
         using var single = Assert.Single(strips.Take(1)).Picture;
+    }
+
+    [Fact]
+    public void PicturesWithOneTimestampReachTheRendererTogether()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var strips = new DecodedStripBuffer(64, 60);
+        var units = ReadStrips();
+        void Add(int index, uint timestamp) => strips.Add(0, VideoFeed.DecodePicture(
+            decoder, units[index] with { RtpTimestamp = timestamp }, _ => { })!.Value);
+        int[] Take(uint? expectedTimestamp = null)
+        {
+            var batch = strips.Take(0);
+            try
+            {
+                if (expectedTimestamp is { } timestamp)
+                    Assert.All(batch, p => Assert.Equal(timestamp, p.RtpTimestamp));
+                return batch.Select(p => p.Strip).Order().ToArray();
+            }
+            finally { foreach (var p in batch) p.Picture.Dispose(); }
+        }
+
+        for (int i = 0; i < 4; i++) Add(i, 400);
+        Assert.Equal([0, 1, 2, 3], Take());
+        for (int i = 0; i < 3; i++)
+        {
+            Add(i, 800);
+            Assert.Empty(Take()); // A render wake for other work must not consume half the frame.
+        }
+        Add(3, 800);
+        Add(0, 1200); // The completed frame is waiting for a render permit.
+        Assert.Equal([0, 1, 2, 3], Take(800));
+        Assert.Empty(Take());
+
+        // Motion stopped. The final single strip must be released even with no further packets.
+        long due = Assert.IsType<long>(strips.ReleaseAt);
+        Assert.False(strips.ReleaseIfDue(due - 1));
+        Assert.True(strips.ReleaseIfDue(due));
+        Assert.Equal([0], Take());
+        Assert.False(strips.ReleaseIfDue(due));
+
+        // The next local change should reach the screen immediately. Full motion resumes
+        // grouping after observing a complete timestamp again.
+        for (int i = 0; i < 4; i++)
+        {
+            Add(i, 1600);
+            Assert.Equal([i], Take());
+        }
+        Add(0, 2000);
+        Assert.Empty(Take());
+        Add(1, 2400); // New source timestamp closes the previous partial update before timeout.
+        Assert.Equal([0, 1], Take());
     }
 
     [Fact]

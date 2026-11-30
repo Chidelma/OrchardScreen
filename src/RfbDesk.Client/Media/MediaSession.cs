@@ -291,7 +291,7 @@ public sealed class MediaSession : IDisposable
                 }
                 result = pictures.Receive(hevc, index, now, video.Writer);
             }
-            if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: true);
+            if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
             if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
             {
                 reported = now;
@@ -352,7 +352,7 @@ public sealed class MediaSession : IDisposable
     }
 
     private void SendFeedback(ReadOnlySpan<byte> plain, VideoRateFeedback? rate = null, int? pictureGeneration = null,
-        bool refresh = false)
+        VideoReceiveResult? refresh = null)
     {
         // The receive and decode threads share one SRTCP index and send in that same order.
         lock (lifecycle)
@@ -360,7 +360,8 @@ public sealed class MediaSession : IDisposable
         {
             if (state != MediaState.Active || feedbackPeer is null) return;
             if (pictureGeneration is int gen && gen != pictures.Generation) return;
-            if (refresh && pictures.RecoveryStarted is null) return;
+            if (refresh is { } request && (request.Generation != pictures.Generation ||
+                (request.EarlyRefresh is null && pictures.RecoveryStarted is null))) return;
             var packet = feedback!.Protect(plain);
             try
             {
@@ -369,7 +370,12 @@ public sealed class MediaSession : IDisposable
             catch (SocketException) { return; } // Feedback is best effort over UDP.
             Interlocked.Increment(ref rtcpSent);
             if (pictureGeneration.HasValue) pictureAcksSent++;
-            if (refresh) refreshRequestsSent++;
+            if (refresh.HasValue)
+            {
+                refreshRequestsSent++;
+                if (refresh.Value.EarlyRefresh is { } gap)
+                    pictures.EarlyRefreshSent(gap, Stopwatch.GetTimestamp());
+            }
             if (rate is not null)
             {
                 reportedRateKbps = rate.RateKbps;

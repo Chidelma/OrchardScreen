@@ -68,11 +68,12 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 | Canvas | Resident full-screen texture sized to the backing size from `0x451`, three `R8` planes in software, filled per strip and clipped | Unsent strips keep their last content; padding rows never reach the screen |
 | Colour | Shader with full-range BT.709 (the SPS VUI), Y/U/V zero point 128/255 | Matches the stream; one draw pass |
 | Scaling | Match the actual texture size to the drawn size. Use point sampling at 1:1 and linear sampling for ordinary resizing. For each axis reduced by more than 2:1, average two linear samples spaced half an output pixel apart | At an aligned 4:1 reduction, each source column or row contributes equally. The two-axis path samples four locations per plane. This preserves thin lines as their position changes during scrolling |
-| Threads | Receive thread → bounded channel of access units → decode thread → render inbox; the render thread copies every decoded strip at once, then presents | Decode jitter cannot overflow the socket buffer; decoded frames are released immediately |
+| Threads | The receive thread queues access units on a bounded channel. The decode thread publishes pictures to the render thread for upload and presentation. | The receive loop can drain the UDP socket while the decoder is busy. |
+| Presentation | During continuous full-screen motion, publish the decoded strips with the same RTP timestamp together. If the next update covers only part of the screen, release it at the next timestamp or after one 60 Hz frame period. Subsequent partial updates publish immediately. | A scrolling desktop advances together across strips. A final change to a single strip still reaches the screen when the stream goes idle. |
 | Video feedback | Send a receiver report every second and a separate rate-control report every 50 ms after video arrives. Send picture acknowledgements from the decode path. All three share the video SRTCP sender and port. | The Mac receives link measurements and learns which strip pictures the decoder can reference, including pictures superseded before presentation |
 | Framebuffer requests | Stop while media is active; on fallback, request a full frame | Matches the native client; the Mac keeps pushing cursor shapes |
 | First HEVC frame | Keep showing RFB until every visible strip has decoded. If the first canvas is incomplete five seconds after the answer, request a refresh when video packets have arrived, or return directly to RFB when none arrived | On a static desktop the last initial strip can be lost without a later packet revealing the gap |
-| Reordered fragments | Deliver contiguous RTP immediately. Hold packets behind a sequence gap for up to 10 ms within the SRTP replay window, independently per SSRC | A late fragment can still complete its strip without delaying the other sources |
+| Reordered fragments | Deliver contiguous RTP immediately. Buffer a sequence gap for up to 10 ms per SSRC within the SRTP replay window. If the base strip’s final FU and RTP marker arrive while its picture still lacks a fragment, send a FIR during that window (at most once per second) | A late fragment can still complete the picture in the current decoder generation. A confirmed gap can reuse the FIR already sent for that picture |
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
 | Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow, resize or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
 
@@ -87,6 +88,10 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
 | 5 | Media re-offer after `0x451` resizes, audio | Live tests with resizes and audio |
+
+## Packet loss on the 4K viewer
+
+A 3840×2160, 60 Hz scroll test dropped one middle RTP fragment of the base strip at each of three numbered frames. Windows desktop duplication read the same frame number at eight heights with no missed updates in the comparison windows. With a FIR at the end of the incomplete picture, desktop holds were 44.92, 47.90 and 41.16 ms. Waiting for the reorder deadline before sending the FIR gave 54.56, 61.03 and 55.92 ms at the same positions. Each early request restored one additional source frame. In a separate reorder trial the missing fragment arrived 1.18 ms late, just after the FIR. All 16 nearby frame IDs appeared, the decoder kept its references, and the Mac sent an extra IDR.
 
 ## Risks
 
