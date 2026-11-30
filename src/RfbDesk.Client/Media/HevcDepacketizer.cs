@@ -46,30 +46,14 @@ internal sealed class HevcDepacketizer
         internal MemoryStream? Unit;
     }
 
-    private static bool TryPayload(ReadOnlySpan<byte> packet, out ReadOnlySpan<byte> payload)
-    {
-        payload = default;
-        int header = SrtpReceiver.RtpHeaderLength(packet);
-        if (header < 0) return false;
-        int end = packet.Length;
-        if ((packet[0] & 0x20) != 0)
-        {
-            int padding = packet[^1];
-            if (padding == 0 || header + padding > end) return false;
-            end -= padding;
-        }
-        payload = packet[header..end];
-        return true;
-    }
-
     internal bool EndsOpenPicture(uint ssrc, ReadOnlySpan<byte> packet) =>
         (packet[1] & 0x80) != 0 && fragments.TryGetValue(ssrc, out var state) && state.Unit is not null &&
-        state.Timestamp == Wire.U32(packet, 4) && TryPayload(packet, out var payload) && payload.Length >= 6 &&
+        state.Timestamp == Wire.U32(packet, 4) && SrtpReceiver.TryGetRtpPayload(packet, out var payload) && payload.Length >= 6 &&
         ((payload[0] >> 1) & 63) == Fragment && (payload[2] & 0xe0) == 0x40 && Wire.U16(payload, 3) == state.Don;
 
     internal void Push(ReadOnlySpan<byte> packet, List<NalUnit> output, long arrived = 0)
     {
-        if (!TryPayload(packet, out var payload)) return;
+        if (!SrtpReceiver.TryGetRtpPayload(packet, out var payload)) return;
         uint ssrc = Wire.U32(packet, 8), timestamp = Wire.U32(packet, 4);
         ushort seq = Wire.U16(packet, 2);
         bool marker = (packet[1] & 0x80) != 0;

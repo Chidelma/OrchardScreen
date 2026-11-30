@@ -1,6 +1,6 @@
 using FFmpeg.AutoGen;
 
-namespace RfbDesk.Windows.Video;
+namespace RfbDesk.Windows;
 
 internal static class FFmpegLibrary
 {

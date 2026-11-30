@@ -98,6 +98,22 @@ internal sealed class SrtpReceiver : IDisposable
         }
     }
 
+    internal static bool TryGetRtpPayload(ReadOnlySpan<byte> packet, out ReadOnlySpan<byte> payload)
+    {
+        payload = default;
+        int header = RtpHeaderLength(packet);
+        if (header < 0) return false;
+        int end = packet.Length;
+        if ((packet[0] & 0x20) != 0)
+        {
+            int padding = packet[^1];
+            if (padding == 0 || header + padding > end) return false;
+            end -= padding;
+        }
+        payload = packet[header..end];
+        return true;
+    }
+
     /// <summary>Fixed header, CSRCs and the header extension; -1 when the packet is not RTP version 2.</summary>
     internal static int RtpHeaderLength(ReadOnlySpan<byte> packet)
     {

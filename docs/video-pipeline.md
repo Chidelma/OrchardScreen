@@ -77,7 +77,7 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
 | Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow, resize or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
 
-From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless; audio is a later step).
+From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless).
 
 ## Order of work
 
@@ -87,7 +87,7 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.Windows` | `RfbDesk.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
-| 5 | Media re-offer after `0x451` resizes, audio | Live tests with resizes and audio |
+| 5 | Media re-offer after `0x451` resizes | Live tests with resizes |
 
 ## Packet loss on the 4K viewer
 

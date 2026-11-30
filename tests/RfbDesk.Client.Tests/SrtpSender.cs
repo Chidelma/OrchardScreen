@@ -7,14 +7,14 @@ internal static class SrtpSender
 {
     // Independent of SrtpReceiver.Session: header, AES-CM payload, then HMAC-SHA1-80 over packet || ROC.
     internal static byte[] Protect(ReadOnlySpan<byte> key, ushort seq, uint roc, uint ssrc, byte[] payload,
-        bool marker = false, uint timestamp = 0)
+        bool marker = false, uint timestamp = 0, byte payloadType = 100)
     {
         var cipherKey = SrtpReceiver.Derive(key[..32], key[32..], 0, 32);
         var authKey = SrtpReceiver.Derive(key[..32], key[32..], 1, 20);
         var salt = SrtpReceiver.Derive(key[..32], key[32..], 2, 14);
         var packet = new byte[12 + payload.Length];
         packet[0] = 0x80;
-        packet[1] = (byte)(100 | (marker ? 0x80 : 0));
+        packet[1] = (byte)(payloadType | (marker ? 0x80 : 0));
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4), timestamp);
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), seq);
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(8), ssrc);

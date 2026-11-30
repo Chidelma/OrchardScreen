@@ -136,6 +136,34 @@ public class MediaSessionTests
     }
 
     [Fact(Timeout = 5000)]
+    public async Task AudioDeliversOwnedPayloadsUsingItsOwnKeyAndSkipsControlAndReplays()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var offer = media.CreateOffer();
+        var key = offer[0x52..(0x52 + SrtpReceiver.BlobLength)];
+        media.Answered(Stopwatch.GetTimestamp());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        byte[] Packet(byte[] crypto, ushort sequence, byte payload, byte type = 101) =>
+            SrtpSender.Protect(crypto, sequence, 0, 42, [payload], true, (uint)(sequence * 480), type);
+        var first = Packet(key, 10, 91);
+        using var sender = new SrtcpSender(key);
+        byte[] sr = new byte[28];
+        sr[0] = 0x80;
+        sr[1] = 200;
+        Wire.Put16(sr, 2, 6);
+        foreach (var wire in new[] { first, first, Packet(VideoKey(offer), 11, 0),
+                     Packet(key, 11, 0, 100), sender.Protect(sr), Packet(key, 11, 92) })
+            await peer.SendAsync(wire, media.LocalAudioEndPoint, ct);
+        var a = await media.Audio.ReadAsync(ct);
+        var b = await media.Audio.ReadAsync(ct);
+        Assert.Equal((42u, (ushort)10, 4800u, (byte)91), (a.Ssrc, a.Sequence, a.RtpTimestamp, Assert.Single(a.Payload)));
+        Assert.Equal((42u, (ushort)11, 5280u, (byte)92), (b.Ssrc, b.Sequence, b.RtpTimestamp, Assert.Single(b.Payload)));
+        media.Dispose();
+        await media.Audio.Completion.WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 5000)]
     public async Task UnansweredOfferExpiresAndIgnoresALateAnswer()
     {
         var ct = TestContext.Current.CancellationToken;

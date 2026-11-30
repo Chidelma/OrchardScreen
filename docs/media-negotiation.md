@@ -118,7 +118,7 @@ On one Mac the client's ports collide with the server's unless the two TCP ends 
 
 ## Own offer from the CLI
 
-`rfbdesk-cli <host> --user <account> --probe-media <seconds> [--local <client address>] [--dump <prefix>]` enables media in the protocol session. The session advertises `0x3f2` first and binds the announced UDP ports on the TCP connection's local address. Use `--local` to choose that TCP address. The library generates four SRTP keys and sends a `0x1c` offer with a fresh session UUID and a separate CallID and SSRC for each stream. After the answer it authenticates and decrypts video with the video stream's `key2` and counts incoming audio packets. The probe reports receive statistics and picture and byte counts per strip. With `--dump`, it writes decrypted video RTP to `<prefix>.rtp` and complete strip pictures in Annex B decoding order to `<prefix>.h265`.
+`rfbdesk-cli <host> --user <account> --probe-media <seconds> [--local <client address>] [--dump <prefix>]` enables media in the protocol session. The session advertises `0x3f2` first and binds the announced UDP ports on the TCP connection's local address. Use `--local` to choose that TCP address. The library generates four SRTP keys and sends a `0x1c` offer with a fresh session UUID and a separate CallID and SSRC for each stream. After the answer it authenticates and decrypts video with the video stream's `key2`. A separate receiver uses the audio stream's `key2` and delivers PT 101 payloads to the viewer. The probe reports receive statistics and picture and byte counts per strip. With `--dump`, it writes decrypted video RTP to `<prefix>.rtp` and complete strip pictures in Annex B decoding order to `<prefix>.h265`.
 
 Result on 2026-11-29 (host `192.168.1.7`, `--local 127.0.0.1`, 5 seconds):
 
@@ -128,6 +128,12 @@ Result on 2026-11-29 (host `192.168.1.7`, `--local 127.0.0.1`, 5 seconds):
 | 5901 | RTP PT 100 on four consecutive SSRCs (`…12` to `…15`), 7964; RTCP SR, 4 | all |
 
 So the server accepts the offer without `ViewerInfo`, `0x3f3` or `0x3ea`, and `key2` is the server-to-viewer key for both streams. The first decrypted video packet is an aggregation packet (`60 01`, DONL, then a VPS), followed by fragmentation units of type 20 (IDR), as §10.6 describes. The Mac's built-in speaker is muted from the answer until the session closes.
+
+## System audio
+
+In a live session on 2026-11-30 the Mac sent one raw AAC-ELD access unit per authenticated PT 101 packet. Over 100 packets the RTP timestamp advanced by 480 samples at each step. The Mac logged 48 kHz and 480 samples per frame with SBR disabled. FFmpeg decoded the payloads as stereo with AudioSpecificConfig `F8 E6 50 00`, producing 48,000 PCM frames in one second. Distinct tones on the left and right channels verified the layout.
+
+Windows plays this format through the default multimedia endpoint using shared-mode WASAPI. Audio has its own reorder buffer, decoder and playback queue. A video keyframe request leaves audio running. A process-loopback measurement of the released viewer detected the Mac’s 660, 990 and 770 Hz tones in order on both repetitions.
 
 ## Video stream
 

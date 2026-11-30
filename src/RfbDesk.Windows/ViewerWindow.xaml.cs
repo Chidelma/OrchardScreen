@@ -10,6 +10,7 @@ using RfbDesk.Viewer.Diagnostics;
 using RfbDesk.Viewer.Input;
 using RfbDesk.Viewer.Rendering;
 using RfbDesk.Viewer.Sessions;
+using RfbDesk.Windows.Audio;
 using RfbDesk.Windows.Clipboard;
 using RfbDesk.Windows.Rendering;
 
@@ -23,6 +24,7 @@ public sealed partial class ViewerWindow : Window
     private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer;
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
+    private SessionAudio? audio;
     private bool signInNeeded, keyboardReleased, active;
 
     internal SavedHost Host => host;
@@ -109,6 +111,7 @@ public sealed partial class ViewerWindow : Window
         SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, SettingsStore.MetricsFolder,
             error => Dispatch(() => ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4))) : null;
         Remote.Attach(session, CreateLog, CreateMetrics);
+        audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)));
         clipboard.Attach(session);
         FocusRemote();
         var token = connection.Stopping;
@@ -130,12 +133,14 @@ public sealed partial class ViewerWindow : Window
         try
         {
             using var listener = clipboard;
+            audio?.Stop();
             AppWindow.Changed -= OnAppWindowChanged;
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
             // Detach drains key and button releases while the connection can still send them.
             Remote.Detach();
+            await DetachAudioAsync();
         }
         finally
         {
@@ -144,11 +149,19 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
+    private ValueTask DetachAudioAsync()
+    {
+        var previous = audio;
+        audio = null;
+        return previous?.DisposeAsync() ?? ValueTask.CompletedTask;
+    }
+
     private void ShowEnded(string detail, bool signIn)
     {
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();
         clipboard.Detach();
+        audio?.Stop();
         Remote.Detach();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
         EndedDetail.Text = detail;
@@ -181,6 +194,8 @@ public sealed partial class ViewerWindow : Window
         SetReconnecting(true);
         try
         {
+            await DetachAudioAsync();
+            if (connection.Stopping.IsCancellationRequested) return;
             var settings = SettingsStore.Load();
             var next = new RfbSession(settings.CreateConnectionOptions(host));
             await connection.ReconnectAsync(next, ct => next.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),

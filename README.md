@@ -23,7 +23,7 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 | Protocol, session | C# / .NET, no UI dependency |
 | UI | WinUI 3 |
 | Video | FFmpeg (LGPL build) decoding, Direct3D 11 rendering |
-| Audio (planned) | FDK AAC decoding (AAC-ELD-SBR), WASAPI playback |
+| Audio | FFmpeg AAC-ELD decoding and shared-mode WASAPI playback through NAudio |
 
 ## Roadmap
 
@@ -31,7 +31,7 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 |---|---|---|
 | M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
 | M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | Done |
-| M3 Media | HEVC video and audio over SRTP/UDP | HEVC video available |
+| M3 Media | HEVC video and audio over SRTP/UDP | HEVC video and Mac system audio available |
 | M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Clipboard done |
 | M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
 
@@ -58,6 +58,8 @@ Connection options are under **Settings** (the gear in the launcher's title bar)
 | **HEVC video** | On | Turn it off to compare the RFB framebuffer on the same Mac. |
 | **Standard picture colors** | Full color | Full color or 16-bit for framebuffer updates, including after a media fallback. |
 | **Save connection metrics** | On | Saves one local sample per second while connected. **Open folder** shows where. |
+
+When the Mac accepts a media connection, the viewer plays Mac system audio on the default Windows multimedia output. Set its volume in the Windows volume mixer.
 
 In the viewer, **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
 

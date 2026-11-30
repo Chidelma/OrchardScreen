@@ -18,12 +18,15 @@ public sealed class MediaSession : IDisposable
     private const int VideoReceiveTimeoutMs = 5;
     private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(
         new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    // A slow output device must not block the UDP reader or accumulate stale audio.
+    private readonly Channel<AudioPacket> audio = Channel.CreateBounded<AudioPacket>(
+        new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
     private readonly object lifecycle = new();
     private readonly Lock statsLock = new();
     private readonly Socket? videoSocket, audioSocket;
     private Thread? videoThread, audioThread;
     private long? offerSentAt;
-    private SrtpReceiver? receiver;
+    private SrtpReceiver? receiver, audioReceiver;
     private SrtcpSender? feedback;
     private ReceptionReports? reports;
     private VideoRateFeedback? rateFeedback;
@@ -50,6 +53,7 @@ public sealed class MediaSession : IDisposable
     /// <summary>Complete pictures in decoding order. One consumer reads this 64-picture channel.
     /// A full channel fails the session and completes the channel with an error.</summary>
     public ChannelReader<VideoAccessUnit> Video => video.Reader;
+    public ChannelReader<AudioPacket> Audio => audio.Reader;
     /// <summary>Authenticated video RTCP datagrams received from the Mac and feedback datagrams sent to it.</summary>
     public (long Received, long Sent) Rtcp => (Interlocked.Read(ref rtcpReceived), Interlocked.Read(ref rtcpSent));
     public MediaTransportStats TransportStats
@@ -86,6 +90,7 @@ public sealed class MediaSession : IDisposable
         endReason = reason;
         state = terminal;
         video.Writer.Complete();
+        audio.Writer.Complete();
     }
 
     internal MediaSession(IPAddress local, int audioPort, int videoPort)
@@ -95,7 +100,7 @@ public sealed class MediaSession : IDisposable
         {
             audioSocket = Bind(local, audioPort);
             // On macOS closing a UDP socket can leave its blocking receive in recvmsg.
-            audioSocket.ReceiveTimeout = 100;
+            audioSocket.ReceiveTimeout = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
             videoSocket = Bind(local, videoPort);
             videoSocket.ReceiveTimeout = VideoReceiveTimeoutMs;
         }
@@ -133,6 +138,7 @@ public sealed class MediaSession : IDisposable
             try
             {
                 byte[] offer = MediaOffer.Create(keys, out uint videoSsrc);
+                audioReceiver = new(keys.AudioToViewer);
                 receiver = new(keys.VideoToViewer);
                 feedback = new(keys.VideoToServer);
                 lock (statsLock) reports = new(videoSsrc, "rfbdesk", VideoRateFeedback.ClockRate);
@@ -190,13 +196,38 @@ public sealed class MediaSession : IDisposable
     private void ReceiveAudio()
     {
         var buffer = new byte[65536];
-        while (!disposed && state == MediaState.Active)
+        var order = new RtpPacketOrder();
+        var ready = new List<OrderedRtpPacket>();
+        try
         {
-            audioSocket!.Receive(buffer, SocketFlags.None, out var error);
-            if (IsReceiveTimeout(error)) continue;
-            if (error != SocketError.Success) throw new SocketException((int)error);
-            if (!disposed && state == MediaState.Active) Interlocked.Increment(ref audioPackets);
+            while (!disposed && state == MediaState.Active)
+            {
+                int size = audioSocket!.Receive(buffer, SocketFlags.None, out var error);
+                long now = Stopwatch.GetTimestamp();
+                if (IsReceiveTimeout(error)) order.AdvanceTime(now, ready);
+                else
+                {
+                    if (error != SocketError.Success) throw new SocketException((int)error);
+                    Interlocked.Increment(ref audioPackets);
+                    // RTCP shares this socket. Only audio RTP belongs in the decoder.
+                    if (size >= 12 && (buffer[1] & 0x7f) == 101)
+                    {
+                        var packet = audioReceiver!.UnprotectRtp(buffer.AsMemory(0, size), out _, out ulong index);
+                        if (!packet.IsEmpty) order.Add(Wire.U32(packet.Span, 8), index, packet, now, ready);
+                    }
+                }
+                foreach (var ordered in ready)
+                {
+                    var packet = ordered.Data.Span;
+                    if (SrtpReceiver.TryGetRtpPayload(packet, out var payload) && !payload.IsEmpty)
+                        audio.Writer.TryWrite(new(Wire.U32(packet, 8), Wire.U16(packet, 2), Wire.U32(packet, 4), payload.ToArray()));
+                }
+                ready.Clear();
+            }
         }
+        catch (SocketException e) { audio.Writer.TryComplete(disposed || state != MediaState.Active ? null : e); }
+        catch (ObjectDisposedException) when (disposed || state != MediaState.Active) { }
+        finally { audio.Writer.TryComplete(); }
     }
 
     private void ReceiveVideoAfterAnswer()
@@ -404,6 +435,7 @@ public sealed class MediaSession : IDisposable
             }
             CloseSockets();
             video.Writer.TryComplete(error);
+            audio.Writer.TryComplete();
             Monitor.PulseAll(lifecycle); // Wakes a video thread still waiting for the offer to go out.
         }
         StateChanged?.Invoke(MediaState.Failed);
@@ -434,11 +466,14 @@ public sealed class MediaSession : IDisposable
         if (Thread.CurrentThread != videoThread) videoThread?.Join();
         lock (lifecycle)
         {
+            audioReceiver?.Dispose();
+            audioReceiver = null;
             receiver?.Dispose();
             receiver = null;
             feedback?.Dispose();
             feedback = null;
             video.Writer.TryComplete();
+            audio.Writer.TryComplete();
         }
         if (ended) StateChanged?.Invoke(MediaState.Failed);
     }
