@@ -28,7 +28,8 @@ internal readonly record struct InputMessage(InputKind Kind, int X, int Y, Point
 {
     public long Enqueued { get; init; }
     public WheelGesture? WheelPress { get; init; }
-    /// <summary>For <see cref="InputKind.Wheel"/>: how many press/release pulses of the scroll bit in Buttons.</summary>
+    public bool RefreshDragPosition { get; init; }
+    /// <summary>The number of one-pixel steps in this scroll batch.</summary>
     public int Steps { get; init; }
 
     public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
@@ -59,17 +60,22 @@ internal sealed class InputQueue(bool measure = false)
         }
     }
 
-    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps, WheelGesture? gesture = null)
+    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps, WheelGesture? gesture = null,
+        bool refreshDragPosition = false)
     {
         if (steps == 0) return;
         var bit = horizontal ? (steps > 0 ? PointerButtons.ScrollRight : PointerButtons.ScrollLeft) :
             (steps > 0 ? PointerButtons.ScrollUp : PointerButtons.ScrollDown);
-        var message = InputMessage.Wheel(x, y, held | bit, Math.Abs(steps)) with { WheelPress = gesture };
+        var message = InputMessage.Wheel(x, y, held | bit, Math.Abs(steps)) with
+        {
+            WheelPress = gesture,
+            RefreshDragPosition = refreshDragPosition
+        };
         lock (pending)
         {
             // Steps that pile up behind a write join the waiting run, so a fast spin costs one write.
             if (pending.Last is { Value: { Kind: InputKind.Wheel } last } node && last.X == x && last.Y == y &&
-                last.Buttons == message.Buttons && last.WheelPress == gesture)
+                last.Buttons == message.Buttons && last.WheelPress == gesture && last.RefreshDragPosition == refreshDragPosition)
                 node.Value = last with { Steps = last.Steps + message.Steps };
             else Add(message);
         }

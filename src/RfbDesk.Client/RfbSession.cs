@@ -116,29 +116,54 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
     {
         EnsureReady();
-        ValidatePointerPosition(x, y);
+        ValidatePointerPosition(x, y, InputSize);
         return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
     }
 
-    /// <summary>Send wheel steps: buttons holds the held buttons plus one scroll bit, and each step is
-    /// a press of that bit followed by its release. The Mac scrolls one pixel per step, so all steps
-    /// go out as consecutive records in a single write.</summary>
+    /// <summary>Send a run of wheel steps at one position in a single write.
+    /// The button mask includes the held buttons and one scroll direction.</summary>
     public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default)
+        => SendScrollAsync(x, y, buttons, steps, refreshDragPosition: false, ct);
+
+    /// <summary>Send a wheel run, optionally refreshing an established drag at its original location.</summary>
+    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, bool refreshDragPosition, CancellationToken ct)
     {
         EnsureReady();
-        ValidatePointerPosition(x, y);
+        var bounds = InputSize;
+        ValidatePointerPosition(x, y, bounds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
         const PointerButtons scroll = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
             PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
-        byte[] press = Messages.PointerEvent(x, y, buttons), release = Messages.PointerEvent(x, y, buttons & ~scroll);
-        var bodies = new byte[2 * steps][];
+        var held = buttons & ~scroll;
+        if (held == PointerButtons.Left && (buttons & scroll) != 0)
+        {
+            // The Mac ignores the wheel when the same record also carries the left button.
+            // Send the wheel on its own, then resume the held button once for the entire batch.
+            bool move = refreshDragPosition && (bounds.Width > 1 || bounds.Height > 1);
+            var dragScroll = new byte[checked(steps + (move ? 3 : 1))][];
+            Array.Fill(dragScroll, Messages.PointerEvent(x, y, buttons & scroll), 0, steps);
+            byte[] atPointer = Messages.PointerEvent(x, y, held);
+            dragScroll[steps] = atPointer;
+            if (move)
+            {
+                // A stationary drag needs fresh motion for the application to extend its
+                // selection into the scrolled content. Return to the user's exact position.
+                int adjacentX = x, adjacentY = y;
+                if (bounds.Width > 1) adjacentX += x < bounds.Width - 1 ? 1 : -1;
+                else adjacentY += y < bounds.Height - 1 ? 1 : -1;
+                dragScroll[steps + 1] = Messages.PointerEvent(adjacentX, adjacentY, held);
+                dragScroll[steps + 2] = atPointer;
+            }
+            return io.SendBatch("PointerEvent", dragScroll, ct);
+        }
+        byte[] press = Messages.PointerEvent(x, y, buttons), release = Messages.PointerEvent(x, y, held);
+        var bodies = new byte[checked(2 * steps)][];
         for (int i = 0; i < bodies.Length; i += 2) (bodies[i], bodies[i + 1]) = (press, release);
         return io.SendBatch("PointerEvent", bodies, ct);
     }
 
-    private void ValidatePointerPosition(int x, int y)
+    private static void ValidatePointerPosition(int x, int y, (int Width, int Height) size)
     {
-        var size = InputSize;
         if ((uint)x >= size.Width) throw new ArgumentOutOfRangeException(nameof(x));
         if ((uint)y >= size.Height) throw new ArgumentOutOfRangeException(nameof(y));
     }

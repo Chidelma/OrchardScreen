@@ -18,8 +18,7 @@ internal sealed class WindowKeyboard : IDisposable
     private static uint nextId;
     private readonly nuint subclassId = ++nextId;
     public bool CaptureSystemKeys { get; set; }
-    private bool altTabPassed;
-    private readonly HashSet<int> nativeAlt = [];
+    private readonly WindowsKeyRouting routing = new();
 
     /// <param name="switching">Ordinary Alt+Tab began: the shell owns the keyboard until Alt is released.</param>
     public WindowKeyboard(nint window, Action<int, bool> enqueue, Action<bool> activation, Action switching)
@@ -43,8 +42,7 @@ internal sealed class WindowKeyboard : IDisposable
             imeWindow = GetFocus();
             if (imeWindow == 0 || GetAncestor(imeWindow, 2) != window) imeWindow = window;
             previousIme = ImmAssociateContext(imeWindow, 0);
-            if (GetAsyncKeyState(0xa4) < 0) nativeAlt.Add(PhysicalKeys.LAlt);
-            if (GetAsyncKeyState(0xa5) < 0) nativeAlt.Add(PhysicalKeys.RAlt);
+            routing.Reset(GetAsyncKeyState(0xa4) < 0, GetAsyncKeyState(0xa5) < 0);
         }
         else if (!focused && hook != 0)
         {
@@ -52,8 +50,7 @@ internal sealed class WindowKeyboard : IDisposable
             hook = 0;
             if (imeWindow != 0) ImmAssociateContext(imeWindow, previousIme);
             imeWindow = previousIme = 0;
-            altTabPassed = false;
-            nativeAlt.Clear();
+            routing.Reset();
         }
     }
 
@@ -68,35 +65,10 @@ internal sealed class WindowKeyboard : IDisposable
             0x13 => 0x145, 0x90 => 0x45,
             _ => (int)k.Scan | ((k.Flags & 1) != 0 ? 0x100 : 0)
         };
-        if (code == 0x0f && down && !altTabPassed && !CaptureSystemKeys && (k.Flags & 0x20) != 0)
-        {
-            altTabPassed = true;
-            switching();
-        }
-        // While the switcher is open its keys (Tab, arrows, Esc) belong to Windows.
-        if (altTabPassed)
-        {
-            if (code is PhysicalKeys.LAlt or PhysicalKeys.RAlt)
-            {
-                // The switcher closes when the last Alt goes up, whichever side was pressed first.
-                if (down) nativeAlt.Add(code);
-                else if (nativeAlt.Remove(code) && nativeAlt.Count == 0) altTabPassed = false;
-            }
-            return CallNextHookEx(0, action, message, data);
-        }
-        if (PhysicalKeys.Lookup(code, ModifierLayout.Positional) == 0) return CallNextHookEx(0, action, message, data);
-        enqueue(code, down);
-        // Windows keeps the Caps Lock state and light; the Mac ignores Caps Lock.
-        if (code == PhysicalKeys.CapsLock) return CallNextHookEx(0, action, message, data);
-        // The shell needs native Alt state to perform ordinary Alt+Tab. Its
-        // Space/F4/letter partners are still consumed by this hook.
-        if (code is PhysicalKeys.LAlt or PhysicalKeys.RAlt)
-        {
-            if (down && !CaptureSystemKeys) nativeAlt.Add(code);
-            if (down ? nativeAlt.Contains(code) : nativeAlt.Remove(code))
-                return CallNextHookEx(0, action, message, data);
-        }
-        return 1;
+        var route = routing.Route(code, down, (k.Flags & 0x20) != 0, CaptureSystemKeys);
+        if (route == KeyDestination.StartWindowsSwitcher) switching();
+        if (route is KeyDestination.Remote or KeyDestination.Both) enqueue(code, down);
+        return route == KeyDestination.Remote ? 1 : CallNextHookEx(0, action, message, data);
     }
 
     private nint WindowProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data)

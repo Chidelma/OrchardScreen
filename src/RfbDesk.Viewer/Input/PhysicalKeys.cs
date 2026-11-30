@@ -3,6 +3,9 @@ namespace RfbDesk.Viewer.Input;
 public enum ModifierLayout { Positional, Labels }
 public enum LocalCommand { ToggleFullScreen, ShowMenu, ReleaseInput }
 
+[Flags]
+internal enum ModifierMask { None = 0, Ctrl = 1, Alt = 2, Shift = 4, Win = 8 }
+
 /// <summary>The keysym for a character key, given Shift and the client's Caps Lock state.</summary>
 internal delegate uint CharacterMap(int code, bool shift, bool capsLock);
 
@@ -16,15 +19,16 @@ internal static class PhysicalKeys
         LWin = 0x15b, RWin = 0x15c, LShift = 0x2a, RShift = 0x36, CapsLock = 0x3a;
     // Live Mac: Meta = Option; Alt and Super both = Command.
     private const uint OptionL = 0xffe7, OptionR = 0xffe8, CommandL = 0xffeb, CommandR = 0xffec;
-    private static readonly Dictionary<int, (uint Positional, uint Labels)> Modifiers = new()
+    private static readonly Dictionary<int, (ModifierMask Mask, uint Positional, uint Labels)> Modifiers = new()
     {
-        [LCtrl] = (0xffe3, 0xffe3), [RCtrl] = (0xffe4, 0xffe4),
-        [LShift] = (0xffe1, 0xffe1), [RShift] = (0xffe2, 0xffe2),
-        [LAlt] = (CommandL, OptionL), [RAlt] = (CommandR, OptionR),
-        [LWin] = (OptionL, CommandL), [RWin] = (OptionR, CommandR)
+        [LCtrl] = (ModifierMask.Ctrl, 0xffe3, 0xffe3), [RCtrl] = (ModifierMask.Ctrl, 0xffe4, 0xffe4),
+        [LShift] = (ModifierMask.Shift, 0xffe1, 0xffe1), [RShift] = (ModifierMask.Shift, 0xffe2, 0xffe2),
+        [LAlt] = (ModifierMask.Alt, CommandL, OptionL), [RAlt] = (ModifierMask.Alt, CommandR, OptionR),
+        [LWin] = (ModifierMask.Win, OptionL, CommandL), [RWin] = (ModifierMask.Win, OptionR, CommandR)
     };
 
     public static bool IsModifier(int code) => Modifiers.ContainsKey(code);
+    public static ModifierMask ModifierOf(int code) => Modifiers.TryGetValue(code, out var modifier) ? modifier.Mask : ModifierMask.None;
 
     /// <summary>Ctrl or Command under this layout: the key is a shortcut, so Caps Lock must not add Shift.</summary>
     public static bool IsShortcutModifier(int code, ModifierLayout layout) =>
@@ -94,11 +98,11 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
     private readonly CharacterMap characters = characters ?? PhysicalKeys.UsCharacter;
     /// <summary>The client's Caps Lock. Caps Lock itself is never sent; it changes letter keysyms.</summary>
     public bool CapsLock { get; set; }
-    /// <summary>Modifiers waiting to see whether they start a local shortcut.</summary>
-    public int PendingModifiers => prefix.Count;
+    /// <summary>Restart the one-shot timer on each new prefix key, or stop it when the prefix clears.</summary>
+    public event Action<bool>? PrefixTimerChanged;
 
     private readonly HashSet<int> held = [];
-    private readonly Dictionary<int, uint> sent = [];
+    private readonly OrderedDictionary<int, uint> sent = [];
 
     private readonly List<(int Code, uint Symbol)> prefix = [];
 
@@ -122,7 +126,9 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
             {
                 // Shift changed during the repeat: 1 held after Shift+1 types 1 again.
                 send(repeat, false);
-                sent[code] = repeat = now;
+                sent.Remove(code);
+                sent.Add(code, now);
+                repeat = now;
             }
             send(repeat, true);
             return null;
@@ -132,28 +138,25 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
             CapsLock = !CapsLock;
             return null;
         }
-        if ((held.Contains(PhysicalKeys.LCtrl) || held.Contains(PhysicalKeys.RCtrl)) &&
-            (held.Contains(PhysicalKeys.LAlt) || held.Contains(PhysicalKeys.RAlt)) &&
-            (held.Contains(PhysicalKeys.LShift) || held.Contains(PhysicalKeys.RShift)))
+        LocalCommand? command = code switch
         {
-            LocalCommand? command = code switch
-            {
-                0x21 => LocalCommand.ToggleFullScreen, 0x32 => LocalCommand.ShowMenu,
-                0x22 => LocalCommand.ReleaseInput, _ => null
-            };
-            if (command.HasValue)
-            {
-                Release(send);
-                return command;
-            }
+            0x21 => LocalCommand.ToggleFullScreen, 0x32 => LocalCommand.ShowMenu,
+            0x22 => LocalCommand.ReleaseInput, _ => null
+        };
+        if (command.HasValue && HeldModifiers() == LocalModifiers)
+        {
+            Release(send);
+            return command;
         }
         uint symbol = Symbol(code, layout);
         if (symbol == 0) return null;
         // Hold an ambiguous shortcut prefix until a remote key, pointer event,
         // or modifier tap resolves it. Modifiers during a drag go out immediately.
-        if (!pointerHeld && sent.Count == 0 && code is PhysicalKeys.LCtrl or PhysicalKeys.RCtrl or
-            PhysicalKeys.LAlt or PhysicalKeys.RAlt or PhysicalKeys.LShift or PhysicalKeys.RShift)
+        if (!pointerHeld && sent.Count == 0 && (PhysicalKeys.ModifierOf(code) & LocalModifiers) != 0)
+        {
             prefix.Add((code, symbol));
+            PrefixTimerChanged?.Invoke(true);
+        }
         else
         {
             FlushModifiers(send);
@@ -161,6 +164,15 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
             send(symbol, true);
         }
         return null;
+    }
+
+    private const ModifierMask LocalModifiers = ModifierMask.Ctrl | ModifierMask.Alt | ModifierMask.Shift;
+
+    private ModifierMask HeldModifiers()
+    {
+        ModifierMask modifiers = ModifierMask.None;
+        foreach (int code in held) modifiers |= PhysicalKeys.ModifierOf(code);
+        return modifiers;
     }
 
     private uint Symbol(int code, ModifierLayout layout)
@@ -179,13 +191,20 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
             sent[code] = symbol;
             send(symbol, true);
         }
+        ClearPrefix();
+    }
+
+    private void ClearPrefix()
+    {
+        if (prefix.Count == 0) return;
         prefix.Clear();
+        PrefixTimerChanged?.Invoke(false);
     }
 
     public void Release(Action<uint, bool> send)
     {
-        prefix.Clear();
-        foreach (var key in sent.Values.Reverse()) send(key, false);
+        ClearPrefix();
+        for (int i = sent.Count - 1; i >= 0; i--) send(sent.GetAt(i).Value, false);
         sent.Clear();
     }
 

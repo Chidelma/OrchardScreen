@@ -60,8 +60,16 @@ public class InputTests
         }
     }
 
-    [Fact(Timeout = 5000)]
-    public async Task ScrollStepsAlternatePressAndReleaseInOneWrite()
+    [Theory(Timeout = 5000)]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, false, 10, 20, 256, 256, "10@10,20 10@10,20 01@10,20")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 10, 20, 256, 256, "10@10,20 10@10,20 01@10,20 01@11,20 01@10,20")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollUp, true, 255, 0, 256, 256, "08@255,0 08@255,0 01@255,0 01@254,0 01@255,0")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollRight, true, 0, 1, 1, 2, "40@0,1 40@0,1 01@0,1 01@0,0 01@0,1")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 0, 0, 1, 1, "10@0,0 10@0,0 01@0,0")]
+    [InlineData(PointerButtons.ScrollDown, false, 10, 20, 256, 256, "10@10,20 00@10,20 10@10,20 00@10,20")]
+    [InlineData(PointerButtons.Right | PointerButtons.ScrollDown, true, 10, 20, 256, 256, "12@10,20 02@10,20 12@10,20 02@10,20")]
+    public async Task WheelBatchEndsAtTheRealPointerBeforeItsRelease(PointerButtons buttons, bool refresh,
+        int x, int y, int width, int height, string expected)
     {
         var ct = TestContext.Current.CancellationToken;
         byte[] wrap = new byte[16], rekey = new byte[36];
@@ -70,16 +78,18 @@ public class InputTests
         byte[] bootstrap = Convert.FromHexString("010001002018000100FF00FF00FF10080000000000000000" +
             "0000000100000000000000000000044F");
         using var stream = new PausedWriteStream([.. bootstrap, .. rekey]);
-        await using var session = new RfbSession(new("localhost", "fixture"));
+        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: width, LogicalHeight: height));
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
         Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 0, PointerButtons.ScrollUp, 0, ct); });
 
         int writes = stream.Writes;
-        await session.SendScrollAsync(10, 20, PointerButtons.Left | PointerButtons.ScrollDown, 3, ct);
+        await session.SendScrollAsync(x, y, buttons, 2, refresh, ct);
         Assert.Equal(writes + 1, stream.Writes);
 
-        var messages = stream.DecryptSent(peer);
-        Assert.Equal(Enumerable.Repeat<string[]>(["0511000A0014", "0501000A0014"], 3).SelectMany(m => m), messages[^6..]);
+        await session.SendPointerAsync(x, y, PointerButtons.None, ct);
+        var pointers = stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal))
+            .Select(m => $"{m[2..4]}@{Convert.ToInt32(m[4..8], 16)},{Convert.ToInt32(m[8..12], 16)}");
+        Assert.Equal($"{expected} 00@{x},{y}", string.Join(" ", pointers));
     }
 
     [Theory(Timeout = 5000)]

@@ -36,7 +36,7 @@ public sealed partial class RemoteView : UserControl
     };
     private readonly CursorCache cursors = new();
     private readonly KeyboardState keys = new(WindowKeyboard.Character);
-    private DispatcherQueueTimer? modifierTimer;
+    private readonly DispatcherQueueTimer modifierTimer;
     private readonly Queue<(int Code, bool Down)> rawKeys = new();
     private bool drainScheduled;
     private RenderLoop? renderer;
@@ -49,12 +49,9 @@ public sealed partial class RemoteView : UserControl
     private ScaleMode scale;
     private ModifierLayout modifiers;
     private bool systemKeys, updatingBars, released;
-    private PointerButtons buttons;
-    private uint? captured;
+    private readonly PointerState pointer = new();
     private InputCursor? remoteCursor;
     private bool showingRemote;
-    private int pendingSeen;
-    private int lastX, lastY;
     private WheelAccumulator wheelX, wheelY;
 
     public event EventHandler<LocalCommand>? LocalCommand;
@@ -85,6 +82,15 @@ public sealed partial class RemoteView : UserControl
 
     public RemoteView()
     {
+        modifierTimer = DispatcherQueue.CreateTimer();
+        modifierTimer.Interval = TimeSpan.FromMilliseconds(250);
+        modifierTimer.IsRepeating = false;
+        modifierTimer.Tick += (_, _) => keys.FlushModifiers(SendKey);
+        keys.PrefixTimerChanged += restart =>
+        {
+            modifierTimer.Stop();
+            if (restart) modifierTimer.Start();
+        };
         IsTabStop = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -110,12 +116,12 @@ public sealed partial class RemoteView : UserControl
         Unloaded += (_, _) => Detach();
         GotFocus += (_, _) => UpdateFocus();
         LostFocus += (_, _) => UpdateFocus();
-        picture.PointerPressed += PointerChanged;
-        picture.PointerMoved += PointerChanged;
-        picture.PointerReleased += PointerChanged;
+        picture.PointerPressed += (_, e) => PointerChanged(e, PointerChange.Pressed);
+        picture.PointerMoved += (_, e) => PointerChanged(e, PointerChange.Moved);
+        picture.PointerReleased += (_, e) => PointerChanged(e, PointerChange.Released);
         picture.PointerWheelChanged += WheelChanged;
-        picture.PointerCaptureLost += (_, e) => { if (captured == e.Pointer.PointerId) ReleasePointer(); };
-        picture.PointerCanceled += (_, e) => { if (captured == e.Pointer.PointerId) ReleasePointer(); };
+        picture.PointerCaptureLost += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
+        picture.PointerCanceled += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
     }
 
     public void Attach(RfbSession session) => Attach(session, () => null, () => null);
@@ -262,7 +268,7 @@ public sealed partial class RemoteView : UserControl
         {
             if (active) UpdateFocus();
             else { keyboard?.Focus(false); Blur(); }
-        }, () => { DrainKeys(); keys.Blur(SendKey); rawKeys.Clear(); }) { CaptureSystemKeys = systemKeys };
+        }, Blur) { CaptureSystemKeys = systemKeys };
         UpdateFocus();
     }
 
@@ -287,39 +293,19 @@ public sealed partial class RemoteView : UserControl
         drainScheduled = false;
         while (rawKeys.TryDequeue(out var k))
         {
-            var command = keys.Change(k.Code, k.Down, modifiers, SendKey, buttons != 0);
+            var command = keys.Change(k.Code, k.Down, modifiers, SendKey, pointer.Buttons != 0);
             if (command is { } action)
             {
                 if (action == global::RfbDesk.Viewer.Input.LocalCommand.ReleaseInput)
                 {
                     released = true;
                     keyboard?.Focus(false);
-                    ReleasePointer();
-                    keys.Blur(SendKey);
-                    rawKeys.Clear();
-                    wheelX = wheelY = default;
+                    ClearInput();
                 }
                 var owner = sender;
                 DispatcherQueue.TryEnqueue(() => { if (owner == sender) LocalCommand?.Invoke(this, action); });
             }
         }
-        // A modifier held on its own (Option over a menu, Command while hovering) reaches the
-        // Mac once it is clearly not the start of a local shortcut. Each new modifier restarts the wait.
-        int pending = keys.PendingModifiers;
-        if (pending == 0) modifierTimer?.Stop();
-        else if (pending != pendingSeen)
-        {
-            if (modifierTimer is null)
-            {
-                modifierTimer = DispatcherQueue.CreateTimer();
-                modifierTimer.Interval = TimeSpan.FromMilliseconds(250);
-                modifierTimer.IsRepeating = false;
-                modifierTimer.Tick += (_, _) => keys.FlushModifiers(SendKey);
-            }
-            modifierTimer.Stop();
-            modifierTimer.Start();
-        }
-        pendingSeen = pending;
     }
 
     private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down));
@@ -327,6 +313,12 @@ public sealed partial class RemoteView : UserControl
     private void Blur()
     {
         DrainKeys();
+        ClearInput();
+    }
+
+    private void ClearInput()
+    {
+        rawKeys.Clear();
         keys.Blur(SendKey);
         ReleasePointer();
         wheelX = wheelY = default;
@@ -334,10 +326,8 @@ public sealed partial class RemoteView : UserControl
 
     private void ReleasePointer()
     {
-        if (buttons != 0) sender?.Queue.Add(InputMessage.Pointer(lastX, lastY, 0));
-        buttons = 0;
-        if (captured is null) return;
-        captured = null;
+        if (pointer.Cancel() is not { } release) return;
+        sender?.Queue.Add(release);
         picture.ReleasePointerCaptures();
     }
 
@@ -351,54 +341,46 @@ public sealed partial class RemoteView : UserControl
         picture.SetCursor(remote ? remoteCursor : null);
     }
 
-    private void PointerChanged(object sender, PointerRoutedEventArgs e)
+    private static PointerButtons PressedButtons(PointerPointProperties p) =>
+        (p.IsLeftButtonPressed ? PointerButtons.Left : 0) | (p.IsMiddleButtonPressed ? PointerButtons.Middle : 0) |
+        (p.IsRightButtonPressed ? PointerButtons.Right : 0);
+
+    private void PointerChanged(PointerRoutedEventArgs e, PointerChange change)
     {
-        if (this.sender is null || (captured.HasValue && captured != e.Pointer.PointerId)) return;
+        if (sender is null) return;
         var point = e.GetCurrentPoint(picture);
-        bool inside = InputView.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y);
+        bool inside = InputView.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y);
         bool foreground = keyboard?.IsForeground == true;
-        var p = point.Properties;
-        var next = (p.IsLeftButtonPressed ? PointerButtons.Left : 0) |
-            (p.IsRightButtonPressed ? PointerButtons.Right : 0) | (p.IsMiddleButtonPressed ? PointerButtons.Middle : 0);
-        bool pressed = next != 0 && buttons == 0 && p.PointerUpdateKind is PointerUpdateKind.LeftButtonPressed or
-            PointerUpdateKind.RightButtonPressed or PointerUpdateKind.MiddleButtonPressed;
-        if (pressed && !InControl)
+        var next = PressedButtons(point.Properties);
+        uint id = e.Pointer.PointerId;
+        var action = pointer.Route(change, id, next, inside, foreground, InControl);
+        if (action == PointerAction.Focus)
         {
             // A click that takes control back, even on the letterbox, only focuses the view.
             // The Mac pointer joins the local one so the next click lands where it is aimed.
             released = false;
             Focus(FocusState.Pointer);
             UpdateFocus();
-            if (inside)
-            {
-                (lastX, lastY) = (x, y);
-                this.sender.Queue.Add(InputMessage.Pointer(x, y, 0, move: true));
-            }
-            ShowRemoteCursor(inside && foreground);
+            bool remote = inside && keyboard?.IsForeground == true && InControl;
+            if (remote) sender.Queue.Add(InputMessage.Pointer(x, y, 0, move: true));
+            ShowRemoteCursor(remote);
             e.Handled = true;
             return;
         }
-        // The letterbox, a released keyboard and a background window show the Windows arrow.
         ShowRemoteCursor(inside && foreground && InControl);
-        if (!inside)
+        if (action == PointerAction.Cancel)
         {
-            if (captured.HasValue && next == 0) ReleasePointer();
+            ReleasePointer();
             return;
         }
-        // Without control, or passing over a background window, the Mac pointer stays put.
-        if (next == 0 && buttons == 0 && (!foreground || !InControl)) return;
+        if (action == PointerAction.Ignore) return;
         DrainKeys();
+        if (!InControl) return; // A queued local shortcut may have released control.
+        if (action == PointerAction.Capture && !picture.CapturePointer(e.Pointer)) return;
         keys.FlushModifiers(SendKey);
-        bool transition = next != buttons;
-        if (transition && buttons == 0)
-        {
-            if (!pressed || !picture.CapturePointer(e.Pointer)) return;
-            captured = e.Pointer.PointerId;
-        }
-        buttons = next;
-        (lastX, lastY) = (x, y);
-        this.sender.Queue.Add(InputMessage.Pointer(x, y, next, !transition));
-        if (next == 0) ReleasePointer();
+        bool endCapture = pointer.Captured.HasValue && next == 0;
+        sender.Queue.Add(pointer.Forward(id, x, y, next));
+        if (endCapture) picture.ReleasePointerCaptures();
         e.Handled = true;
     }
 
@@ -413,13 +395,17 @@ public sealed partial class RemoteView : UserControl
         var gesture = perfLog?.Counters.Wheel(e.Pointer.PointerDeviceType == PointerDeviceType.Touchpad,
             point.Properties.MouseWheelDelta, observed);
         if (!inControl) return;
-        if (!InputView.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y)) return;
+        if (!InputView.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y)) return;
         DrainKeys();
-        keys.FlushModifiers(SendKey);
         var p = point.Properties;
+        if (pointer.WheelButtons(InControl, keyboard?.IsForeground == true, PressedButtons(p)) is not { } held) return;
         int lines = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
         int steps = p.IsHorizontalMouseWheel ? wheelX.Add(p.MouseWheelDelta, lines) : wheelY.Add(p.MouseWheelDelta, lines);
-        this.sender.Queue.Wheel(x, y, buttons, p.IsHorizontalMouseWheel, steps, gesture);
+        if (steps != 0)
+        {
+            keys.FlushModifiers(SendKey);
+            this.sender.Queue.Wheel(x, y, held, p.IsHorizontalMouseWheel, steps, gesture, pointer.RefreshDragPosition);
+        }
         e.Handled = true;
     }
 }

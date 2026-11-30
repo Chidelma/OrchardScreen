@@ -244,6 +244,18 @@ public class InputTests
     }
 
     [Fact]
+    public async Task WheelRunsPreserveDragPositionRefreshBoundaries()
+    {
+        var queue = new InputQueue();
+        var sample = InputMessage.Wheel(3, 7, PointerButtons.Left | PointerButtons.ScrollUp, 1);
+        foreach (bool refresh in new[] { false, true, true, false })
+            queue.Wheel(3, 7, PointerButtons.Left, horizontal: false, steps: 1, refreshDragPosition: refresh);
+        Assert.Equal(sample, await queue.Next());
+        Assert.Equal(sample with { Steps = 2, RefreshDragPosition = true }, await queue.Next());
+        Assert.Equal(sample, await queue.Next());
+    }
+
+    [Fact]
     public async Task MovesCollapseOnlyBetweenTransitions()
     {
         var q = new InputQueue();

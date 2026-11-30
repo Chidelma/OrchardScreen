@@ -52,8 +52,9 @@ internal sealed class InputSender : IDisposable
     private ValueTask SendPointer(InputMessage m, (int Width, int Height) input)
     {
         int x = Math.Clamp(m.X, 0, input.Width - 1), y = Math.Clamp(m.Y, 0, input.Height - 1);
-        return m.Kind == InputKind.Wheel ? session.SendScrollAsync(x, y, m.Buttons, m.Steps)
-            : session.SendPointerAsync(x, y, m.Buttons);
+        if (m.Kind == InputKind.Wheel)
+            return session.SendScrollAsync(x, y, m.Buttons, m.Steps, m.RefreshDragPosition, CancellationToken.None);
+        return session.SendPointerAsync(x, y, m.Buttons);
     }
 
     public void Dispose()

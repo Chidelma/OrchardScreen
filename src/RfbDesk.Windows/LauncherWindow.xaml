@@ -117,7 +117,7 @@
     </ScrollViewer>
 
     <!-- Settings apply to new connections; viewer options live in each viewer's menu. -->
-    <ScrollViewer x:Name="SettingsPage" Grid.Row="1" Visibility="Collapsed">
+    <ScrollViewer x:Name="SettingsPage" Grid.Row="1" Visibility="Collapsed" KeyboardAcceleratorPlacementMode="Hidden">
       <ScrollViewer.KeyboardAccelerators>
         <KeyboardAccelerator Key="Escape" Invoked="OnBackKey" />
       </ScrollViewer.KeyboardAccelerators>
