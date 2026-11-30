@@ -27,7 +27,7 @@ public class SessionMetricsTests
     public async Task ShortSessionFlushesLastPathAndOnlyTimesPaintedUpdatesAndPresentedStrips()
     {
         using var dir = new TemporaryDirectory();
-        await using var session = new RfbSession(new("private-host", "private-user"));
+        await using var session = new RfbSession(new("private-host", "private-user", LogicalWidth: 3840, LogicalHeight: 2160));
         var errors = new List<string>();
         using (var metrics = new SessionMetrics(session, dir.Path, errors.Add))
         {
@@ -35,15 +35,17 @@ public class SessionMetricsTests
             metrics.Update(new(TimeSpan.FromMilliseconds(43), default, default, default, 51, 0, 24, 1));
             metrics.Decoded(Tick(1), Tick(7));
             metrics.Decoded(Tick(2), Tick(9));
-            metrics.Presented(false, new() { [0] = Tick(1) }, Tick(12));
-            metrics.Presented(true, new() { [0] = Tick(2), [1] = Tick(5) }, Tick(14));
-            metrics.Presented(true, new(), Tick(16)); // A redraw without a new strip.
+            metrics.Presented(null, new() { [0] = Tick(1) }, Tick(12));
+            metrics.Presented((1920, 1080), new() { [0] = Tick(2), [1] = Tick(5) }, Tick(14));
+            metrics.Presented((1920, 1080), new(), Tick(16)); // A redraw without a new strip.
         }
         var sample = Assert.Single(ReadRows(dir.Path));
         Assert.True(sample.Final);
         Assert.Equal(Assembly.GetEntryAssembly()!.ManifestModule.ModuleVersionId, sample.BuildId);
         Assert.Null(sample.BackingWidth);
         Assert.Null(sample.BackingHeight);
+        Assert.Equal((3840, 2160), (sample.InputWidth, sample.InputHeight));
+        Assert.Equal((1920, 1080), (sample.LastHevcCanvasWidth, sample.LastHevcCanvasHeight));
         Assert.Equal(("hevc", 2, 2), (sample.Path, sample.DecodedStrips, sample.PresentedStrips));
         Assert.Equal(1, sample.HevcPresentedFrames);
         Assert.Equal(7, sample.PacketToDecodedP95Ms!.Value, 3);
@@ -64,13 +66,14 @@ public class SessionMetricsTests
         using var metrics = new SessionMetrics(session, dir.Path, Assert.Fail);
         SessionMetricRow Sample() => metrics.TakeSample(null, null, null, null, final: false);
 
-        metrics.Presented(true, new() { [0] = Tick(1) }, Tick(2));
+        metrics.Presented((1920, 1080), new() { [0] = Tick(1) }, Tick(2));
         Assert.Equal(1, Sample().HevcPresentedFrames);
         Assert.Equal(0, Sample().HevcPresentedFrames);
-        metrics.Presented(true, new() { [0] = Tick(3) }, Tick(4));
-        metrics.Presented(false, null, Tick(5));
+        metrics.Presented((3840, 2160), new() { [0] = Tick(3) }, Tick(4));
+        metrics.Presented(null, null, Tick(5));
         var mixed = Sample();
         Assert.Equal("rfb", mixed.Path);
+        Assert.Equal((3840, 2160), (mixed.LastHevcCanvasWidth, mixed.LastHevcCanvasHeight));
         Assert.Equal(1, mixed.HevcPresentedFrames);
         Assert.Null(Sample().HevcPresentedFrames);
     }
@@ -116,6 +119,8 @@ public class SessionMetricsTests
         Assert.All(rows, row =>
         {
             Assert.Equal("none", row.Path);
+            Assert.Null(row.LastHevcCanvasWidth);
+            Assert.Null(row.LastHevcCanvasHeight);
             Assert.Null(row.PacketToPresentP95Ms);
             Assert.Null(row.RfbRequestToFirstByteP95Ms);
             Assert.Equal(0, row.RfbPaintedUpdates);

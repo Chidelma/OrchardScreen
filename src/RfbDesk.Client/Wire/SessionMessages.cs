@@ -281,6 +281,7 @@ public sealed partial class RfbSession
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
                     var layout = Metadata.Layout(await Blob16(ct), area);
+                    if (layout.LogicalWidth > 0 && layout.LogicalHeight > 0) inputLayout = layout;
                     bool resume = false;
                     if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
                     {

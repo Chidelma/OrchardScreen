@@ -16,6 +16,10 @@
         <TextBox x:Name="UserBox" Header="Mac username" PlaceholderText="Mac login name, not Apple Account"
                  TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
         <PasswordBox x:Name="PasswordBox" Header="Password" KeyDown="OnFieldKeyDown" />
+        <ComboBox x:Name="ResolutionBox" Header="Remote desktop resolution" HorizontalAlignment="Stretch">
+          <ComboBoxItem Content="1920 × 1080 (1080p)" />
+          <ComboBoxItem Content="3840 × 2160 (4K)" />
+        </ComboBox>
         <Grid ColumnDefinitions="*,Auto">
           <CheckBox x:Name="RememberBox" Content="Remember password" IsChecked="True" />
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">

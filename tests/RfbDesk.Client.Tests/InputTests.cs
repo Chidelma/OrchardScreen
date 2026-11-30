@@ -45,6 +45,19 @@ public class InputTests
             }
             lock (Sent) Sent.Write(bytes.Span);
         }
+
+        internal List<string> DecryptSent(RecordLayer peer)
+        {
+            var input = Sent.ToArray().AsMemory(21); // Skip the cleartext prelude.
+            var messages = new List<string>();
+            while (!input.IsEmpty)
+            {
+                int length = Wire.U16(input.Span);
+                messages.Add(Convert.ToHexString(peer.Decrypt(input.Span.Slice(2, length))));
+                input = input[(2 + length)..];
+            }
+            return messages;
+        }
     }
 
     [Fact(Timeout = 5000)]
@@ -65,15 +78,43 @@ public class InputTests
         await session.SendScrollAsync(10, 20, PointerButtons.Left | PointerButtons.ScrollDown, 3, ct);
         Assert.Equal(writes + 1, stream.Writes);
 
-        var input = stream.Sent.ToArray().AsMemory(21);
-        var messages = new List<string>();
-        while (!input.IsEmpty)
-        {
-            int len = Wire.U16(input.Span);
-            messages.Add(Convert.ToHexString(peer.Decrypt(input.Span.Slice(2, len))));
-            input = input[(2 + len)..];
-        }
+        var messages = stream.DecryptSent(peer);
         Assert.Equal(Enumerable.Repeat<string[]>(["0511000A0014", "0501000A0014"], 3).SelectMany(m => m), messages[^6..]);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(1920, 1080)]
+    [InlineData(3840, 2160)]
+    public async Task PointerAndScrollUseRequestedLogicalSizeUntilTheMacReportsALayout(int backingWidth, int backingHeight)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        byte[] wrap = new byte[16], rekey = new byte[36];
+        using var peer = new RecordLayer(wrap);
+        peer.Install(rekey);
+        // The 1080p ServerInit precedes the 4K display request. A subsequent 0x451
+        // announces a 1920×1080 logical desktop at either 1× or 2× backing density.
+        byte[] bootstrap = Convert.FromHexString("078004382018000100FF00FF00FF10080000000000000000" +
+            "0000000100000000000000000000044F");
+        byte[] update = Convert.FromHexString("00000001000000000000000000000451000A000507800438" +
+            $"{backingWidth:X4}{backingHeight:X4}");
+        using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
+        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 3840, LogicalHeight: 2160));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
+
+        Assert.Equal((3840, 2160), session.InputSize);
+        (int Width, int Height)? sizeAtLayout = null;
+        session.LayoutChanged += _ => sizeAtLayout = session.InputSize;
+        await session.SendPointerAsync(3839, 2159, PointerButtons.Left, ct);
+        await session.SendScrollAsync(3839, 2159, PointerButtons.ScrollDown, 1, ct);
+
+        await session.ReadMessageAsync(ct);
+        Assert.Equal((backingWidth, backingHeight), (session.Framebuffer.Width, session.Framebuffer.Height));
+        Assert.Equal((1920, 1080), sizeAtLayout);
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendPointerAsync(1920, 0, PointerButtons.None, ct); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 1080, PointerButtons.ScrollDown, 1, ct); });
+        await session.SendPointerAsync(1919, 1079, PointerButtons.None, ct);
+        Assert.Equal(["05010EFF086F", "05100EFF086F", "05000EFF086F", "0500077F0437"],
+            stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal)));
     }
 
     [Fact(Timeout = 5000)]
@@ -90,7 +131,7 @@ public class InputTests
             "0000000000000000000004560000");
         using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
         var io = new Transport(stream, null);
-        await using var session = new RfbSession(new("localhost", "fixture"));
+        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 256, LogicalHeight: 256));
         await session.Initialize(io, new RecordLayer(wrap), ct);
         Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendPointerAsync(-1, 0, PointerButtons.None, ct); });
         Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendPointerAsync(0, 256, PointerButtons.None, ct); });
@@ -120,14 +161,7 @@ public class InputTests
         await Task.WhenAll(workers.Append(first).Append(reader));
 
         // Validate the peer's SHA-1 sequence and CBC chain from sequence zero, including startup.
-        var input = stream.Sent.ToArray().AsMemory(21);
-        var messages = new List<string>();
-        while (!input.IsEmpty)
-        {
-            int len = Wire.U16(input.Span);
-            messages.Add(Convert.ToHexString(peer.Decrypt(input.Span.Slice(2, len))));
-            input = input[(2 + len)..];
-        }
+        var messages = stream.DecryptSent(peer);
         messages.RemoveRange(0, 4);
         Assert.Equal("040100000000FFE1", messages[0]);
         int layout = messages.IndexOf("09000001FFFFFFFF0000000001000100");

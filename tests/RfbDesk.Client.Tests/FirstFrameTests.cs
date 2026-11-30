@@ -36,7 +36,7 @@ public class FirstFrameTests
         await stream.WriteAsync(serverRecords.Encrypt(first), ct);
         await stream.WriteAsync(serverRecords.Encrypt(second), ct);
 
-        await using var session = new RfbSession(new("localhost", "fixture"));
+        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 3840, LogicalHeight: 2160));
         await session.Initialize(new Transport(connection.GetStream(), null), new RecordLayer(new byte[16]), ct);
         await session.ReadMessageAsync(ct);
         await session.ReadMessageAsync(ct);
@@ -56,7 +56,8 @@ public class FirstFrameTests
             responses.Add(serverRecords.Decrypt(ciphertext));
         }
         Assert.Equal(6, responses.Count);
-        Assert.Equal(0x1d, responses[0][0]);
+        // Request the selected mode, but keep polling the 2×1 framebuffer the server actually supplied.
+        Assert.Equal(Messages.DisplayConfiguration(new Messages.Mode(3840, 2160, 3840, 2160)), responses[0]);
         Assert.Equal(0x02, responses[1][0]);
         Assert.Equal("03000000000000020001", Convert.ToHexString(responses[2]));
         Assert.Equal("09000001FFFFFFFF0000000000020001", Convert.ToHexString(responses[3]));

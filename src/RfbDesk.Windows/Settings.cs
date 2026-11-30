@@ -6,10 +6,20 @@ using RfbDesk.Viewer.Rendering;
 
 namespace RfbDesk.Windows;
 
+public enum DesktopResolution { FullHd, UltraHd }
+
 /// <summary>Viewer preferences shared by every Mac.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
     ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true, bool PerfLog = false,
-    PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SessionMetrics = true);
+    PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SessionMetrics = true,
+    DesktopResolution Resolution = DesktopResolution.FullHd)
+{
+    internal ConnectionOptions CreateConnectionOptions(SavedHost host)
+    {
+        var (width, height) = Resolution == DesktopResolution.UltraHd ? (3840, 2160) : (1920, 1080);
+        return new(host.Host, host.User, host.Port, width, height, Depth: Depth, Media: Video);
+    }
+}
 
 [JsonSerializable(typeof(Settings))]
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]

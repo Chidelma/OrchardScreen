@@ -50,6 +50,8 @@ Production projects are under `src/`. Their tests are under `tests/`. The client
 
 ## Connection metrics
 
+Before connecting, choose **Remote desktop resolution** in the launcher. The default is **1920 × 1080 (1080p)**. Select **3840 × 2160 (4K)** to request a 4K desktop from the Mac. The selection is saved for future connections. **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel. Use its scrollbars to reach the rest of a larger desktop.
+
 The launcher enables **Use HEVC video when available** by default. Clear it to compare the RFB framebuffer on the same Mac. The full-color and 16-bit settings apply to framebuffer updates, including after a media fallback. Reconnect after changing these settings.
 
 The viewer saves one local sample per second while connected. The **Save connection metrics on this PC** checkbox in the launcher applies to future connections. Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.

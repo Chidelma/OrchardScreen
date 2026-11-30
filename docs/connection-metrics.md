@@ -23,6 +23,8 @@ For example, 30 HEVC presentations containing new strips over a 1,250 ms interva
 |---|---|
 | `utc`, `elapsedMs`, `intervalMs`, `final` | End of sample in UTC, elapsed and interval durations on the viewer's monotonic clock, and the final sample flag. |
 | `buildId`, `backingWidth`, `backingHeight` | Viewer assembly build ID and framebuffer size in pixels at sample time. Compare similar sizes when assessing a build change. |
+| `inputWidth`, `inputHeight` | Width and height of the logical desktop in Mac points used for pointer and wheel input. |
+| `lastHevcCanvasWidth`, `lastHevcCanvasHeight` | Pixel dimensions of the last complete HEVC canvas submitted successfully to Present. Its width comes from the decoded strips and its height excludes their padding. These fields first appear when an HEVC frame is presented and keep that observation after fallback to RFB. |
 | `path`, `mediaState`, `mediaEndReason` | Path of the last frame submitted to the swap chain, negotiation state, and the first terminal media reason. `none` means no frame has been submitted. A static desktop keeps its last path. |
 | `tcpRttMs` | Windows' smoothed round-trip estimate for this connection's RFB TCP socket. It can retain an earlier estimate while idle. [Windows TCP_INFO_v0](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0) |
 | `videoMbps`, `rtpBytes` | Measured incoming bitrate during the interval and cumulative accepted SRTP datagram bytes on the video port, including RTP headers and authentication tags. IP, UDP and SRTCP overhead are excluded. |

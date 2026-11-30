@@ -53,7 +53,12 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
 
     private volatile MediaSession? media;
     private volatile Framebuffer framebuffer = null!;
+    private volatile DisplayLayout? inputLayout;
     public Framebuffer Framebuffer => framebuffer;
+    /// <summary>Logical desktop bounds for pointer and scroll events. ServerInit describes the
+    /// framebuffer before the Mac applies our display request. A subsequent layout can refine it.</summary>
+    public (int Width, int Height) InputSize => inputLayout is { } layout
+        ? (layout.LogicalWidth, layout.LogicalHeight) : (options.LogicalWidth, options.LogicalHeight);
     public string DesktopName { get; private set; } = "";
     public string? KeyboardInputSource { get; private set; }
     public IReadOnlyDictionary<string, long> Counts => counts;
@@ -106,14 +111,12 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.Send("KeyEvent", Messages.KeyEvent(keysym, down), ct);
     }
 
-    /// <summary>Send framebuffer pixel coordinates and the complete RFB button mask.
+    /// <summary>Send logical desktop coordinates and the complete RFB button mask.
     /// A wheel step uses a scroll bit followed by its release.</summary>
     public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
     {
         EnsureReady();
-        var frame = Framebuffer;
-        if ((uint)x >= frame.Width) throw new ArgumentOutOfRangeException(nameof(x));
-        if ((uint)y >= frame.Height) throw new ArgumentOutOfRangeException(nameof(y));
+        ValidatePointerPosition(x, y);
         return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
     }
 
@@ -123,9 +126,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default)
     {
         EnsureReady();
-        var frame = Framebuffer;
-        if ((uint)x >= frame.Width) throw new ArgumentOutOfRangeException(nameof(x));
-        if ((uint)y >= frame.Height) throw new ArgumentOutOfRangeException(nameof(y));
+        ValidatePointerPosition(x, y);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
         const PointerButtons scroll = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
             PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
@@ -133,6 +134,13 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         var bodies = new byte[2 * steps][];
         for (int i = 0; i < bodies.Length; i += 2) (bodies[i], bodies[i + 1]) = (press, release);
         return io.SendBatch("PointerEvent", bodies, ct);
+    }
+
+    private void ValidatePointerPosition(int x, int y)
+    {
+        var size = InputSize;
+        if ((uint)x >= size.Width) throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= size.Height) throw new ArgumentOutOfRangeException(nameof(y));
     }
 
     /// <summary>Fetch the Mac's current pasteboard. The Mac sends no change notifications to

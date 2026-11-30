@@ -73,8 +73,13 @@ internal static class MetricsReport
             var last = Last!;
             void Line(FormattableString value) => output.WriteLine(value.ToString(CultureInfo.InvariantCulture));
             Line($"{last.Utc:u}  session {last.SessionId:N}  (last retained sample)");
-            if (last.BuildId.HasValue && last.BackingWidth.HasValue && last.BackingHeight.HasValue)
-                Line($"  Viewer build {last.BuildId:N}, last backing size {last.BackingWidth}x{last.BackingHeight}");
+            if (last.BuildId.HasValue) Line($"  Viewer build {last.BuildId:N}");
+            if (last.BackingWidth.HasValue && last.BackingHeight.HasValue)
+                Line($"  Remote framebuffer {last.BackingWidth}x{last.BackingHeight}");
+            if (last.InputWidth.HasValue && last.InputHeight.HasValue)
+                Line($"  Pointer coordinate space {last.InputWidth}x{last.InputHeight}");
+            if (last.LastHevcCanvasWidth.HasValue && last.LastHevcCanvasHeight.HasValue)
+                Line($"  Last presented HEVC canvas {last.LastHevcCanvasWidth}x{last.LastHevcCanvasHeight}");
             Line($"  Last presented path across retained intervals: HEVC {hevcMs / 1000:F1}s, RFB {rfbMs / 1000:F1}s, no presentation yet {waitingMs / 1000:F1}s");
             if (rtt.Count > 0)
             {

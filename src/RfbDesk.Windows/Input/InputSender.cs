@@ -32,12 +32,12 @@ internal sealed class InputSender : IDisposable
                 if (m.Kind == InputKind.Key) await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
                 else
                 {
-                    var frame = session.Framebuffer;
-                    try { await SendPointer(m, frame).ConfigureAwait(false); }
-                    // The reader resized between reading Framebuffer and the send validation.
-                    catch (ArgumentOutOfRangeException) when (session.Framebuffer != frame)
+                    var input = session.InputSize;
+                    try { await SendPointer(m, input).ConfigureAwait(false); }
+                    // The Mac changed its logical input bounds after this event was clamped.
+                    catch (ArgumentOutOfRangeException) when (session.InputSize != input)
                     {
-                        await SendPointer(m, session.Framebuffer).ConfigureAwait(false);
+                        await SendPointer(m, session.InputSize).ConfigureAwait(false);
                     }
                 }
                 perf?.Written(m);
@@ -49,9 +49,9 @@ internal sealed class InputSender : IDisposable
         }
     }
 
-    private ValueTask SendPointer(InputMessage m, Framebuffer frame)
+    private ValueTask SendPointer(InputMessage m, (int Width, int Height) input)
     {
-        int x = Math.Min(m.X, frame.Width - 1), y = Math.Min(m.Y, frame.Height - 1);
+        int x = Math.Clamp(m.X, 0, input.Width - 1), y = Math.Clamp(m.Y, 0, input.Height - 1);
         return m.Kind == InputKind.Wheel ? session.SendScrollAsync(x, y, m.Buttons, m.Steps)
             : session.SendPointerAsync(x, y, m.Buttons);
     }

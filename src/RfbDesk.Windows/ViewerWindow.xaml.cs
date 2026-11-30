@@ -168,7 +168,7 @@ public sealed partial class ViewerWindow : Window
         try
         {
             var settings = SettingsStore.Load();
-            var next = new RfbSession(new ConnectionOptions(host.Host, host.User, host.Port, Depth: settings.Depth, Media: settings.Video));
+            var next = new RfbSession(settings.CreateConnectionOptions(host));
             await connection.ReconnectAsync(next, ct => next.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 session =>
                 {

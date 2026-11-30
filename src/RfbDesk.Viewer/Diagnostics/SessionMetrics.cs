@@ -18,6 +18,7 @@ internal sealed class SessionMetrics : IDisposable
     private readonly long started = Stopwatch.GetTimestamp();
     private long previous, previousBytes, rfbBytes;
     private int rfbPainted, hevcFrames;
+    private (int Width, int Height)? lastHevcCanvas;
     private string path = "none";
     private Samples decoded = new(), presented = new(), requested = new();
     private volatile bool closed;
@@ -49,13 +50,15 @@ internal sealed class SessionMetrics : IDisposable
         lock (recording) decoded.Add(Stopwatch.GetElapsedTime(arrived, completed).TotalMilliseconds);
     }
 
-    public void Presented(bool hevc, Dictionary<int, long>? stripArrivals, long submitted)
+    public void Presented((int Width, int Height)? hevcCanvas, Dictionary<int, long>? stripArrivals, long submitted)
     {
         if (closed) return;
         lock (recording)
         {
-            path = hevc ? "hevc" : "rfb";
-            if (hevc && stripArrivals is { Count: > 0 })
+            path = hevcCanvas.HasValue ? "hevc" : "rfb";
+            if (hevcCanvas is null) return;
+            lastHevcCanvas = hevcCanvas;
+            if (stripArrivals is { Count: > 0 })
             {
                 hevcFrames++;
                 foreach (long arrived in stripArrivals.Values)
@@ -103,12 +106,14 @@ internal sealed class SessionMetrics : IDisposable
         double? Mbps(long bytes) => seconds > 0 ? bytes * 8.0 / (1e6 * seconds) : null;
 
         string display;
+        (int Width, int Height)? canvas;
         Samples strips, submitted, latency;
         long bytes;
         int painted, frames;
         lock (recording)
         {
             display = path;
+            canvas = lastHevcCanvas;
             (strips, decoded) = (decoded, new());
             (submitted, presented) = (presented, new());
             (latency, requested) = (requested, new());
@@ -117,6 +122,7 @@ internal sealed class SessionMetrics : IDisposable
             (bytes, rfbBytes) = (rfbBytes, 0);
         }
         var framebuffer = session.Framebuffer;
+        var input = session.InputSize;
         var row = new SessionMetricRow(
             Schema: 1, SessionId: files.SessionId, Utc: DateTimeOffset.UtcNow,
             ElapsedMs: Stopwatch.GetElapsedTime(started, now).TotalMilliseconds, IntervalMs: seconds * 1000,
@@ -137,7 +143,9 @@ internal sealed class SessionMetrics : IDisposable
             BackingWidth: framebuffer?.Width, BackingHeight: framebuffer?.Height, BuildId: BuildId,
             RecoveryAttempts: transport?.RecoveryAttempts, CompletedRecoveries: transport?.CompletedRecoveries,
             RefreshRequestsSent: transport?.RefreshRequestsSent,
-            HevcPresentedFrames: frames > 0 || display == "hevc" ? frames : null);
+            HevcPresentedFrames: frames > 0 || display == "hevc" ? frames : null,
+            LastHevcCanvasWidth: canvas?.Width, LastHevcCanvasHeight: canvas?.Height,
+            InputWidth: input.Width, InputHeight: input.Height);
         previous = now;
         previousBytes = videoBytes;
         return row;

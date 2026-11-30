@@ -89,7 +89,7 @@ internal sealed class FrameRenderer : IDisposable
 
     public void Draw(ID3D11RenderTargetView target, ID3D11ShaderResourceView source, Viewport view)
     {
-        PrepareDraw(target, view, view.FrameWidth, view.FrameHeight, video: false);
+        PrepareDraw(target, view, view.SourceWidth, view.SourceHeight, video: false);
         Context.PSSetShaderResource(0, source);
         Context.Draw(3, 0);
         Context.PSUnsetShaderResource(0);
@@ -111,7 +111,7 @@ internal sealed class FrameRenderer : IDisposable
 
     private void PrepareDraw(ID3D11RenderTargetView target, Viewport view, int sourceWidth, int sourceHeight, bool video)
     {
-        float width = (float)(view.FrameWidth * view.Scale), height = (float)(view.FrameHeight * view.Scale);
+        float width = (float)view.DrawWidth, height = (float)view.DrawHeight;
         Context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1));
         Context.OMSetRenderTargets(target);
         Context.RSSetViewport((float)view.Left, (float)view.Top, width, height);

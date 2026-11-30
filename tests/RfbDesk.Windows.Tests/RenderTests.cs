@@ -34,7 +34,8 @@ public class RenderTests
         using var batch = DirtyBatch.Copy(pixels, size, new Rectangle[] { new(0, 0, size, size) });
         frame.Remember(batch);
         frame.Bind(gpu);
-        var view = Viewport.Create(new(4, 4, 1, 1), size, size, ScaleMode.Fit, 0, 0);
+        // A Retina framebuffer can contain twice as many pixels per axis as the input space.
+        var view = Viewport.Create(new(4, 4, 1, 1), size / 2, size / 2, ScaleMode.Fit, 0, 0, (size, size));
         byte[] image = ReadPixels(gpu, frame, view);
         // One column, one dot, one row respectively cover 4, 1, 4 out of 16 source texels.
         for (int i = 0; i < image.Length; i += 4)
@@ -45,25 +46,16 @@ public class RenderTests
     [InlineData(4, 4)]
     [InlineData(4, 1)]
     [InlineData(1, 4)]
-    public unsafe void WarpPreservesFineYuvLinesOnEachReducedAxis(int reduceX, int reduceY)
+    public void WarpPreservesFineYuvLinesOnEachReducedAxis(int reduceX, int reduceY)
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
         using var gpu = new FrameRenderer(DriverType.Warp);
         using var canvas = new VideoCanvas();
         int width = 4 * reduceX, height = 4 * reduceY;
         canvas.Resize(gpu, width, height, height);
-        void Fill(ID3D11ShaderResourceView plane, Func<int, int, byte> sample)
-        {
-            var data = new byte[width * height];
-            for (int y = 0; y < height; y++)
-                for (int x = 0; x < width; x++) data[y * width + x] = sample(x, y);
-            using var texture = plane.Resource;
-            fixed (byte* start = data)
-                gpu.Context.UpdateSubresource(texture, 0, null, (nint)start, (uint)width, 0);
-        }
-        Fill(canvas.Y, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)128);
-        Fill(canvas.U, (x, _) => Line(x, reduceX) ? (byte)176 : (byte)112);
-        Fill(canvas.V, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)112);
+        FillPlane(gpu, canvas.Y, width, height, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)128);
+        FillPlane(gpu, canvas.U, width, height, (x, _) => Line(x, reduceX) ? (byte)176 : (byte)112);
+        FillPlane(gpu, canvas.V, width, height, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)112);
         var view = Viewport.Create(new(4, 4, 1, 1), 16, 16, ScaleMode.Fit, 0, 0);
         byte[] image = ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
         for (int y = 0; y < 4; y++)
@@ -79,6 +71,37 @@ public class RenderTests
                     Assert.InRange((int)image[(y * 4 + x) * 4 + c], expected - 1, expected + 1);
                 }
             }
+    }
+
+    [Fact]
+    public void ActualSizeKeepsEachVideoTexelWhenPannedBeyondTheRfbWidth()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        canvas.Resize(gpu, 8, 4, 4);
+        static byte Luma(int x, int y) => (byte)(32 + y * 8 + x);
+        FillPlane(gpu, canvas.Y, 8, 4, Luma);
+        FillPlane(gpu, canvas.U, 8, 4, (_, _) => 128);
+        FillPlane(gpu, canvas.V, 8, 4, (_, _) => 128);
+        var view = Viewport.Create(new(4, 2, 1, 1), 4, 2, ScaleMode.Actual, 4, 2, (canvas.Width, canvas.Height));
+        byte[] output = ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        for (int y = 0; y < 2; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                byte expected = Luma(4 + x, 2 + y);
+                Assert.Equal(new byte[] { expected, expected, expected, 255 }, output.AsSpan(4 * (y * 4 + x), 4).ToArray());
+            }
+    }
+
+    private static unsafe void FillPlane(FrameRenderer gpu, ID3D11ShaderResourceView plane, int width, int height,
+        Func<int, int, byte> sample)
+    {
+        var data = new byte[width * height];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++) data[y * width + x] = sample(x, y);
+        using var texture = plane.Resource;
+        fixed (byte* start = data)
+            gpu.Context.UpdateSubresource(texture, 0, null, (nint)start, (uint)width, 0);
     }
 
     [Fact]

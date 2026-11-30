@@ -81,16 +81,16 @@ internal static class InputProbe
             // Live Mac: input sent within about 1.8 s of the first frame is dropped.
             await Task.Delay(TimeSpan.FromSeconds(2.5), ct);
             var bounds = CGDisplayBounds(CGMainDisplayID());
-            var frame = session.Framebuffer;
+            var input = session.InputSize;
             if (CGGetActiveDisplayList(0, 0, out uint count) != 0 || count != 1 ||
-                bounds.Origin != default || bounds.Width != frame.Width || bounds.Height != frame.Height)
-                throw new IOException("Input probe requires one display with matching local and framebuffer coordinates.");
+                bounds.Origin != default || bounds.Width != input.Width || bounds.Height != input.Height)
+                throw new IOException("Input probe requires one display with matching local and remote logical bounds.");
             double idle = CGEventSourceSecondsSinceLastEventType(CombinedSession, uint.MaxValue);
             if (idle < 2) throw new IOException("Input probe stopped because the desktop is receiving other input.");
             Console.WriteLine($"Desktop idle for {idle:F1}s before probing");
             RequireReleasedInput();
 
-            bool pointer = await ProbePointer(session, frame, ct);
+            bool pointer = await ProbePointer(session, input, ct);
             ct.ThrowIfCancellationRequested();
             bool keyboard = await ProbeShift(session, ct);
             if (!pointer || !keyboard) throw new IOException("Input probe did not observe both input events.");
@@ -103,13 +103,13 @@ internal static class InputProbe
         }
     }
 
-    private static async Task<bool> ProbePointer(RfbSession session, Framebuffer frame, CancellationToken ct)
+    private static async Task<bool> ProbePointer(RfbSession session, (int Width, int Height) input, CancellationToken ct)
     {
         var original = Location();
         int x = (int)original.X, y = (int)original.Y;
-        if (original.X < 0 || original.Y < 0 || x >= frame.Width || y >= frame.Height)
-            throw new IOException("Original pointer is outside the framebuffer.");
-        var target = new Point(x < frame.Width / 2 ? x + 12 : x - 12, y);
+        if (original.X < 0 || original.Y < 0 || x >= input.Width || y >= input.Height)
+            throw new IOException("Original pointer is outside the logical desktop.");
+        var target = new Point(x < input.Width / 2 ? x + 12 : x - 12, y);
         Console.WriteLine($"Pointer original={original} target={target}");
         try
         {

@@ -11,7 +11,8 @@ internal sealed record SessionMetricRow(int Schema, Guid SessionId, DateTimeOffs
     double? PacketToPresentP95Ms, int RfbPaintedUpdates, long RfbUpdateBytes, double? RfbUpdateMbps,
     double? RfbRequestToFirstByteP95Ms, int? BackingWidth = null, int? BackingHeight = null, Guid? BuildId = null,
     int? RecoveryAttempts = null, int? CompletedRecoveries = null, long? RefreshRequestsSent = null,
-    int? HevcPresentedFrames = null);
+    int? HevcPresentedFrames = null, int? LastHevcCanvasWidth = null, int? LastHevcCanvasHeight = null,
+    int? InputWidth = null, int? InputHeight = null);
 
 [JsonSerializable(typeof(SessionMetricRow))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

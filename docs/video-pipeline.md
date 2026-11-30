@@ -29,6 +29,10 @@ The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. 
 
 ## Display scaling
 
+In a live 4K session the Mac reported a 3840×2160-point virtual display at 60 Hz with a scale factor of 1. Windows presented a 3840×2160 HEVC canvas and the RFB framebuffer was 1920×1080. In Actual size, the video pixel at (1566, 694) maps to the Mac point (1566, 694). On a 1920×1080-point Retina desktop, the same pixel in a 4K canvas maps to (783, 347).
+
+The viewer uses the presented texture's pixel dimensions to draw and pan. It maps pointer and wheel events within that rectangle to the Mac's logical desktop. The session starts with the requested logical size and updates it when the Mac reports its display layout.
+
 When a 3840×2160 desktop fits into a 960×540 window, one output pixel covers 16 source pixels. A one-pixel-wide white line across that area has 25% coverage. A WARP pixel test checks that its output stays at 64/255 at each of four positions. The old sampler returned black at the first position.
 
 Offscreen D3D11 timings on the RTX 4060 Laptop GPU, in milliseconds per draw. Each cell is the median of seven groups of twelve draws with 4K textures already resident. The GPU timestamps cover drawing into the target. Decode, texture uploads, presentation and scanout are separate stages.

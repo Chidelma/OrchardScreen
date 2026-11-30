@@ -45,13 +45,10 @@ public sealed partial class RemoteView : UserControl
     private InputSender? sender;
     private WindowKeyboard? keyboard;
     private RfbSession? session;
-    private Action<DisplayLayout>? layoutHandler;
     private Action<CursorShape>? cursorHandler;
     private ScaleMode scale;
     private ModifierLayout modifiers;
     private bool systemKeys, updatingBars, released;
-    private int frameWidth, frameHeight;
-    private Viewport view;
     private PointerButtons buttons;
     private uint? captured;
     private InputCursor? remoteCursor;
@@ -145,9 +142,9 @@ public sealed partial class RemoteView : UserControl
     {
         if (perfLog is not null) session.UpdateMeasured += perfLog.Counters.Update;
         released = false;
-        (frameWidth, frameHeight) = (session.Framebuffer.Width, session.Framebuffer.Height);
         var ui = DispatcherQueue;
         var loop = new RenderLoop(session, perfLog, metrics, () => ui.TryEnqueue(() => renderer?.BindOnUI(SetSwapChain)),
+            () => ui.TryEnqueue(UpdateView),
             ex => ui.TryEnqueue(() =>
             {
                 if (this.session != session) return;
@@ -156,19 +153,12 @@ public sealed partial class RemoteView : UserControl
             }));
         renderer = loop;
         sender = new InputSender(session, perfLog?.Counters);
-        layoutHandler = layout => ui.TryEnqueue(() =>
-        {
-            if (renderer != loop) return;
-            (frameWidth, frameHeight) = (layout.Width, layout.Height);
-            UpdateView();
-        });
         cursorHandler = shape => ui.TryEnqueue(() =>
         {
             if (renderer != loop) return;
             remoteCursor = cursors.Get(shape);
             if (showingRemote) picture.SetCursor(remoteCursor);
         });
-        session.LayoutChanged += layoutHandler;
         session.CursorChanged += cursorHandler;
         SetupKeyboard();
         UpdateView();
@@ -190,9 +180,7 @@ public sealed partial class RemoteView : UserControl
         using var oldSender = sender;
 
         if (oldLog is not null) previous.UpdateMeasured -= oldLog.Counters.Update;
-        previous.LayoutChanged -= layoutHandler;
         previous.CursorChanged -= cursorHandler;
-        layoutHandler = null;
         cursorHandler = null;
         try
         {
@@ -209,7 +197,6 @@ public sealed partial class RemoteView : UserControl
         remoteCursor = null;
         showingRemote = false;
         picture.SetCursor(null);
-        frameWidth = frameHeight = 0;
         UpdateView();
     }
 
@@ -227,6 +214,18 @@ public sealed partial class RemoteView : UserControl
         finally { Marshal.Release(panelNative); }
     }
 
+    private Viewport PresentedView => renderer?.PresentedView ?? default;
+
+    private Viewport InputView
+    {
+        get
+        {
+            var view = PresentedView;
+            // During a display change the Mac can switch input bounds before the next Present.
+            return session is not null && session.InputSize == (view.InputWidth, view.InputHeight) ? view : default;
+        }
+    }
+
     private void UpdateView()
     {
         if (updatingBars) return;
@@ -235,17 +234,21 @@ public sealed partial class RemoteView : UserControl
         {
             var size = SurfaceSize.FromDips(panel.ActualWidth, panel.ActualHeight,
                 panel.CompositionScaleX, panel.CompositionScaleY);
-            ConfigureBar(horizontal, frameWidth, size.Width);
-            ConfigureBar(vertical, frameHeight, size.Height);
-            view = Viewport.Create(size, frameWidth, frameHeight, scale, horizontal.Value, vertical.Value);
+            var view = PresentedView;
+            // Consider the space freed by both scrollbars when a smaller source takes over.
+            var available = SurfaceSize.FromDips(ActualWidth, ActualHeight, size.DpiX, size.DpiY);
+            bool scroll = scale == ScaleMode.Actual &&
+                (view.SourceWidth > available.Width || view.SourceHeight > available.Height);
+            ConfigureBar(horizontal, scroll ? view.SourceWidth : 0, size.Width);
+            ConfigureBar(vertical, scroll ? view.SourceHeight : 0, size.Height);
             renderer?.SetSurface(size, scale, horizontal.Value, vertical.Value);
         }
         finally { updatingBars = false; }
     }
 
-    private void ConfigureBar(ScrollBar bar, int frame, int surface)
+    private static void ConfigureBar(ScrollBar bar, int source, int surface)
     {
-        bar.Maximum = scale == ScaleMode.Actual ? Math.Max(0, frame - surface) : 0;
+        bar.Maximum = Math.Max(0, source - surface);
         bar.ViewportSize = surface;
         bar.LargeChange = Math.Max(1, surface * 0.9);
         bar.Visibility = bar.Maximum > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -352,7 +355,7 @@ public sealed partial class RemoteView : UserControl
     {
         if (this.sender is null || (captured.HasValue && captured != e.Pointer.PointerId)) return;
         var point = e.GetCurrentPoint(picture);
-        bool inside = view.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y);
+        bool inside = InputView.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y);
         bool foreground = keyboard?.IsForeground == true;
         var p = point.Properties;
         var next = (p.IsLeftButtonPressed ? PointerButtons.Left : 0) |
@@ -377,7 +380,11 @@ public sealed partial class RemoteView : UserControl
         }
         // The letterbox, a released keyboard and a background window show the Windows arrow.
         ShowRemoteCursor(inside && foreground && InControl);
-        if (!inside) return;
+        if (!inside)
+        {
+            if (captured.HasValue && next == 0) ReleasePointer();
+            return;
+        }
         // Without control, or passing over a background window, the Mac pointer stays put.
         if (next == 0 && buttons == 0 && (!foreground || !InControl)) return;
         DrainKeys();
@@ -406,7 +413,7 @@ public sealed partial class RemoteView : UserControl
         var gesture = perfLog?.Counters.Wheel(e.Pointer.PointerDeviceType == PointerDeviceType.Touchpad,
             point.Properties.MouseWheelDelta, observed);
         if (!inControl) return;
-        if (!view.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y)) return;
+        if (!InputView.Map(point.Position.X, point.Position.Y, captured.HasValue, out int x, out int y)) return;
         DrainKeys();
         keys.FlushModifiers(SendKey);
         var p = point.Properties;

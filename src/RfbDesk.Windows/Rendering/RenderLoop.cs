@@ -22,11 +22,14 @@ internal sealed class RenderLoop : IDisposable
     private readonly PerfCounters? perf;
     private readonly SessionMetrics? metrics;
     private long pendingBytes; // guarded by inbox
-    private readonly Action notifyBinding;
+    private readonly Action notifyBinding, notifySourceSize;
     private readonly Action<Exception> reportFailure;
     private nint published;
+    private bool bound;
+    private Viewport presentedView;
     private bool closed;
     private int width, height, layout, dimensions;
+    private (int Width, int Height) inputSize;
     // Guarded by inbox. The feed of the media session being shown, and one that stopped and waits for
     // the render thread to dispose it.
     private VideoFeed? feed, endedFeed;
@@ -36,18 +39,24 @@ internal sealed class RenderLoop : IDisposable
     private ScaleMode mode;
     private double panX, panY;
 
-    public RenderLoop(RfbSession session, PerfLog? log, SessionMetrics? metrics, Action notifyBinding, Action<Exception> reportFailure)
+    public RenderLoop(RfbSession session, PerfLog? log, SessionMetrics? metrics, Action notifyBinding, Action notifySourceSize, Action<Exception> reportFailure)
     {
         this.session = session;
         this.log = log;
         this.metrics = metrics;
         perf = log?.Counters;
-        (width, height) = (session.Framebuffer.Width, session.Framebuffer.Height);
         this.reportFailure = reportFailure;
         this.notifyBinding = notifyBinding;
+        this.notifySourceSize = notifySourceSize;
         thread = new Thread(Run) { Name = "RfbDesk D3D11", IsBackground = true };
-        session.FrameUpdated += Frame;
-        session.LayoutChanged += Layout;
+        lock (inbox)
+        {
+            session.FrameUpdated += Frame;
+            session.LayoutChanged += Layout;
+            var framebuffer = session.Framebuffer;
+            (width, height) = (framebuffer.Width, framebuffer.Height);
+            inputSize = session.InputSize;
+        }
         session.MediaStarted += Media;
         thread.Start();
         if (session.Media is { } media) Media(media);
@@ -76,6 +85,7 @@ internal sealed class RenderLoop : IDisposable
                 ResetPending();
             }
             (width, height) = (next.Width, next.Height);
+            inputSize = session.InputSize;
             layout++;
             changed.Set();
         }
@@ -152,12 +162,37 @@ internal sealed class RenderLoop : IDisposable
     // borrows only the currently published chain, never a stale COM pointer.
     public void BindOnUI(Action<nint> bind)
     {
-        lock (binding) bind(published);
+        lock (binding)
+        {
+            bind(published);
+            bound = published != 0;
+        }
+    }
+
+    public Viewport PresentedView
+    {
+        get { lock (binding) return bound ? presentedView : default; }
+    }
+
+    // Only the render thread writes the snapshot. Pointer events can read a new transform
+    // immediately, including while the UI is processing a resize or a scrollbar change.
+    private void PublishView(Viewport next)
+    {
+        var previous = presentedView;
+        if (previous == next) return;
+        lock (binding) presentedView = next;
+        if (previous.SourceWidth != next.SourceWidth || previous.SourceHeight != next.SourceHeight)
+            notifySourceSize();
     }
 
     private void Publish(nint chain)
     {
-        lock (binding) published = chain;
+        if (chain == 0) PublishView(default);
+        lock (binding)
+        {
+            published = chain;
+            bound = false;
+        }
         notifyBinding();
     }
 
@@ -212,8 +247,11 @@ internal sealed class RenderLoop : IDisposable
                     }
                     else if (!needsPresent && WaitHandle.WaitAny(work) == 0) break;
 
-                    Viewport view;
-                    int generation, sizeGeneration;
+                    SurfaceSize size;
+                    int frameWidth, frameHeight, generation, sizeGeneration;
+                    (int Width, int Height) input;
+                    ScaleMode scale;
+                    double scrollX, scrollY;
                     VideoFeed? frames, ended;
                     FrameSourceSelection selection;
                     lock (inbox)
@@ -222,7 +260,9 @@ internal sealed class RenderLoop : IDisposable
                         batches = pending;
                         pending = [];
                         ResetPending();
-                        view = Viewport.Create(surface, width, height, mode, panX, panY);
+                        (size, frameWidth, frameHeight) = (surface, width, height);
+                        input = inputSize;
+                        (scale, scrollX, scrollY) = (mode, panX, panY);
                         (generation, sizeGeneration) = (layout, dimensions);
                         (ended, endedFeed, frames) = (endedFeed, null, feed);
                         selection = sources;
@@ -239,7 +279,7 @@ internal sealed class RenderLoop : IDisposable
                     if (dimensionsChanged)
                     {
                         source?.Dispose();
-                        source = new(view.FrameWidth, view.FrameHeight);
+                        source = new(frameWidth, frameHeight);
                         dirty.Clear();
                         toPresent?.Clear();
                         sourceDimensions = sizeGeneration;
@@ -250,8 +290,9 @@ internal sealed class RenderLoop : IDisposable
                         foreach (var patch in batch.Patches) dirty.Add(patch.Area);
                         toPresent?.Add(batch.Timing);
                     }
-                    if (view.Scale <= 0)
+                    if (size.Width <= 0 || size.Height <= 0 || frameWidth <= 0 || frameHeight <= 0)
                     {
+                        PublishView(default);
                         source!.Dispose(); // retain shadow while the panel has no drawable area
                         dirty.Clear();
                         needsPresent = false;
@@ -270,11 +311,11 @@ internal sealed class RenderLoop : IDisposable
 
                     if (target is null)
                     {
-                        target = new CompositionTarget(gpu, view.Surface);
+                        target = new CompositionTarget(gpu, size);
                         display = [stop, target.Ready, changed];
                         Publish(target.Chain.NativePointer);
                     }
-                    else target.Resize(gpu, view.Surface);
+                    else target.Resize(gpu, size);
 
                     if (frames is not null)
                     {
@@ -291,7 +332,7 @@ internal sealed class RenderLoop : IDisposable
                                 // padding rows below it are dropped.
                                 if (canvas!.Width == 0)
                                     canvas.Resize(gpu, picture.Width,
-                                        DecodedStripBuffer.CanvasHeight(view.FrameWidth, view.FrameHeight, picture.Width), picture.Height);
+                                        DecodedStripBuffer.CanvasHeight(frameWidth, frameHeight, picture.Width), picture.Height);
                                 if (!canvas.Apply(gpu, strip.Strip, picture))
                                 {
                                     reshaped = true;
@@ -322,7 +363,7 @@ internal sealed class RenderLoop : IDisposable
                     if (source!.View is null || sourceLayout != generation)
                     {
                         source.Bind(gpu);
-                        perf?.Uploaded((long)view.FrameWidth * view.FrameHeight * 4);
+                        perf?.Uploaded((long)frameWidth * frameHeight * 4);
                         sourceLayout = generation;
                         dirty.Clear();
                     }
@@ -333,13 +374,18 @@ internal sealed class RenderLoop : IDisposable
                         perf?.Uploaded(uploaded);
                         dirty.Clear();
                     }
-                    bool hevc = selection.SelectVideoCanvas(frames is not null, canvas is { Complete: true }) == VideoCanvasUse.Present;
-                    if (hevc) gpu.DrawYuv(target.Target, canvas!, view);
+                    var presentedCanvas = selection.SelectVideoCanvas(frames is not null, canvas is { Complete: true }) == VideoCanvasUse.Present
+                        ? canvas : null;
+                    (int Width, int Height)? videoSize = presentedCanvas is null ? null : (presentedCanvas.Width, presentedCanvas.Height);
+                    var view = Viewport.Create(size, input.Width, input.Height, scale, scrollX, scrollY,
+                        videoSize ?? (frameWidth, frameHeight));
+                    if (presentedCanvas is not null) gpu.DrawYuv(target.Target, presentedCanvas, view);
                     else gpu.Draw(target.Target, source.View!, view);
                     long presentStart = perf is null && metrics is null ? 0 : Stopwatch.GetTimestamp();
                     target.Chain.Present(1, PresentFlags.None).CheckError();
-                    metrics?.Presented(hevc, stripArrivals, presentStart);
-                    if (hevc) stripArrivals?.Clear();
+                    PublishView(view);
+                    metrics?.Presented(videoSize, stripArrivals, presentStart);
+                    if (presentedCanvas is not null) stripArrivals?.Clear();
                     perf?.Presented(toPresent!, presentStart, Stopwatch.GetTimestamp());
                     toPresent?.Clear();
                     hasPermit = needsPresent = false;

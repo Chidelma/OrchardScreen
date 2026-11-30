@@ -19,6 +19,11 @@ public sealed partial class LauncherWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.Resize(new(480, 780));
         var settings = SettingsStore.Load();
+        ResolutionBox.SelectedIndex = settings.Resolution == DesktopResolution.UltraHd ? 1 : 0;
+        ResolutionBox.SelectionChanged += (_, _) => SettingsStore.Save(SettingsStore.Load() with
+        {
+            Resolution = ResolutionBox.SelectedIndex == 1 ? DesktopResolution.UltraHd : DesktopResolution.FullHd
+        });
         VideoBox.IsChecked = settings.Video;
         VideoBox.Click += (_, _) => SettingsStore.Save(SettingsStore.Load() with { Video = VideoBox.IsChecked == true });
         QualityChoice.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
@@ -132,7 +137,7 @@ public sealed partial class LauncherWindow : Window
         SetBusy(true);
         try
         {
-            var session = new RfbSession(new ConnectionOptions(address, user, port, Depth: Depth, Media: SettingsStore.Load().Video));
+            var session = new RfbSession(SettingsStore.Load().CreateConnectionOptions(host));
             await connection.ConnectAsync(session, ct => session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 accepted =>
                 {
@@ -168,6 +173,7 @@ public sealed partial class LauncherWindow : Window
     private void SetBusy(bool busy)
     {
         Busy.IsActive = busy;
+        ResolutionBox.IsEnabled = !busy;
         AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled = RecentList.IsEnabled = !busy;
         ConnectButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;

@@ -24,10 +24,30 @@ public class MetricsReportTests
             Assert.Contains("peak 12.00 Mbit/s, latest gaps 0/11", report);
             Assert.Contains("HEVC recovery: 1/2 completed, 3 keyframe requests sent", report);
             Assert.DoesNotContain("frames/s", report); // Older sessions only recorded strip counts.
+            Assert.DoesNotContain("HEVC canvas", report);
             Assert.Contains("first byte: 32.00 ms", report);
             Assert.Contains("Skipped 1", report);
         }
         finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ReportsFramebufferAndLastPresentedHevcCanvasAfterFallback()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """
+                {"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","path":"rfb","backingWidth":1920,"backingHeight":1080,"inputWidth":3840,"inputHeight":2160,"lastHevcCanvasWidth":3840,"lastHevcCanvasHeight":2160}
+                """);
+            using var output = new StringWriter();
+            MetricsReport.Write(path, output);
+            string report = output.ToString();
+            Assert.Contains("Remote framebuffer 1920x1080", report);
+            Assert.Contains("Pointer coordinate space 3840x2160", report);
+            Assert.Contains("Last presented HEVC canvas 3840x2160", report);
+        }
+        finally { File.Delete(path); }
     }
 
     [Theory]
