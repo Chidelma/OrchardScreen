@@ -57,7 +57,7 @@ codex)
 \$codex = (Get-AppxPackage OpenAI.Codex).InstallLocation + '\app\resources\codex.exe'
 \$env:HTTPS_PROXY = '$WIN_PROXY'; \$env:HTTP_PROXY = '$WIN_PROXY'
 Set-Location "$WIN_DIR"
-\$prompt = "这是讨论任务：读代码和资料，可以构建和运行来验证，但不要修改工作区里的文件。``n``n" + (Get-Content -Raw -Encoding utf8 ~\orchardscreen-ask.md)
+\$prompt = "这是讨论任务：读代码和资料，可以构建和运行来验证，但不要修改工作区里的文件。\`n\`n" + (Get-Content -Raw -Encoding utf8 ~\orchardscreen-ask.md)
 \$prompt | & \$codex exec --skip-git-repo-check -m gpt-6.2-astra -c 'model_reasoning_effort="xhigh"' -s danger-full-access -o ~\orchardscreen-ask.out.md - | Select-Object -First 3
 exit \$LASTEXITCODE
 EOF
