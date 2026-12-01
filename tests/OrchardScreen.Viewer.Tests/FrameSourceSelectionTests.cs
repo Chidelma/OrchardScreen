@@ -36,10 +36,11 @@ public class FrameSourceSelectionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void DesktopResizeDiscardsAnOldCompleteCanvasEvenWhileWaitingForFallback(bool receivingVideo)
+    public void AResizedFramebufferKeepsTheLastCompleteCanvasWhileTheNewFrameIsPartial(bool receivingVideo)
     {
         var selection = new FrameSourceSelection(new object());
 
-        Assert.Equal(VideoCanvasUse.Discard, selection.SelectVideoCanvas(receivingVideo, complete: true, dimensionsChanged: true));
+        selection = selection.FramebufferUpdated(new object(), complete: false);
+        Assert.Equal(VideoCanvasUse.Present, selection.SelectVideoCanvas(receivingVideo, complete: true));
     }
 }

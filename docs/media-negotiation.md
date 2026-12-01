@@ -84,7 +84,7 @@ Field numbers as decoded without a schema.
 | 14, 16 | 2, 0 | 2, 0 | 2, 0 | 2, 0 |
 | 18 | 1 | 1 | absent | absent |
 
-The field-9 table contains `60000000` and `20000000`, the logged `TXMaxBitrate` and `TXMinBitrate` (*inferred*: a bitrate tier table). Audio field 3.1 and video field 5.1 look like SSRCs (*inferred*: same magnitude as the logged `LocalSSRC`, not compared byte-for-byte).
+The field-9 table contains `60000000` and `20000000`, the logged `TXMaxBitrate` and `TXMinBitrate` (*inferred*: a bitrate tier table). The video answer’s field 5.1 matched the lowest incoming video SSRC on both sides of a resize. Audio field 3.1 is an inferred SSRC.
 
 Video description (field 5):
 
@@ -93,7 +93,7 @@ Video description (field 5):
 | 1 | u32 (*inferred* SSRC) | u32 |
 | 2 | 0 | 0 |
 | 3 (repeated) | payload entries, below | the same two payload types, 100 first |
-| 4, 5 | absent | 3840, 2160 (*inferred*: maximum canvas, matching §10.9's cap) |
+| 4, 5 | absent | 3840, 2160 (negotiated canvas for this offer, verified by the resize runs below) |
 | 6 | 4 | 4 (*inferred*: tiles per frame; the log shows `TilesPerFrame = 4`) |
 | 7, 8, 9, 12 | 1, 255, 1, 1 | same |
 
@@ -128,6 +128,37 @@ Result on 2026-11-29 (host `192.168.1.7`, `--local 127.0.0.1`, 5 seconds):
 | 5901 | RTP PT 100 on four consecutive SSRCs (`…12` to `…15`), 7964; RTCP SR, 4 | all |
 
 So the server accepts the offer without `ViewerInfo`, `0x3f3` or `0x3ea`, and `key2` is the server-to-viewer key for both streams. The first decrypted video packet is an aggregation packet (`60 01`, DONL, then a VPS), followed by fragmentation units of type 20 (IDR), as §10.6 describes. The Mac's built-in speaker is muted from the answer until the session closes.
+
+## Dynamic resolution
+
+Live tests on 2026-12-01 used the CLI on macOS 27.2.1 (26B131), bound to loopback and connected to the same Mac’s LAN address. Each session began at 1920×1080. The dimensions in the request are render pixels / logical points. FFmpeg decoded each generation separately.
+
+| Resize request | Descriptor +0x96 | Re-offer | Returned `0x451` logical / backing | Decoded YUV 4:4:4 strip |
+|---|---:|---|---|---|
+| 3144×1792 / 1572×896 | 0 | Fresh identity and keys | 1572×896 / 3144×1792 | 3144×448, 1035 pictures |
+| 3840×2160 / 1920×1080 | 7 | Original offer and keys | 1920×1080 / 3840×2160 | 3840×544, 797 pictures |
+| 4608×2592 / 2304×1296 | 0 | Fresh identity and keys | 960×540 / 1920×1080 | 1920×272, 994 pictures |
+
+1. The client advertises both `0x44d` and `0x451`. With only `0x451`, the Mac applied the mode but omitted the layout. In the framebuffer-only probe, adding `0x44d` to the same encoding list yielded both layouts and 73 painted updates on the complete new 3144×1792 framebuffer. In a separate live session, stopping HEVC after the first four strips produced a full RFB frame 674 ms later. A subsequent Retina resize on that TCP connection produced two complete 3144×1792 framebuffer updates without another media offer.
+2. The 196-byte dynamic `0x1d` contains one mode, flag bit 0 set, display type 4, and current and preferred indices both 0. The descriptor maximum was 3840×2160 for the first two requests and 4608×2592 for the over-limit request. The agent logged the requested pixel and point sizes, dynamic geometry enabled, and the value at +0x96 as `rotations`. Both 0 and 7 accepted unrotated Retina modes. OrchardScreen sends 0.
+3. The server sent a new layout and a type 1 media announcement. The client rearmed cursor updates with `0x09` and a full `0x03`, then sent one `0x1c`. The second type 2 answer carried the new four-strip group’s base SSRC. Its video fields 4/5 changed from 1920×1080 to 3144×1792 or 3840×2160. They describe the negotiated video canvas. The window planner therefore retains its 3840×2160 default ceiling. The server's actual fallback geometry comes from the layout.
+4. Even an explicit `0x1d` requesting the current size restarted the server’s streams. The client re-offers when that request is acknowledged. Unsolicited same-size layout notifications only rearm cursor updates.
+5. A fresh session ID, two new CallIDs and four new keys worked, as did resending the original offer byte for byte. Both returned a new base SSRC, four consecutive video SSRCs, fresh parameter sets and a base-strip IRAP. Production rotates identities and keys so delayed packets from the previous round cannot authenticate. The tests establish interoperability for both strategies on this host.
+
+On a Windows-to-Mac resize, the Windows video socket reported Winsock 10054 on `ReceiveFrom` 143 ms after sending `0x1d`, before the new layout arrived. A Windows loopback test reproduced the error by sending an RTCP acknowledgement to a peer that had just closed its UDP port. The viewer keeps that socket open during the display change so it can receive the new HEVC stream. The pre-layout allowance expires after the same ten seconds used for a media answer. Established streams retain their existing failure handling.
+
+Audio restarted in both runs. Even reusing the offer changed the audio SSRC, sequence origin and RTP timestamp origin. The measured gap between the last old packet and first new packet was 1.53 s with the original offer and 1.65–1.67 s with fresh keys. In a fresh-key repeat FFmpeg decoded all 107 old-source and 332 new-source access units as stereo AAC-ELD at 48 kHz, 480 samples per packet. No sequence or timestamp gaps occurred within those two segments. The Windows player starts a fresh AAC decoder for the new SSRC and keeps its output device open.
+
+To reproduce, set `ORCHARDSCREEN_PASSWORD` in the process environment. With a free media session, run the following from the repository root, substituting the Mac’s LAN address and account.
+
+```sh
+dotnet run --project src/OrchardScreen.Cli -- <mac-lan-ip> --user <account> --local 127.0.0.1 \
+  --probe-media 6 --resize 1572x896@2 --dump out/m4/retina
+dotnet run --project src/OrchardScreen.Cli -- <mac-lan-ip> --user <account> --local 127.0.0.1 \
+  --watch 5 --resize 1572x896@2
+```
+
+`--resize` dimensions are logical points. The `@2` suffix doubles each backing dimension. With `--dump`, the resize probe writes Annex B video per generation and AAC access units per SSRC, each preceded by its little-endian 16-bit byte length. `--reuse-offer` and `--rotations 7` reproduce the other descriptor and key choices. The probes send no keyboard or pointer events. No cursor change occurred after the resize during the passive framebuffer run. An encrypted-session test covers selecting a cached cursor after the resize and checks the rearm messages.
 
 ## System audio
 

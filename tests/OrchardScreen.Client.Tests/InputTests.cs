@@ -93,37 +93,44 @@ public class InputTests
     }
 
     [Theory(Timeout = 5000)]
-    [InlineData(1920, 1080)]
-    [InlineData(3840, 2160)]
-    public async Task PointerAndScrollUseRequestedLogicalSizeUntilTheMacReportsALayout(int backingWidth, int backingHeight)
+    [InlineData(1532, 904, 1387, 531, 1387, 531, 1388)]
+    [InlineData(3064, 1808, 1387, 531, 2774, 1062, 2776)]
+    [InlineData(3064, 1808, 1531, 903, 3062, 1806, 3060)]
+    [InlineData(766, 452, 0, 0, 0, 0, 1)]
+    [InlineData(766, 452, 1531, 903, 765, 451, 764)]
+    public async Task PointerAndWheelScaleLogicalPointsIntoTheCurrentWireCanvas(int backingWidth, int backingHeight,
+        int x, int y, int wireX, int wireY, int adjacentWireX)
     {
         var ct = TestContext.Current.CancellationToken;
         byte[] wrap = new byte[16], rekey = new byte[36];
         using var peer = new RecordLayer(wrap);
         peer.Install(rekey);
-        // The 1080p ServerInit precedes the 4K display request. A subsequent 0x451
-        // announces a 1920×1080 logical desktop at either 1× or 2× backing density.
+        // ServerInit still describes the pre-existing 1080p framebuffer. Until the first
+        // layout, the requested display has 1920×1080 points and a 4K backing canvas.
         byte[] bootstrap = Convert.FromHexString("078004382018000100FF00FF00FF10080000000000000000" +
             "0000000100000000000000000000044F");
-        byte[] update = Convert.FromHexString("00000001000000000000000000000451000A000507800438" +
+        byte[] update = Convert.FromHexString("00000001000000000000000000000451000A000505FC0388" +
             $"{backingWidth:X4}{backingHeight:X4}");
         using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
-        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 3840, LogicalHeight: 2160));
+        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 1920, LogicalHeight: 1080,
+            RenderWidth: 3840, RenderHeight: 2160));
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
 
-        Assert.Equal((3840, 2160), session.InputSize);
+        Assert.Equal((1920, 1080), session.InputSize);
         (int Width, int Height)? sizeAtLayout = null;
         session.LayoutChanged += _ => sizeAtLayout = session.InputSize;
-        await session.SendPointerAsync(3839, 2159, PointerButtons.Left, ct);
-        await session.SendScrollAsync(3839, 2159, PointerButtons.ScrollDown, 1, ct);
+        await session.SendPointerAsync(1919, 1079, PointerButtons.Left, ct);
+        await session.SendScrollAsync(1919, 1079, PointerButtons.ScrollDown, 1, ct);
 
         await session.ReadMessageAsync(ct);
-        Assert.Equal((backingWidth, backingHeight), (session.Framebuffer.Width, session.Framebuffer.Height));
-        Assert.Equal((1920, 1080), sizeAtLayout);
-        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendPointerAsync(1920, 0, PointerButtons.None, ct); });
-        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 1080, PointerButtons.ScrollDown, 1, ct); });
-        await session.SendPointerAsync(1919, 1079, PointerButtons.None, ct);
-        Assert.Equal(["05010EFF086F", "05100EFF086F", "05000EFF086F", "0500077F0437"],
+        Assert.Equal((1532, 904), sizeAtLayout);
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendPointerAsync(1532, 0, PointerButtons.None, ct); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 904, PointerButtons.ScrollDown, 1, ct); });
+        await session.SendPointerAsync(x, y, PointerButtons.None, ct);
+        await session.SendScrollAsync(x, y, PointerButtons.Left | PointerButtons.ScrollDown, 1, true, ct);
+        string position = $"{wireX:X4}{wireY:X4}";
+        Assert.Equal(["05010EFE086E", "05100EFE086E", "05000EFE086E", "0500" + position, "0510" + position,
+            "0501" + position, $"0501{adjacentWireX:X4}{wireY:X4}", "0501" + position],
             stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal)));
     }
 

@@ -19,6 +19,8 @@ public sealed partial class LauncherWindow : Window
     private bool savedPasswordShown, filling, focusFirstRecent;
     private SavedHost? menuHost;
     private LauncherForm form;
+    private static readonly DesktopResolution[] Resolutions =
+        [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd];
 
     public LauncherWindow()
     {
@@ -45,14 +47,14 @@ public sealed partial class LauncherWindow : Window
     private void LoadSettings()
     {
         var settings = SettingsStore.Load();
-        ResolutionBox.SelectedIndex = settings.Resolution == DesktopResolution.UltraHd ? 1 : 0;
+        ResolutionBox.SelectedIndex = Math.Max(0, Array.IndexOf(Resolutions, settings.Resolution));
         VideoSwitch.IsOn = settings.Video;
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         MetricsSwitch.IsOn = settings.SessionMetrics;
-        ResolutionBox.SelectionChanged += (_, _) => Save(s => s with
+        ResolutionBox.SelectionChanged += (_, _) =>
         {
-            Resolution = ResolutionBox.SelectedIndex == 1 ? DesktopResolution.UltraHd : DesktopResolution.FullHd
-        });
+            if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
+        };
         VideoSwitch.Toggled += (_, _) => Save(s => s with { Video = VideoSwitch.IsOn });
         DepthBox.SelectionChanged += (_, _) => Save(s => s with
         {
@@ -278,7 +280,11 @@ public sealed partial class LauncherWindow : Window
         Control next = ConnectButton;
         try
         {
-            var session = new RfbSession(SettingsStore.Load().CreateConnectionOptions(host));
+            var settings = SettingsStore.Load();
+            bool match = settings.Resolution == DesktopResolution.MatchWindow;
+            var placement = match ? ViewerPlacement.ForWindow(this) : (ViewerPlacement?)null;
+            var desktop = settings.InitialSize(placement?.Desktop);
+            var session = new RfbSession(settings.CreateConnectionOptions(host, desktop, match));
             await connection.ConnectAsync(session, ct => session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 accepted =>
                 {
@@ -295,7 +301,7 @@ public sealed partial class LauncherWindow : Window
                             CredentialStore.Delete(previous);
                     }
                     ShowRecent();
-                    ((App)Application.Current).OpenViewer(accepted, host);
+                    ((App)Application.Current).OpenViewer(accepted, host, settings, desktop, placement);
                     // The hidden launcher keeps no typed password.
                     ClearForm();
                 });

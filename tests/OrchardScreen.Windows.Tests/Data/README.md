@@ -8,6 +8,12 @@ $source = "nullsrc=s=64x16:r=1,format=yuv444p,geq=lum='if(eq(N,0),16,if(eq(N,1),
 & $ffmpeg -hide_banner -loglevel error -f lavfi -i $source -frames:v 4 -pix_fmt yuv444p -c:v libx265 -x265-params 'lossless=1:ctu=16:bframes=0:scenecut=0:info=0' -f hevc -y tests/OrchardScreen.Windows.Tests/Data/strips444.h265
 ```
 
+The resize test feeds a second stream with 96×32 strips, luma 64, 104, 144 and 184, and neutral chroma. Run the same command with the following filter and output filename `strips444-96x32.h265`.
+
+```powershell
+$source = "nullsrc=s=96x32:r=1,format=yuv444p,geq=lum='64+N*40':cb=128:cr=128"
+```
+
 ## AAC-ELD stereo fixture
 
 `eld-stereo.bin` contains 20 raw access units from an offline synthetic stereo WAV. Its left channel carries a 733 Hz sine and its right channel a 1151 Hz sine. The WAV contains 4 seconds of 48 kHz signed PCM16 with alternating tone levels. Encode it with macOS AudioToolbox:

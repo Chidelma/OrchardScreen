@@ -10,7 +10,7 @@ internal readonly record struct StripPicture(int Strip, uint RtpTimestamp, Decod
 /// <summary>One decode worker owns the four strips' shared HEVC reference pictures.</summary>
 internal sealed class VideoFeed : IDisposable
 {
-    private readonly Func<Framebuffer> getFramebuffer;
+    private readonly (int Width, int Height) initialSize;
     private readonly MediaSession media;
     private readonly Action changed;
     private readonly SessionMetrics? metrics;
@@ -21,9 +21,9 @@ internal sealed class VideoFeed : IDisposable
     private readonly Task worker;
     private bool disposed;
 
-    public VideoFeed(MediaSession media, Func<Framebuffer> getFramebuffer, Action changed, SessionMetrics? metrics = null)
+    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, SessionMetrics? metrics = null)
     {
-        this.getFramebuffer = getFramebuffer;
+        this.initialSize = initialSize;
         this.media = media;
         this.changed = changed;
         this.metrics = metrics;
@@ -50,9 +50,14 @@ internal sealed class VideoFeed : IDisposable
     }
 
     /// <summary>Newest decoded picture per strip since the last call. The caller disposes them.</summary>
-    public List<StripPicture> Take()
+    public DecodedStripBatch? Take()
     {
-        lock (gate) return strips?.Take(media.VideoGeneration) ?? [];
+        lock (gate)
+        {
+            int generation = media.VideoGeneration;
+            if (strips is null || strips.Take(generation) is not { Count: > 0 } pictures) return null;
+            return new(generation, strips.Height, pictures);
+        }
     }
 
     private void ScheduleRelease(long due)
@@ -95,6 +100,7 @@ internal sealed class VideoFeed : IDisposable
                         if (!unit.Irap) continue;
                         decoder.ResetReferences();
                         decoderGeneration = unit.Generation;
+                        size = null;
                     }
                     if (DecodePicture(decoder, unit, acknowledge) is not { } decoded)
                     {
@@ -102,8 +108,7 @@ internal sealed class VideoFeed : IDisposable
                         continue;
                     }
                     var shape = (decoded.Picture.Width, decoded.Picture.Height);
-                    size ??= shape;
-                    if (size != shape)
+                    if (size.HasValue && size != shape)
                     {
                         decoded.Picture.Dispose();
                         media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
@@ -117,13 +122,16 @@ internal sealed class VideoFeed : IDisposable
                             decoded.Picture.Dispose();
                             continue;
                         }
-                        if (strips is null)
+                        if (!size.HasValue)
                         {
-                            // The Mac can report its backing dimensions between the offer and answer.
-                            var framebuffer = getFramebuffer();
-                            strips = new(framebuffer.Width, framebuffer.Height);
+                            // A queued picture carries the geometry of its offer. The session's current
+                            // framebuffer can already belong to a later layout when decoding catches up.
+                            var backing = unit.Layout is { } layout ? (layout.Width, layout.Height) : initialSize;
+                            strips?.Dispose();
+                            strips = new(backing.Width, backing.Height);
+                            size = shape;
                         }
-                        var previousDue = strips.ReleaseAt;
+                        var previousDue = strips!.ReleaseAt;
                         update = strips.Add(unit.Generation, decoded);
                         if (strips.ReleaseAt is { } due && due != previousDue) ScheduleRelease(due);
                     }

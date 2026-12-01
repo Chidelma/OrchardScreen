@@ -21,6 +21,7 @@ public readonly record struct MediaStats(
 public sealed class MediaSession : IDisposable
 {
     private const int VideoReceiveTimeoutMs = 5;
+    private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(10);
     private static readonly int AudioReceiveTimeoutMs = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
     private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(
         new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -31,9 +32,18 @@ public sealed class MediaSession : IDisposable
     private readonly Lock statsLock = new();
     private readonly Socket? videoSocket;
     private readonly IPEndPoint? audioEndPoint;
+    private readonly Func<long?>? pendingDisplayRequest;
     private Socket? audioSocket;
     private Thread? videoThread, audioThread;
     private long? offerSentAt;
+    private volatile bool reofferPending;
+    private byte[]? currentOffer;
+    private uint localVideoSsrc;
+    private SrtpReceiver? nextAudioReceiver;
+    private uint? audioSource;
+    private bool audioSourceMayChange;
+    private readonly HashSet<uint> retiredAudioSources = [];
+    private readonly RtpPacketOrder audioOrder = new();
     private SrtpReceiver? receiver, audioReceiver;
     private SrtcpSender? feedback;
     private ReceptionReports? reports;
@@ -54,6 +64,7 @@ public sealed class MediaSession : IDisposable
     private long? lastAudioReopenAttempt;
 
     public MediaState State => state;
+    public bool ReofferPending => reofferPending;
     public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
     public MediaEndReason? EndReason { get { lock (lifecycle) return endReason; } }
     /// <summary>Raised on the control reader, a media receive thread, or the thread that calls Stop or Dispose.
@@ -77,7 +88,7 @@ public sealed class MediaSession : IDisposable
                 return new(reports?.ReceivedBytes ?? 0, totals.Received, totals.Expected, reports?.ReorderedPackets ?? 0,
                     totals.MaxJitterMs, reports?.LastPacketTimestamp, Interlocked.Read(ref rtcpReceived),
                     rtcpSent, pictureAcksSent, reportedRateKbps, reportedQueueMs, lastRateSampleTimestamp,
-                    pictures.Generation, pictures.CompletedRecoveries, refreshRequestsSent);
+                    pictures.RecoveryAttempts, pictures.CompletedRecoveries, refreshRequestsSent);
             }
         }
     }
@@ -108,8 +119,9 @@ public sealed class MediaSession : IDisposable
         audio.Writer.Complete();
     }
 
-    internal MediaSession(IPAddress local, int audioPort, int videoPort)
+    internal MediaSession(IPAddress local, int audioPort, int videoPort, Func<long?>? pendingDisplayRequest = null)
     {
+        this.pendingDisplayRequest = pendingDisplayRequest;
         if (local.IsIPv4MappedToIPv6) local = local.MapToIPv4();
         try
         {
@@ -143,31 +155,70 @@ public sealed class MediaSession : IDisposable
         }
     }
 
-    internal byte[] CreateOffer()
+    internal byte[] CreateOffer(bool retainForReuse = false)
     {
         lock (lifecycle)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            static byte[] Key() => RandomNumberGenerator.GetBytes(SrtpReceiver.BlobLength);
-            var keys = new MediaOfferKeys(Key(), Key(), Key(), Key());
-            try
+            byte[] offer = PrepareOffer(retainForReuse);
+            videoThread = Start("OrchardScreen video", ReceiveVideoAfterAnswer);
+            return offer;
+        }
+    }
+
+    internal void SetInitialLayout(DisplayLayout layout)
+    {
+        lock (statsLock) pictures.Layout = layout;
+    }
+
+    private byte[] PrepareOffer(bool retainForReuse)
+    {
+        static byte[] Key() => RandomNumberGenerator.GetBytes(SrtpReceiver.BlobLength);
+        var keys = new MediaOfferKeys(Key(), Key(), Key(), Key());
+        try
+        {
+            byte[] offer = MediaOffer.Create(keys, out localVideoSsrc);
+            if (currentOffer is not null) CryptographicOperations.ZeroMemory(currentOffer);
+            currentOffer = retainForReuse ? (byte[])offer.Clone() : null;
+            if (audioReceiver is null) audioReceiver = new(keys.AudioToViewer);
+            else
             {
-                byte[] offer = MediaOffer.Create(keys, out uint videoSsrc);
-                audioReceiver = new(keys.AudioToViewer);
-                receiver = new(keys.VideoToViewer);
-                feedback = new(keys.VideoToServer);
-                lock (statsLock) reports = new(videoSsrc, "orchardscreen", VideoRateFeedback.ClockRate);
-                rateFeedback = new(videoSsrc);
-                videoThread = Start("OrchardScreen video", ReceiveVideoAfterAnswer);
-                return offer;
+                nextAudioReceiver?.Dispose();
+                nextAudioReceiver = new(keys.AudioToViewer);
             }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(keys.AudioToServer);
-                CryptographicOperations.ZeroMemory(keys.AudioToViewer);
-                CryptographicOperations.ZeroMemory(keys.VideoToServer);
-                CryptographicOperations.ZeroMemory(keys.VideoToViewer);
-            }
+            receiver?.Dispose();
+            feedback?.Dispose();
+            receiver = new(keys.VideoToViewer);
+            feedback = new(keys.VideoToServer);
+            return offer;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(keys.AudioToServer);
+            CryptographicOperations.ZeroMemory(keys.AudioToViewer);
+            CryptographicOperations.ZeroMemory(keys.VideoToServer);
+            CryptographicOperations.ZeroMemory(keys.VideoToViewer);
+        }
+    }
+
+    internal byte[]? BeginReoffer(DisplayLayout layout, bool reuseOffer = false)
+    {
+        lock (lifecycle)
+        lock (statsLock)
+        {
+            if (disposed || state != MediaState.Active || reofferPending) return null;
+            if (reuseOffer && currentOffer is null)
+                throw new InvalidOperationException("The initial media offer was not retained for a reuse experiment.");
+            reofferPending = true;
+            offerSentAt = null;
+            pictures.StartStream(layout, reuseOffer);
+            audioSourceMayChange = true;
+            feedbackPeer = null;
+            reportedRateKbps = null;
+            reportedQueueMs = null;
+            lastRateSampleTimestamp = null;
+            // Keeping the offer also keeps the SRTP replay windows and the outgoing SRTCP index.
+            return reuseOffer ? (byte[])currentOffer!.Clone() : PrepareOffer(retainForReuse: currentOffer is not null);
         }
     }
 
@@ -175,20 +226,29 @@ public sealed class MediaSession : IDisposable
     {
         lock (lifecycle)
         {
-            if (disposed || state != MediaState.Negotiating) return;
+            if (disposed || state != MediaState.Negotiating && !reofferPending) return;
             offerSentAt = timestamp;
             Monitor.PulseAll(lifecycle);
         }
     }
 
-    internal void Answered(long timestamp)
+    internal void Answered(long timestamp, uint? videoBaseSsrc = null)
     {
         lock (lifecycle)
         {
-            if (disposed || state != MediaState.Negotiating) return;
-            state = MediaState.Active;
-            lock (statsLock) pictures.Answered(timestamp);
-            audioThread = Start("OrchardScreen audio", ReceiveAudio);
+            if (disposed || state != MediaState.Negotiating && !reofferPending) return;
+            bool initial = state == MediaState.Negotiating;
+            lock (statsLock)
+            {
+                if (reports is null) reports = new(localVideoSsrc, "orchardscreen", VideoRateFeedback.ClockRate);
+                else reports.StartStream(localVideoSsrc);
+                rateFeedback = new(localVideoSsrc);
+                pictures.Answered(timestamp, videoBaseSsrc);
+                reofferPending = false;
+                state = MediaState.Active;
+            }
+            offerSentAt = null;
+            if (initial) audioThread = Start("OrchardScreen audio", ReceiveAudio);
             Monitor.PulseAll(lifecycle);
         }
         StateChanged?.Invoke(MediaState.Active);
@@ -274,7 +334,6 @@ public sealed class MediaSession : IDisposable
     private void ReceiveAudio()
     {
         var buffer = new byte[65536];
-        var order = new RtpPacketOrder();
         var ready = new List<OrderedRtpPacket>();
         try
         {
@@ -282,24 +341,22 @@ public sealed class MediaSession : IDisposable
             {
                 int size = ReceiveAudioDatagram(buffer);
                 long now = Stopwatch.GetTimestamp();
-                if (size < 0) order.AdvanceTime(now, ready);
-                else
+                lock (lifecycle)
                 {
-                    Interlocked.Increment(ref audioPackets);
-                    // RTCP shares this socket. Only audio RTP belongs in the decoder.
-                    if (size >= 12 && (buffer[1] & 0x7f) == 101)
+                    if (size < 0) audioOrder.AdvanceTime(now, ready);
+                    else
                     {
-                        var packet = audioReceiver!.UnprotectRtp(buffer.AsMemory(0, size), out _, out ulong index);
-                        if (!packet.IsEmpty) order.Add(Wire.U32(packet.Span, 8), index, packet, now, ready);
+                        Interlocked.Increment(ref audioPackets);
+                        ProcessAudio(buffer.AsMemory(0, size), now, ready);
                     }
+                    foreach (var ordered in ready)
+                    {
+                        var packet = ordered.Data.Span;
+                        if (SrtpReceiver.TryGetRtpPayload(packet, out var payload) && !payload.IsEmpty)
+                            audio.Writer.TryWrite(new(Wire.U32(packet, 8), Wire.U16(packet, 2), Wire.U32(packet, 4), payload.ToArray()));
+                    }
+                    ready.Clear();
                 }
-                foreach (var ordered in ready)
-                {
-                    var packet = ordered.Data.Span;
-                    if (SrtpReceiver.TryGetRtpPayload(packet, out var payload) && !payload.IsEmpty)
-                        audio.Writer.TryWrite(new(Wire.U32(packet, 8), Wire.U16(packet, 2), Wire.U32(packet, 4), payload.ToArray()));
-                }
-                ready.Clear();
             }
         }
         catch (SocketException e) { audio.Writer.TryComplete(disposed || state != MediaState.Active ? null : e); }
@@ -307,29 +364,75 @@ public sealed class MediaSession : IDisposable
         finally { audio.Writer.TryComplete(); }
     }
 
+    private void ProcessAudio(Memory<byte> datagram, long now, List<OrderedRtpPacket> ready)
+    {
+        // RTCP shares this socket. Only authenticated audio RTP belongs in the decoder.
+        if (datagram.Length < 12 || (datagram.Span[1] & 0x7f) != 101) return;
+        uint source = Wire.U32(datagram.Span, 8);
+        ulong index = 0;
+        var packet = nextAudioReceiver?.UnprotectRtp(datagram, out _, out index) ?? default;
+        if (!packet.IsEmpty)
+        {
+            // Retire the previous key only once a packet authenticates with the new one.
+            audioReceiver!.Dispose();
+            audioReceiver = nextAudioReceiver;
+            nextAudioReceiver = null;
+            retiredAudioSources.Clear();
+            audioOrder.Clear();
+        }
+        else
+        {
+            if (retiredAudioSources.Contains(source)) return;
+            packet = audioReceiver!.UnprotectRtp(datagram, out _, out index);
+        }
+        if (packet.IsEmpty) return;
+        if (audioSource is uint previous && source != previous)
+        {
+            if (!audioSourceMayChange) return;
+            retiredAudioSources.Add(previous);
+            audioOrder.Clear();
+            audioSourceMayChange = false;
+        }
+        audioSource = source;
+        audioOrder.Add(source, index, packet, now, ready);
+    }
+
     private void ReceiveVideoAfterAnswer()
+    {
+        try { ReceiveVideo(); }
+        finally { lock (statsLock) pictures.DiscardBuffers(); }
+    }
+
+    private bool WaitForAnswer()
     {
         lock (lifecycle)
         {
-            while (!disposed && state == MediaState.Negotiating)
+            while (!disposed && (state == MediaState.Negotiating || state == MediaState.Active && reofferPending))
             {
                 if (offerSentAt is not long sent)
                 {
                     Monitor.Wait(lifecycle);
                     continue;
                 }
-                var remaining = TimeSpan.FromSeconds(10) - Stopwatch.GetElapsedTime(sent);
+                var remaining = AnswerTimeout - Stopwatch.GetElapsedTime(sent);
                 if (remaining <= TimeSpan.Zero) break;
                 Monitor.Wait(lifecycle, remaining);
             }
+            if (disposed || state != MediaState.Negotiating && !reofferPending)
+                return !disposed && state == MediaState.Active;
         }
-        if (state == MediaState.Negotiating && !disposed)
-            Fail(new IOException("The Mac sent no media answer within 10 seconds."), MediaEndReason.NegotiationTimeout, onlyNegotiating: true);
-        if (!disposed && state == MediaState.Active)
-        {
-            try { ReceiveVideo(); }
-            finally { lock (statsLock) pictures.DiscardBuffers(); }
-        }
+        Fail(new IOException("The Mac sent no media answer within 10 seconds."), MediaEndReason.NegotiationTimeout, onlyNegotiating: true);
+        return state == MediaState.Active;
+    }
+
+    private bool ExpectPortChange()
+    {
+        // An old feedback datagram may be rejected before 0x451, during the offer, or
+        // while the replacement stream is starting. Without a layout, the exception
+        // applies for at most one negotiation interval after the display request.
+        if (pendingDisplayRequest?.Invoke() is long sent && Stopwatch.GetElapsedTime(sent) < AnswerTimeout)
+            return true;
+        lock (statsLock) return reofferPending || pictures.AwaitingNewStream;
     }
 
     private void ReceiveVideo()
@@ -338,77 +441,88 @@ public sealed class MediaSession : IDisposable
         var from = new SocketAddress(videoSocket!.AddressFamily);
         long reported = Stopwatch.GetTimestamp(), rateReported = reported;
         bool pollBeforeReceive = true;
-        while (!disposed && state == MediaState.Active)
+        while (!disposed && state is MediaState.Negotiating or MediaState.Active)
         {
+            if ((state == MediaState.Negotiating || reofferPending) && !WaitForAnswer()) return;
             int size = -1;
             if (!pollBeforeReceive || videoSocket.Poll(VideoReceiveTimeoutMs * 1000, SelectMode.SelectRead))
             {
                 try { size = videoSocket.ReceiveFrom(buffer, SocketFlags.None, from); }
                 catch (SocketException e) when (IsReceiveTimeout(e.SocketErrorCode)) { }
+                // Windows reports ICMP port-unreachable from an outgoing RTCP datagram on
+                // ReceiveFrom. The Mac temporarily closes its video port during a resize.
+                catch (SocketException e) when (OperatingSystem.IsWindows() &&
+                    e.SocketErrorCode == SocketError.ConnectionReset && ExpectPortChange()) { }
             }
             long now = Stopwatch.GetTimestamp();
-            ReadOnlyMemory<byte> plain = default;
-            ulong index = 0;
-            bool rejected = false;
-            if (size >= 0)
-            {
-                var packet = buffer.AsMemory(0, size);
-                if (size >= 2 && packet.Span[1] is >= 200 and <= 207)
-                {
-                    var control = receiver!.UnprotectRtcp(packet.Span);
-                    rejected = control is null;
-                    if (control is not null)
-                    {
-                        reports!.Compound(control, now);
-                        Interlocked.Increment(ref rtcpReceived);
-                    }
-                }
-                else
-                {
-                    plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
-                    rejected = !authenticated;
-                    if (!plain.IsEmpty) VideoPacketTap?.Invoke(plain.Span);
-                }
-                // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
-                if (!rejected && !from.Equals(feedbackPeer))
-                {
-                    var peer = new SocketAddress(from.Family, from.Size);
-                    from.Buffer.CopyTo(peer.Buffer);
-                    lock (lifecycle) feedbackPeer = peer;
-                }
-            }
-            // Read contiguous fragments directly. A marker closes a strip and can be followed
-            // by a static screen; poll at that boundary so idle timer ticks need no exceptions.
-            pollBeforeReceive = plain.IsEmpty || (plain.Span[1] & 0x80) != 0;
             VideoReceiveResult result;
-            lock (statsLock)
+            lock (lifecycle)
             {
-                ReadOnlyMemory<byte> hevc = default;
-                if (size >= 0) videoPackets++;
-                if (rejected) authFailures++;
-                if (!plain.IsEmpty)
+                if (reofferPending || disposed || state != MediaState.Active) continue;
+                ReadOnlyMemory<byte> plain = default;
+                ulong index = 0;
+                bool rejected = false;
+                bool rtcp = size >= 2 && buffer[1] is >= 200 and <= 207;
+                bool retired = size >= (rtcp ? 8 : 12) && !pictures.AcceptsSource(Wire.U32(buffer, rtcp ? 4 : 8));
+                if (size >= 0 && !retired)
                 {
-                    var rtp = plain.Span;
-                    uint source = Wire.U32(rtp, 8), timestamp = Wire.U32(rtp, 4);
-                    reports!.Packet(source, index, timestamp, now, size);
-                    if ((rtp[1] & 0x7f) == 100)
+                    var packet = buffer.AsMemory(0, size);
+                    if (rtcp)
                     {
-                        rateFeedback!.Packet(source, timestamp, index, now, size, (rtp[1] & 0x80) != 0);
-                        hevc = plain;
+                        var control = receiver!.UnprotectRtcp(packet.Span);
+                        rejected = control is null;
+                        if (control is not null)
+                        {
+                            reports!.Compound(control, now);
+                            Interlocked.Increment(ref rtcpReceived);
+                        }
+                    }
+                    else
+                    {
+                        plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
+                        rejected = !authenticated;
+                        if (!plain.IsEmpty) VideoPacketTap?.Invoke(plain.Span);
+                    }
+                    // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
+                    if (!rejected && !from.Equals(feedbackPeer))
+                    {
+                        var peer = new SocketAddress(from.Family, from.Size);
+                        from.Buffer.CopyTo(peer.Buffer);
+                        feedbackPeer = peer;
                     }
                 }
-                result = pictures.Receive(hevc, index, now, video.Writer);
-            }
-            if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
-            if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
-            {
-                reported = now;
-                SendFeedback(reports!.Build(now));
-            }
-            if (now - rateReported >= Stopwatch.Frequency / 20)
-            {
-                rateReported = now;
-                if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate, rate: rateFeedback);
+                // Read contiguous fragments directly. A marker closes a strip and can be followed
+                // by a static screen; poll at that boundary so idle timer ticks need no exceptions.
+                pollBeforeReceive = plain.IsEmpty || (plain.Span[1] & 0x80) != 0;
+                lock (statsLock)
+                {
+                    ReadOnlyMemory<byte> hevc = default;
+                    if (size >= 0) videoPackets++;
+                    if (rejected) authFailures++;
+                    if (!plain.IsEmpty)
+                    {
+                        var rtp = plain.Span;
+                        uint source = Wire.U32(rtp, 8), timestamp = Wire.U32(rtp, 4);
+                        reports!.Packet(source, index, timestamp, now, size);
+                        if ((rtp[1] & 0x7f) == 100)
+                        {
+                            rateFeedback!.Packet(source, timestamp, index, now, size, (rtp[1] & 0x80) != 0);
+                            hevc = plain;
+                        }
+                    }
+                    result = pictures.Receive(hevc, index, now, video.Writer);
+                }
+                if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
+                if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
+                {
+                    reported = now;
+                    SendFeedback(reports!.Build(now));
+                }
+                if (now - rateReported >= Stopwatch.Frequency / 20)
+                {
+                    rateReported = now;
+                    if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate, rate: rateFeedback);
+                }
             }
             if (result.EndReason == MediaEndReason.ChannelFull)
             {
@@ -421,7 +535,7 @@ public sealed class MediaSession : IDisposable
                     MediaEndReason.RecoveryTimeout, recoveryGeneration: result.Generation);
             if (result.EndReason == MediaEndReason.FirstPictureTimeout)
                 Fail(new IOException($"No video arrived within {HevcVideoReceiver.FirstPictureDeadline.TotalSeconds:0} seconds of the media answer."),
-                    MediaEndReason.FirstPictureTimeout);
+                    MediaEndReason.FirstPictureTimeout, pictureGeneration: result.Generation);
         }
     }
 
@@ -429,7 +543,7 @@ public sealed class MediaSession : IDisposable
     public void RequestVideoRecovery(int generation)
     {
         lock (statsLock)
-            if (state == MediaState.Active) pictures.RequestRecovery(generation, Stopwatch.GetTimestamp());
+            if (state == MediaState.Active && !reofferPending) pictures.RequestRecovery(generation, Stopwatch.GetTimestamp());
     }
 
     /// <summary>A display consumer needs all visible strips before the first frame can replace RFB.
@@ -466,7 +580,7 @@ public sealed class MediaSession : IDisposable
         lock (lifecycle)
         lock (statsLock)
         {
-            if (state != MediaState.Active || feedbackPeer is null) return;
+            if (state != MediaState.Active || reofferPending || feedbackPeer is null) return;
             if (pictureGeneration is int gen && gen != pictures.Generation) return;
             if (refresh is { } request && (request.Generation != pictures.Generation ||
                 (request.EarlyRefresh is null && pictures.RecoveryStarted is null))) return;
@@ -499,16 +613,18 @@ public sealed class MediaSession : IDisposable
 
     public void Stop(string reason, MediaEndReason endReason) => Fail(new IOException(reason), endReason);
 
-    private void Fail(Exception error, MediaEndReason reason, bool onlyNegotiating = false, int? recoveryGeneration = null)
+    private void Fail(Exception error, MediaEndReason reason, bool onlyNegotiating = false, int? recoveryGeneration = null, int? pictureGeneration = null)
     {
         lock (lifecycle)
         {
             lock (statsLock)
             {
-                if (disposed || state == MediaState.Failed || (onlyNegotiating && state != MediaState.Negotiating)) return;
+                if (disposed || state == MediaState.Failed || (onlyNegotiating && state != MediaState.Negotiating && !reofferPending)) return;
+                if (pictureGeneration is int generation && pictures.Generation != generation) return;
                 if (recoveryGeneration is int gen && (pictures.Generation != gen || pictures.RecoveryStarted is null)) return;
                 endReason = reason;
                 state = MediaState.Failed;
+                reofferPending = false;
             }
             CloseSockets();
             video.Writer.TryComplete(error);
@@ -534,6 +650,7 @@ public sealed class MediaSession : IDisposable
             {
                 endReason = MediaEndReason.Disposed;
                 state = MediaState.Failed;
+                reofferPending = false;
             }
             disposed = true;
             Monitor.PulseAll(lifecycle);
@@ -545,6 +662,10 @@ public sealed class MediaSession : IDisposable
         {
             audioReceiver?.Dispose();
             audioReceiver = null;
+            nextAudioReceiver?.Dispose();
+            nextAudioReceiver = null;
+            if (currentOffer is not null) CryptographicOperations.ZeroMemory(currentOffer);
+            currentOffer = null;
             receiver?.Dispose();
             receiver = null;
             feedback?.Dispose();

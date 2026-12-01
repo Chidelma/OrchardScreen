@@ -150,13 +150,15 @@ internal sealed class DonOrder(int window = 32)
     // First NAL following the most recent Skip in the caller's output list.
     internal int LastGapOffset { get; private set; }
 
-    internal void WaitForIdr(uint? source)
+    internal void WaitForIdr(uint? source) => Restart(source, requireIdr: true);
+
+    internal void Restart(uint? source, bool requireIdr)
     {
         waiting.Clear();
         pending.Clear();
         current = -1;
         complete = true;
-        requireIdr = true;
+        this.requireIdr = requireIdr;
         idrSource = source;
     }
 
@@ -165,7 +167,8 @@ internal sealed class DonOrder(int window = 32)
         AdvanceTime(unit.ArrivedTimestamp, output);
         if (current < 0)
         {
-            bool anchor = requireIdr ? unit.Type is 19 or 20 && (idrSource is null || unit.Ssrc == idrSource) : unit.Irap;
+            bool anchor = (requireIdr ? unit.Type is 19 or 20 : unit.Irap) &&
+                (idrSource is null || unit.Ssrc == idrSource);
             if (!anchor)
             {
                 pending.Enqueue(unit);

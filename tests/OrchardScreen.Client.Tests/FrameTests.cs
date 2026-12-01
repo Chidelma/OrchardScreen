@@ -7,6 +7,16 @@ namespace OrchardScreen.Client.Tests;
 public class FrameTests
 {
     [Fact]
+    public void LiveScaledLayoutCanHaveFewerBackingPixelsThanLogicalPoints()
+    {
+        var payload = Convert.FromHexString(
+            "000507800438064E038CFFFFFFFF0000000500013FF00000000000003FEAE759203CAE76" +
+            "00000042000000000438078000000000038C064E000000012020000100FF00FF00FF100800000000");
+        var layout = Metadata.Layout(payload, default);
+        Assert.Equal((1920, 1080, 1614, 908), (layout.LogicalWidth, layout.LogicalHeight, layout.Width, layout.Height));
+    }
+
+    [Fact]
     public void MetadataFieldsFollowAppendixC5AndSection8()
     {
         // C.5 specifies fields, not a complete byte dump. Build two records,

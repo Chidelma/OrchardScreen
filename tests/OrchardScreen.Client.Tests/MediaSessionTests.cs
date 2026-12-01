@@ -9,6 +9,44 @@ public class MediaSessionTests
     private static byte[] VideoKey(byte[] offer) =>
         offer.AsSpan(0x80 + Wire.U16(offer, 0x0a) + 46, 46).ToArray();
 
+    [Theory(Timeout = 5000)]
+    [InlineData(null)] // Established stream with no display change
+    [InlineData(0)]    // 0x1d is in flight
+    [InlineData(11)]   // The Mac never acknowledged the display change
+    public async Task VideoFeedbackToAClosedPeerPortDuringAndOutsideResize(int? secondsSinceRequest)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        long? sent = Stopwatch.GetTimestamp() - secondsSinceRequest * Stopwatch.Frequency;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0, () => sent);
+        var key = VideoKey(media.CreateOffer());
+        media.Answered(Stopwatch.GetTimestamp(), 20);
+
+        IPEndPoint endpoint;
+        VideoAccessUnit first;
+        using (var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            endpoint = (IPEndPoint)peer.Client.LocalEndPoint!;
+            await peer.SendAsync(SrtpSender.Protect(key, 1, 0, 20, [0x28, 1, 0, 8, 0x99], true),
+                media.LocalVideoEndPoint, ct);
+            first = await media.Video.ReadAsync(ct);
+        }
+        // The Mac closes this port during a display change. On Windows a late RTCP ACK
+        // gets an ICMP port-unreachable response, reported on the next UDP receive.
+        media.AcknowledgePicture(first);
+        if (OperatingSystem.IsWindows() && secondsSinceRequest != 0)
+        {
+            var error = await Assert.ThrowsAsync<SocketException>(() => media.Video.Completion.WaitAsync(ct));
+            Assert.Equal(SocketError.ConnectionReset, error.SocketErrorCode);
+            Assert.Equal(MediaEndReason.ReceiveFailed, media.EndReason);
+            return;
+        }
+        using var reopened = new UdpClient(endpoint);
+        await reopened.SendAsync(SrtpSender.Protect(key, 2, 0, 20, [2, 1, 0, 9, 1], true),
+            media.LocalVideoEndPoint, ct);
+        Assert.Equal(9, (await media.Video.ReadAsync(ct)).Don);
+        Assert.Equal(MediaState.Active, media.State);
+    }
+
     [Fact(Timeout = 6000)]
     public async Task VideoPeerReceivesRateFeedbackAndExplicitDecodedStripAcks()
     {
@@ -133,6 +171,108 @@ public class MediaSessionTests
         Assert.Equal(tapped.Sum(packet => packet.Length + 10), stats.VideoRtpBytes);
         Assert.Equal(4, tapped.Count);
         Assert.Equal(Convert.FromHexString("0201000911"), tapped[^1][12..]);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResizeSwitchesStripGroupAndParametersWithoutClosingAudio(bool reuse)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var first = media.CreateOffer(retainForReuse: reuse);
+        media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 20);
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        async Task Send(byte[] offer, uint source, ushort sequence, byte[] payload, bool marker = true) =>
+            await mac.SendAsync(SrtpSender.Protect(VideoKey(offer), sequence, 0, source, payload, marker, 1200),
+                media.LocalVideoEndPoint, ct);
+        async Task Audio(byte[] offer, uint source, ushort seq) =>
+            await mac.SendAsync(SrtpSender.Protect(offer[0x52..0x80], seq, 0, source, [9], true, (uint)seq * 480, 101),
+                media.LocalAudioEndPoint, ct);
+        static byte[] Sets(byte don, byte tag) =>
+            [0x60, 1, 0, don, 0, 3, 0x40, 1, tag, 0, 3, 0x42, 1, tag, 0, 3, 0x44, 1, tag];
+        await Send(first, 20, 1, Sets(8, 41), false);
+        await Send(first, 20, 2, [0x28, 1, 0, 8, 99]);
+        var old = await media.Video.ReadAsync(ct);
+        Assert.Equal(0, old.Generation);
+        // A partial FU and an old DON deliberately straddle the transition.
+        await Send(first, 20, 3, [0x62, 1, 0x81, 0, 9, 2], false);
+        await Audio(first, 33, 10);
+        Assert.Equal((ushort)10, (await media.Audio.ReadAsync(ct)).Sequence);
+
+        var layout = new DisplayLayout(1572, 896, 3144, 1792, 0, 0, []);
+        var second = Assert.IsType<byte[]>(media.BeginReoffer(layout, reuse));
+        Assert.Equal(reuse, first.SequenceEqual(second));
+        Assert.True(media.ReofferPending);
+        Assert.Null(media.BeginReoffer(layout, reuse));
+        media.OfferSent(Stopwatch.GetTimestamp());
+        await Audio(first, 33, 11);
+        Assert.Equal((ushort)11, (await media.Audio.ReadAsync(ct)).Sequence);
+        long firstBytes = media.TransportStats.VideoRtpBytes;
+        media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 70);
+        media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 20); // unsolicited duplicate
+        Assert.False(media.ReofferPending);
+        media.AcknowledgePicture(old);
+        await Send(first, 20, 4, [0x62, 1, 0x41, 0, 9, 3]);
+        await Send(first, 21, 1, [0x28, 1, 0, 10, 2]);
+        // A bare IDR cannot borrow either the retired parameters or source mapping.
+        await Send(second, 70, 1, [0x28, 1, 0, 60, 1]);
+        await Send(second, 70, 2, Sets(61, 42), false);
+        await Send(second, 70, 3, [0x28, 1, 0, 61, 99]);
+        var idr = await media.Video.ReadAsync(ct);
+        Assert.Equal((1, 0, (ushort)61), (idr.Generation, idr.Strip, idr.Don));
+        Assert.Same(layout, idr.Layout);
+        Assert.Equal(Convert.FromHexString("0000000140012A0000000142012A0000000144012A00000001280163"), idr.Data);
+        for (ushort strip = 1; strip < 4; strip++)
+        {
+            await Send(second, (uint)(70 + strip), 1, [2, 1, 0, (byte)(61 + strip), 7]);
+            var next = await media.Video.ReadAsync(ct);
+            Assert.Equal((1, (int)strip), (next.Generation, next.Strip));
+        }
+        media.AcknowledgePicture(old);
+        Assert.Equal(0, media.TransportStats.PictureAcksSent);
+        Assert.Equal(0, media.TransportStats.RecoveryAttempts);
+        Assert.True(media.TransportStats.VideoRtpBytes > firstBytes);
+        media.AcknowledgePicture(idr);
+        Assert.Equal(1, media.TransportStats.PictureAcksSent);
+        using var feedback = new SrtpReceiver(second.AsSpan(0x80 + Wire.U16(second, 0x0a), 46));
+        bool receivedReport = false, receivedAck = false;
+        while (!receivedReport || !receivedAck)
+        {
+            var packet = feedback.UnprotectRtcp((await mac.ReceiveAsync(ct)).Buffer);
+            if (packet is null) continue; // Previous generation's protected feedback can still be in flight.
+            if (packet[1] == 204 && Wire.U32(packet, 8) == 5)
+            {
+                Assert.Equal((uint)idr.Don, Wire.U32(packet, 12));
+                receivedAck = true;
+            }
+            if (packet[1] == 201 && (packet[0] & 31) == 4)
+            {
+                Assert.Equal([70u, 71u, 72u, 73u], Enumerable.Range(0, 4).Select(i => Wire.U32(packet, 8 + i * 24)));
+                receivedReport = true;
+            }
+        }
+        uint newAudioSource = 89;
+        await Audio(second, newAudioSource, 12);
+        Assert.Equal(newAudioSource, (await media.Audio.ReadAsync(ct)).Ssrc);
+        await Audio(first, 33, 13); // old source, still authentically keyed when reusing the offer
+        await Audio(second, newAudioSource, 14);
+        Assert.Equal((ushort)14, (await media.Audio.ReadAsync(ct)).Sequence);
+        Assert.Equal(MediaState.Active, media.State);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ReofferWithNoAnswerTimesOutAndIgnoresLateAnswer()
+    {
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        media.CreateOffer();
+        media.Answered(Stopwatch.GetTimestamp());
+        Assert.NotNull(media.BeginReoffer(new(100, 100, 200, 200, 0, 0, [])));
+        media.OfferSent(Stopwatch.GetTimestamp() - 11 * Stopwatch.Frequency);
+        await Assert.ThrowsAsync<IOException>(() => media.Video.Completion.WaitAsync(TestContext.Current.CancellationToken));
+        media.Answered(Stopwatch.GetTimestamp());
+        Assert.Equal(MediaEndReason.NegotiationTimeout, media.EndReason);
+        Assert.False(media.ReofferPending);
     }
 
     [Fact(Timeout = 5000)]

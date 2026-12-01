@@ -6,6 +6,9 @@ internal readonly record struct SurfaceSize(int Width, int Height, float DpiX, f
 {
     public static SurfaceSize FromDips(double width, double height, float dpiX, float dpiY) =>
         new((int)Math.Round(width * dpiX), (int)Math.Round(height * dpiY), dpiX, dpiY);
+
+    internal (int Width, int Height) WindowForViewport(int outerWidth, int outerHeight, int targetWidth, int targetHeight) =>
+        (outerWidth + targetWidth - Width, outerHeight + targetHeight - Height);
 }
 
 // The displayed texture and the RFB pointer coordinate space can have different dimensions.

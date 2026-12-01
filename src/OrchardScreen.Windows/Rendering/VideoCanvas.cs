@@ -11,6 +11,7 @@ internal sealed class VideoCanvas : IDisposable
     private readonly ID3D11Texture2D[] planes = new ID3D11Texture2D[3];
     private readonly ID3D11ShaderResourceView[] views = new ID3D11ShaderResourceView[3];
     private int width, height, stripHeight, missing;
+    private int generation;
     private bool[] covered = [];
 
     public int Width => width;
@@ -19,6 +20,36 @@ internal sealed class VideoCanvas : IDisposable
     public ID3D11ShaderResourceView Y => views[0];
     public ID3D11ShaderResourceView U => views[1];
     public ID3D11ShaderResourceView V => views[2];
+
+    /// <summary>The first batch of a generation contains every visible strip. Keep the previous
+    /// texture drawable until its replacement is fully uploaded on this D3D context.</summary>
+    public static bool Upload(FrameRenderer gpu, DecodedStripBatch batch, ref VideoCanvas? current)
+    {
+        bool replace = current is null || current.generation != batch.Generation;
+        var target = replace ? new VideoCanvas() : current!;
+        try
+        {
+            if (replace)
+            {
+                var first = batch.Pictures[0].Picture;
+                target.Resize(gpu, first.Width, batch.CanvasHeight, first.Height);
+                target.generation = batch.Generation;
+            }
+            foreach (var strip in batch.Pictures)
+                if (!target.Apply(gpu, strip.Strip, strip.Picture)) return false;
+            if (!target.Complete) return false;
+            if (replace)
+            {
+                current?.Dispose();
+                current = target;
+            }
+            return true;
+        }
+        finally
+        {
+            if (!ReferenceEquals(target, current)) target.Dispose();
+        }
+    }
 
     public void Resize(FrameRenderer gpu, int width, int height, int stripHeight)
     {

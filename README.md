@@ -32,7 +32,7 @@ OrchardScreen is written from protocol facts in the reverse-engineered [Apple VN
 | M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
 | M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | Done |
 | M3 Media | HEVC video and audio over SRTP/UDP | HEVC video and Mac system audio available |
-| M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Clipboard done |
+| M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Done |
 | M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
 
 ## Layout
@@ -54,14 +54,16 @@ Connection options are under **Settings** (the gear in the launcher's title bar)
 
 | Setting | Default | Effect |
 |---|---|---|
-| **Mac desktop size** | 1920 × 1080 | 3840 × 2160 (4K) requests a 4K desktop from the Mac. |
+| **Mac desktop size** | Match window | Follows the viewer size and DPI. Fixed presets are 1920 × 1080 (Full HD), 1920 × 1080 (Retina 2×, 3840 × 2160 backing), and 3840 × 2160 (4K). |
 | **HEVC video** | On | Turn it off to compare the RFB framebuffer on the same Mac. |
 | **Standard picture colors** | Full color | Full color or 16-bit for framebuffer updates, including after a media fallback. |
 | **Save connection metrics** | On | Saves one local sample per second while connected. **Open folder** shows where. |
 
 When the Mac accepts a media connection, the viewer plays Mac system audio on the default Windows multimedia output. Set its volume in the Windows volume mixer.
 
-In the viewer, **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
+In the viewer, **Match window** changes the Mac desktop after the window settles. At Windows scaling of 150% or higher it requests a Retina desktop with two backing pixels per point on each axis. Turn it off to keep the current Mac resolution. The Mac restarts its media streams when the desktop changes, so audio pauses briefly and the last complete video frame stays visible until the replacement is ready.
+
+**Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
 
 Run `orchardscreen-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
 

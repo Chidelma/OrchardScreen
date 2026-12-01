@@ -7,15 +7,19 @@ namespace OrchardScreen.Cli;
 
 internal static class Program
 {
-    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size 1920x1080] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]]";
+    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
 
     private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard, int Watch,
-        int ProbeMedia, string? Dump, Experiment Experiment)
+        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize)
     {
         internal static Arguments Parse(string[] args)
         {
             if (args.Length == 0 || args[0].StartsWith('-')) throw new ArgumentException(Usage);
-            int port = 5900, width = 1920, height = 1080, watch = 0, probeMedia = 0;
+            int port = 5900, watch = 0, probeMedia = 0;
+            Messages.Mode initial = new(1920, 1080, 1920, 1080);
+            Messages.Mode? resize = null;
+            uint rotations = 0;
+            bool reuseOffer = false;
             System.Net.IPAddress? local = null;
             string? dump = null;
             string? user = null;
@@ -55,9 +59,13 @@ internal static class Program
                         if (!int.TryParse(Value(), out port) || port is < 1 or > 65535) throw new ArgumentException("Port must be in 1..65535.");
                         break;
                     case "--size":
-                        var parts = Value().Split('x', 'X');
-                        if (parts.Length != 2 || !int.TryParse(parts[0], out width) || !int.TryParse(parts[1], out height) ||
-                            width is < 1 or > 65535 || height is < 1 or > 65535) throw new ArgumentException("Expected --size WIDTHxHEIGHT (1..65535).");
+                        initial = ParseMode(Value());
+                        break;
+                    case "--resize": resize = ParseMode(Value()); break;
+                    case "--reuse-offer": reuseOffer = true; break;
+                    case "--rotations":
+                        if (!uint.TryParse(Value(), out rotations) || rotations is not (0 or 7))
+                            throw new ArgumentException("Expected --rotations 0 or 7.");
                         break;
                     default: throw new ArgumentException($"Unknown option {option}. {Usage}");
                 }
@@ -74,8 +82,25 @@ internal static class Program
             if (probeMedia > 0 && (challengeOnly || probeInput || probeClipboard || watch > 0))
                 throw new ArgumentException("--probe-media requires a full session and no other probe.");
             if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
-            return new(new(args[0], user, port, width, height, trace, rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0), output, challengeOnly, probeInput, probeClipboard, watch,
-                probeMedia, dump, new(Poll: !push, Encodings: encodings, Full: full, Local: local));
+            if (resize.HasValue && watch == 0 && probeMedia == 0)
+                throw new ArgumentException("--resize requires --watch or --probe-media.");
+            if ((rotations != 0 || reuseOffer) && !resize.HasValue)
+                throw new ArgumentException("--rotations and --reuse-offer require --resize.");
+            return new(new(args[0], user, port, initial.LogicalWidth, initial.LogicalHeight, trace,
+                rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0,
+                RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue),
+                output, challengeOnly, probeInput, probeClipboard, watch, probeMedia, dump,
+                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize);
+        }
+
+        private static Messages.Mode ParseMode(string value)
+        {
+            int scale = value.EndsWith("@2", StringComparison.Ordinal) ? 2 : 1;
+            var parts = (scale == 2 ? value[..^2] : value).Split('x', 'X');
+            if (parts.Length != 2 || !int.TryParse(parts[0], out int width) || !int.TryParse(parts[1], out int height) ||
+                width < 1 || height < 1 || width > 65535 / scale || height > 65535 / scale)
+                throw new ArgumentException("Expected positive logical WIDTHxHEIGHT, optionally followed by @2.");
+            return new(width * scale, height * scale, width, height);
         }
     }
 
@@ -142,6 +167,11 @@ internal static class Program
                 else if (a.ProbeClipboard)
                 {
                     await ClipboardProbe.Run(session, cancel.Token);
+                }
+                else if (a.Resize is { } size)
+                {
+                    await ResizeProbe.Run(session, size.RenderWidth, size.RenderHeight, size.LogicalWidth, size.LogicalHeight,
+                        a.Dump, TimeSpan.FromSeconds(Math.Max(a.Watch, a.ProbeMedia)), cancel.Token);
                 }
                 else if (a.ProbeMedia > 0)
                 {

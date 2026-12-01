@@ -1,4 +1,4 @@
-# Video pipeline (M3)
+# Video pipeline
 
 How HEVC video from the Mac reaches the viewer's screen. Stream facts are in [media-negotiation.md](media-negotiation.md).
 
@@ -31,7 +31,15 @@ The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. 
 
 In a live 4K session the Mac reported a 3840×2160-point virtual display at 60 Hz with a scale factor of 1. Windows presented a 3840×2160 HEVC canvas and the RFB framebuffer was 1920×1080. In Actual size, the video pixel at (1566, 694) maps to the Mac point (1566, 694). On a 1920×1080-point Retina desktop, the same pixel in a 4K canvas maps to (783, 347).
 
-The viewer uses the presented texture's pixel dimensions to draw and pan. It maps pointer and wheel events within that rectangle to the Mac's logical desktop. The session starts with the requested logical size and updates it when the Mac reports its display layout.
+The viewer maps pointer and wheel positions within the drawn texture to Mac points. The protocol session converts those points to backing pixels for RFB `PointerEvent` (`0x05`). On the 1532×904-point desktop with 3064×1808 backing pixels, a pointer at (1387, 531) points needs (2774, 1062) on the wire. Sending (1387, 531) on the wire placed the Mac pointer at (693, 265). In the same session, `ScreensharingAgent` logged a cursor position of (471, 293) and `screensharingd` recorded (942, 586). The conversion uses the initial requested geometry until the first `0x451`, then each confirmed layout. Each wheel batch uses one geometry snapshot, including the motion that refreshes a drag selection.
+
+With **Match window** on, a 1572×896 DIP viewport at 200% requests 1572×896 points backed by 3144×1792 pixels. At 125% a 1280×800 DIP viewport requests 1600×1000 points and pixels. The threshold for 2× is 150%. The planner fits both dimensions proportionally within 3840×2160, rounds to even dimensions, and ignores minimized windows and viewports below 320×200 DIP.
+
+On first layout, the viewer measures the remote view and adjusts the outer window to fit the desktop size already requested during sign-in. On a Windows display at 150%, a 2304×1327-pixel viewport matched the initial 1536×884-point Mac desktop. Later window or DPI changes settle for 275 ms before the viewer sends a resize. While a resize is in flight the viewer keeps the newest target, then evaluates it after the layout and media answer. When the Mac chooses a smaller size, an unchanged viewport keeps that answer.
+
+During a resize, the last complete D3D11 canvas remains drawable. Each new compressed picture carries its generation and layout. The decoder flushes its references on the new IRAP and uses that generation’s backing dimensions to crop the padded bottom strip. The renderer uploads the complete first batch into a replacement canvas before switching textures. Pointer and wheel coordinates use the latest logical bounds and the viewport of the presented texture. If an offer times out, the same TCP connection withdraws media and requests a full RFB frame.
+
+The Windows WARP test keeps a 64×60 canvas on screen while three of the four strips for a new 96×122 canvas decode. After the fourth strip arrives it checks every output pixel, including the bottom edge. The live Mac measurements and packet order are in [Media negotiation](media-negotiation.md#dynamic-resolution).
 
 When a 3840×2160 desktop fits into a 960×540 window, one output pixel covers 16 source pixels. A one-pixel-wide white line across that area has 25% coverage. A WARP pixel test checks that its output stays at 64/255 at each of four positions. The old sampler returned black at the first position.
 
@@ -75,7 +83,7 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 | First HEVC frame | Keep showing RFB until every visible strip has decoded. If the first canvas is incomplete five seconds after the answer, request a refresh when video packets have arrived, or return directly to RFB when none arrived | On a static desktop the last initial strip can be lost without a later packet revealing the gap |
 | Reordered fragments | Deliver contiguous RTP immediately. Buffer a sequence gap for up to 10 ms per SSRC within the SRTP replay window. If the base strip’s final FU and RTP marker arrive while its picture still lacks a fragment, send a FIR during that window (at most once per second) | A late fragment can still complete the picture in the current decoder generation. A confirmed gap can reuse the FIR already sent for that picture |
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
-| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow, resize or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
+| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
 
 From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless).
 
@@ -87,7 +95,7 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | 2 | `HevcDecoder` (software) and the YUV canvas and shader in `OrchardScreen.Windows` | `OrchardScreen.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
-| 5 | Media re-offer after `0x451` resizes | Live tests with resizes |
+| 5 | Window matching, Retina 2× and media re-offer after `0x451` | Mac CLI resize and oversize probes, Windows two-generation FFmpeg/D3D11 pixel test |
 
 ## Packet loss on the 4K viewer
 

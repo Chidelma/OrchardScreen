@@ -46,4 +46,22 @@ public class MessagesTests
         Assert.Equal("00000F00000008700000078000000438404E00000000000000000000",
             Convert.ToHexString(b.AsSpan(12 + 0x9c, 28)));
     }
+
+    [Fact]
+    public void DynamicRetinaDescriptorSelectsItsSingleModeWithinTheBackingBounds()
+    {
+        var message = Messages.DynamicDisplayConfiguration(new(3144, 1792, 1572, 896));
+        Assert.Equal(196, message.Length);
+        Assert.Equal(message.Length - 4, Wire.U16(message, 2));
+        var descriptor = message.AsSpan(12);
+        Assert.Equal(1u, Wire.U32(descriptor, 0x7a));
+        Assert.Equal(4u, Wire.U32(descriptor, 0x7e));
+        Assert.Equal(3840u, Wire.U32(descriptor, 0x8a));
+        Assert.Equal(2160u, Wire.U32(descriptor, 0x8e));
+        Assert.Equal(0, Wire.U16(descriptor, 0x92));
+        Assert.Equal(0, Wire.U16(descriptor, 0x94));
+        Assert.Equal(0u, Wire.U32(descriptor, 0x96));
+        Assert.Equal(1, Wire.U16(descriptor, 0x9a));
+        Assert.Equal("00000C48000007000000062400000380", Convert.ToHexString(descriptor.Slice(0x9c, 16)));
+    }
 }

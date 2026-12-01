@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Windows;
 
@@ -37,13 +38,12 @@ public partial class App : Application
         return true;
     }
 
-    public void OpenViewer(RfbSession session, SavedHost host)
+    internal void OpenViewer(RfbSession session, SavedHost host, Settings settings, DesktopSize desktop, ViewerPlacement? placement)
     {
-        var settings = SettingsStore.Load();
-        var viewer = new ViewerWindow(session, host, settings);
+        var viewer = new ViewerWindow(session, host, settings, desktop, placement);
         try
         {
-            viewer.Start(session, settings);
+            viewer.Start(session, settings, desktop);
             viewers.Add(viewer);
             viewer.Activate();
             launcher?.AppWindow.Hide();

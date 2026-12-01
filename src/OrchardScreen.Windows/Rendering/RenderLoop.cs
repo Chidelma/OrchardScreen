@@ -98,8 +98,9 @@ internal sealed class RenderLoop : IDisposable
         {
             if (closed || subscribed is not null || media.State is MediaState.Unavailable or MediaState.Failed) return;
             subscribed = video = media;
-            sources = new(session.Framebuffer);
-            feed = new VideoFeed(media, () => session.Framebuffer, () => changed.Set(), metrics);
+            var framebuffer = session.Framebuffer;
+            sources = new(framebuffer);
+            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), () => changed.Set(), metrics);
             media.StateChanged += VideoStateChanged;
             // A failure raised before the subscription was missed.
             if (media.State == MediaState.Failed) EndVideo();
@@ -138,7 +139,7 @@ internal sealed class RenderLoop : IDisposable
             if (closed || (width, height) != (fb.Width, fb.Height)) batch.Dispose();
             else
             {
-                sources = sources.FramebufferUpdated(fb, fb.IsComplete);
+                sources = video is { State: not MediaState.Failed } ? new(fb) : sources.FramebufferUpdated(fb, fb.IsComplete);
                 pending.Add(batch);
                 if (perf is not null)
                 {
@@ -228,6 +229,7 @@ internal sealed class RenderLoop : IDisposable
             while (true)
             {
                 List<DirtyBatch>? batches = null;
+                bool consumedVideo = false;
                 try
                 {
                     // Keep consuming patches while the compositor is busy or occluded.
@@ -270,7 +272,7 @@ internal sealed class RenderLoop : IDisposable
                     ended?.Dispose();
                     bool dimensionsChanged = sourceDimensions != sizeGeneration;
                     if (canvas is not null &&
-                        selection.SelectVideoCanvas(frames is not null, canvas.Complete, dimensionsChanged) == VideoCanvasUse.Discard)
+                        selection.SelectVideoCanvas(frames is not null, canvas.Complete) == VideoCanvasUse.Discard)
                     {
                         canvas.Dispose();
                         canvas = null;
@@ -317,35 +319,24 @@ internal sealed class RenderLoop : IDisposable
                     }
                     else target.Resize(gpu, size);
 
-                    if (frames is not null)
+                    if (frames?.Take() is { } decoded)
                     {
-                        var pictures = frames.Take();
-                        bool reshaped = false;
+                        consumedVideo = true;
                         try
                         {
-                            // Created before any GPU call, so a lost device knows pictures were consumed.
-                            if (pictures.Count > 0) canvas ??= new VideoCanvas();
-                            foreach (var strip in pictures)
+                            if (!VideoCanvas.Upload(gpu, decoded, ref canvas))
+                                StopVideo("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
+                            else
                             {
-                                var picture = strip.Picture;
-                                // The canvas keeps the framebuffer's aspect at the pictures' width;
-                                // padding rows below it are dropped.
-                                if (canvas!.Width == 0)
-                                    canvas.Resize(gpu, picture.Width,
-                                        DecodedStripBuffer.CanvasHeight(frameWidth, frameHeight, picture.Width), picture.Height);
-                                if (!canvas.Apply(gpu, strip.Strip, picture))
+                                foreach (var strip in decoded.Pictures)
                                 {
-                                    reshaped = true;
-                                    break;
+                                    toPresent?.Add(new(strip.Decoded, strip.Arrived));
+                                    if (stripArrivals is not null && strip.Strip * (long)strip.Picture.Height < decoded.CanvasHeight)
+                                        stripArrivals[strip.Strip] = strip.Arrived;
                                 }
-                                toPresent?.Add(new(strip.Decoded, strip.Arrived));
-                                if (stripArrivals is not null && strip.Strip * (long)picture.Height < canvas.Height)
-                                    stripArrivals[strip.Strip] = strip.Arrived;
                             }
                         }
-                        finally { foreach (var strip in pictures) strip.Picture.Dispose(); }
-                        // Unchanged strips are never resent, so a canvas of another shape cannot be refilled.
-                        if (reshaped) StopVideo("The video picture size changed.", MediaEndReason.PictureSizeChanged);
+                        finally { foreach (var strip in decoded.Pictures) strip.Picture.Dispose(); }
                     }
 
                     needsPresent = true;
@@ -397,10 +388,10 @@ internal sealed class RenderLoop : IDisposable
                     target?.Dispose();
                     target = null;
                     source?.Dispose();
-                    if (canvas is not null)
+                    if (canvas is not null || consumedVideo)
                     {
                         // Unchanged strips are never resent, so the lost canvas cannot be rebuilt.
-                        canvas.Dispose();
+                        canvas?.Dispose();
                         canvas = null;
                         stripArrivals?.Clear();
                         StopVideo("The graphics device was reset.", MediaEndReason.GraphicsDeviceReset);

@@ -49,9 +49,10 @@ internal static class Metadata
         ushort version = fields.Word();
         if (version != 5) throw new InvalidDataException($"Unsupported display layout version {version}.");
         int lw = Wire.U16(b, 2), lh = Wire.U16(b, 4), bw = Wire.U16(b, 6), bh = Wire.U16(b, 8);
-        // Compact live layout has four consecutive dimensions. In the provider
-        // layout these bytes are current_display and flags and can be sentinels.
-        if (lw is > 0 and < 65535 && lh is > 0 and < 65535 && bw >= lw && bh >= lh)
+        // The live geometry leader precedes the optional display records. A scaled RFB
+        // view can have fewer backing pixels than logical points. The provider form
+        // instead starts with a display ID (including the 0xffffffff sentinel) and flags.
+        if (lw is > 0 and < 65535 && lh is > 0 and < 65535 && bw > 0 && bh > 0)
             return new(lw, lh, bw, bh, uint.MaxValue, 0, []);
 
         uint current = fields.Dword(), flags = fields.Dword();

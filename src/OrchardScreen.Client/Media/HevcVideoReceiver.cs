@@ -24,19 +24,48 @@ internal sealed class HevcVideoReceiver
     private long? lastEarlyAttempt;
     private (FragmentGap Gap, long Sent)? earlyRefreshSent;
     private long answeredAt;
-    private bool awaitingFirstCanvas, hasVideoPackets;
+    private bool awaitingFirstCanvas, requireCanvas, hasVideoPackets, awaitingNewStream;
+    private readonly HashSet<uint> retiredSources = [];
+    internal DisplayLayout? Layout { get; set; }
     internal static readonly TimeSpan FirstPictureDeadline = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RecoveryDeadline = TimeSpan.FromSeconds(3);
 
     internal int Generation { get; private set; }
+    internal bool AwaitingNewStream => awaitingNewStream;
+    internal int RecoveryAttempts { get; private set; }
     internal int CompletedRecoveries { get; private set; }
     internal long? RecoveryStarted { get; private set; }
     internal long AccessUnits { get; private set; }
     internal long Overflows { get; private set; }
 
-    internal void Answered(long timestamp) => answeredAt = timestamp;
+    internal void Answered(long timestamp, uint? baseSsrc = null)
+    {
+        answeredAt = timestamp;
+        Assembler.StartStream(baseSsrc);
+        Order.Restart(baseSsrc, requireIdr: false);
+    }
 
-    internal void RequireInitialCanvas() => awaitingFirstCanvas = true;
+    internal void RequireInitialCanvas() => requireCanvas = awaitingFirstCanvas = true;
+
+    internal void StartStream(DisplayLayout layout, bool reuseKeys)
+    {
+        if (!reuseKeys) retiredSources.Clear();
+        else if (Assembler.BaseSsrc is uint oldBase)
+            for (uint strip = 0; strip < 4; strip++) retiredSources.Add(unchecked(oldBase + strip));
+        DiscardBuffers();
+        Assembler.StartStream(null);
+        Generation++;
+        Layout = layout;
+        waitingForIdr = awaitingNewStream = true;
+        awaitingFirstCanvas = requireCanvas;
+        hasVideoPackets = false;
+        RecoveryStarted = lastRefresh = lastEarlyAttempt = null;
+        earlyRefreshSent = null;
+        restartDon = null;
+    }
+
+    internal bool AcceptsSource(uint source) => !retiredSources.Contains(source) &&
+        (Assembler.BaseSsrc is not uint first || unchecked(source - first) < 4);
 
     // Called only after the protected FIR was successfully sent to the video peer.
     internal void EarlyRefreshSent(FragmentGap gap, long now) => earlyRefreshSent = (gap, now);
@@ -66,10 +95,17 @@ internal sealed class HevcVideoReceiver
     private void ResetDecoder(long now)
     {
         if (!waitingForIdr) Generation++;
-        RecoveryStarted ??= now;
+        StartRecoveryDeadline(now);
         waitingForIdr = true;
         restartDon = null;
         Assembler.Clear();
+    }
+
+    private void StartRecoveryDeadline(long now)
+    {
+        if (RecoveryStarted is not null) return;
+        RecoveryAttempts++;
+        RecoveryStarted = now;
     }
 
     internal void ConfirmCanvas(int generation)
@@ -97,7 +133,7 @@ internal sealed class HevcVideoReceiver
         ulong? behindGap = null;
         uint source = 0;
         if (video.IsEmpty) packets.AdvanceTime(now, ready);
-        else
+        else if (AcceptsSource(Wire.U32(video.Span, 8)))
         {
             hasVideoPackets = true;
             source = Wire.U32(video.Span, 8);
@@ -147,11 +183,15 @@ internal sealed class HevcVideoReceiver
     private VideoReceiveResult CheckDeadlines(int previousGeneration, long now)
     {
         MediaEndReason? end = null;
-        if ((AccessUnits == 0 || awaitingFirstCanvas) && RecoveryStarted is null &&
+        if ((AccessUnits == 0 || awaitingFirstCanvas || awaitingNewStream) && RecoveryStarted is null &&
             Stopwatch.GetElapsedTime(answeredAt, now) > FirstPictureDeadline)
         {
             // A partial stream may still yield a full canvas after a refresh.
-            if (hasVideoPackets) RequestRecovery(previousGeneration, now);
+            if (hasVideoPackets)
+            {
+                if (awaitingNewStream) StartRecoveryDeadline(now);
+                else RequestRecovery(previousGeneration, now);
+            }
             else end = MediaEndReason.FirstPictureTimeout;
         }
         if (RecoveryStarted is long started && Stopwatch.GetElapsedTime(started, now) >= RecoveryDeadline)
@@ -174,14 +214,16 @@ internal sealed class HevcVideoReceiver
         for (int i = first; i < ordered.Count; i++)
         {
             var unit = ordered[i];
+            if (awaitingNewStream && !Assembler.HasParameterSets) continue;
             if (waitingForIdr && restartDon != unit.Don)
             {
-                if (unit.Type is not (19 or 20) || Assembler.BaseSsrc is uint source && unit.Ssrc != source)
+                bool anchor = awaitingNewStream ? unit.Irap : unit.Type is 19 or 20;
+                if (!anchor || Assembler.BaseSsrc is uint source && unit.Ssrc != source)
                     continue;
                 restartDon = unit.Don;
             }
             long incomplete = Assembler.Incomplete;
-            var picture = Assembler.Add(unit, Generation, waitingForIdr);
+            var picture = Assembler.Add(unit, Generation, waitingForIdr, Layout);
             if (incomplete != Assembler.Incomplete)
             {
                 LoseReference(now);
@@ -191,7 +233,7 @@ internal sealed class HevcVideoReceiver
             if (waitingForIdr)
             {
                 if (!picture.Irap || picture.Strip != 0) continue;
-                waitingForIdr = false;
+                waitingForIdr = awaitingNewStream = false;
             }
             if (!output.TryWrite(picture)) { Overflows++; break; }
             AccessUnits++;

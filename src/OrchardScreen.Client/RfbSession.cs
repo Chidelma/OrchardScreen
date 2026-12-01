@@ -24,7 +24,8 @@ public readonly record struct UpdateStats(TimeSpan Latency, TimeSpan Busy, TimeS
 /// relying on AutoFrameBufferUpdate (§8.11). Encodings replaces the advertised list. Full asks
 /// for every update non-incrementally. Local binds the TCP connection to one of this machine's
 /// addresses; the Mac sends UDP media to that address (§10.4).</summary>
-internal sealed record Experiment(bool Poll = true, int[]? Encodings = null, bool Full = false, System.Net.IPAddress? Local = null);
+internal sealed record Experiment(bool Poll = true, int[]? Encodings = null, bool Full = false, System.Net.IPAddress? Local = null,
+    uint Rotations = 0, bool ReuseOffer = false);
 
 /// <summary>Bits per pixel the Mac sends. Bits16 (RGB 5-6-5) roughly halves the bytes of a frame and the
 /// Mac's encoding time, at the cost of colour banding.</summary>
@@ -32,7 +33,7 @@ public enum PixelDepth { Bits32, Bits16 }
 
 public sealed record ConnectionOptions(string Host, string User, int Port = 5900,
     int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false, PixelDepth Depth = PixelDepth.Bits32,
-    bool Media = false);
+    bool Media = false, int? RenderWidth = null, int? RenderHeight = null, bool DynamicResolution = false);
 
 /// <summary>A single connection. Await ConnectAsync, then call ReadMessageAsync serially.
 /// Frame, layout and cursor callbacks run on the reader. Trace callbacks also run on senders.
@@ -57,8 +58,14 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public Framebuffer Framebuffer => framebuffer;
     /// <summary>Logical desktop bounds for pointer and scroll events. ServerInit describes the
     /// framebuffer before the Mac applies our display request. A subsequent layout can refine it.</summary>
-    public (int Width, int Height) InputSize => inputLayout is { } layout
-        ? (layout.LogicalWidth, layout.LogicalHeight) : (options.LogicalWidth, options.LogicalHeight);
+    public (int Width, int Height) InputSize
+    {
+        get
+        {
+            var mode = InputMode;
+            return (mode.LogicalWidth, mode.LogicalHeight);
+        }
+    }
     public string DesktopName { get; private set; } = "";
     public string? KeyboardInputSource { get; private set; }
     public IReadOnlyDictionary<string, long> Counts => counts;
@@ -68,6 +75,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<CursorShape>? CursorChanged;
     public event Action<UpdateStats>? UpdateMeasured;
     public MediaSession? Media => media;
+    internal bool MediaRequested => options.Media;
+    public DisplayLayout? Layout => inputLayout;
     /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
     public double? GetTcpRoundTripTimeMs() =>
         ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
@@ -82,8 +91,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         started = true;
         try
         {
-            if (options.LogicalWidth is < 1 or > 65535 || options.LogicalHeight is < 1 or > 65535)
-                throw new ArgumentOutOfRangeException(nameof(options), "Logical dimensions must be in 1..65535.");
+            InitialMode.Validate();
             if (Probe.Local is { } local) client.Client.Bind(new System.Net.IPEndPoint(local, 0));
             await client.ConnectAsync(options.Host, options.Port, ct);
             client.NoDelay = true;
@@ -104,6 +112,46 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private void Report(string text) => Log?.Invoke(text);
     private void Count(string name) => counts[name] = counts.GetValueOrDefault(name) + 1;
 
+    private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
+        options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
+
+    private Messages.Mode InputMode => inputLayout is { } layout
+        ? new(layout.Width, layout.Height, layout.LogicalWidth, layout.LogicalHeight) : InitialMode;
+
+    /// <summary>Sends a dynamic display descriptor. LayoutChanged supplies the geometry accepted by the Mac.</summary>
+    public async ValueTask SetDisplaySizeAsync(int renderWidth, int renderHeight, int logicalWidth, int logicalHeight,
+        CancellationToken ct = default)
+    {
+        EnsureReady();
+        var mode = new Messages.Mode(renderWidth, renderHeight, logicalWidth, logicalHeight);
+        var message = Messages.DynamicDisplayConfiguration(mode, Probe.Rotations);
+        ct.ThrowIfCancellationRequested();
+        lock (lifetime)
+        {
+            pendingDisplayRequests++;
+            lastDisplayRequest = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+        try { await io.Send("SetDisplayConfiguration", message, ct).ConfigureAwait(false); }
+        catch
+        {
+            TakeDisplayRequest();
+            throw;
+        }
+    }
+
+    private long? PendingDisplayRequest()
+    {
+        lock (lifetime) return pendingDisplayRequests > 0 ? lastDisplayRequest : null;
+    }
+
+    private void TakeDisplayRequest()
+    {
+        lock (lifetime)
+        {
+            if (pendingDisplayRequests > 0) pendingDisplayRequests--;
+        }
+    }
+
     /// <summary>Send an X11 keysym transition. Input may be sent concurrently with the reader.</summary>
     public ValueTask SendKeyAsync(uint keysym, bool down, CancellationToken ct = default)
     {
@@ -116,7 +164,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
     {
         EnsureReady();
-        ValidatePointerPosition(x, y, InputSize);
+        (x, y) = PointerPixels(x, y, InputMode);
         return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
     }
 
@@ -129,8 +177,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, bool refreshDragPosition, CancellationToken ct)
     {
         EnsureReady();
-        var bounds = InputSize;
-        ValidatePointerPosition(x, y, bounds);
+        var mode = InputMode;
+        (x, y) = PointerPixels(x, y, mode);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
         const PointerButtons scroll = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
             PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
@@ -139,7 +187,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         {
             // The Mac ignores the wheel when the same record also carries the left button.
             // Send the wheel on its own, then resume the held button once for the entire batch.
-            bool move = refreshDragPosition && (bounds.Width > 1 || bounds.Height > 1);
+            bool horizontal = mode.LogicalWidth > 1 && mode.RenderWidth > 1;
+            bool move = refreshDragPosition && (horizontal || (mode.LogicalHeight > 1 && mode.RenderHeight > 1));
             var dragScroll = new byte[checked(steps + (move ? 3 : 1))][];
             Array.Fill(dragScroll, Messages.PointerEvent(x, y, buttons & scroll), 0, steps);
             byte[] atPointer = Messages.PointerEvent(x, y, held);
@@ -149,8 +198,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
                 // A stationary drag needs fresh motion for the application to extend its
                 // selection into the scrolled content. Return to the user's exact position.
                 int adjacentX = x, adjacentY = y;
-                if (bounds.Width > 1) adjacentX += x < bounds.Width - 1 ? 1 : -1;
-                else adjacentY += y < bounds.Height - 1 ? 1 : -1;
+                if (horizontal) adjacentX = AdjacentPixel(x, mode.LogicalWidth, mode.RenderWidth);
+                else adjacentY = AdjacentPixel(y, mode.LogicalHeight, mode.RenderHeight);
                 dragScroll[steps + 1] = Messages.PointerEvent(adjacentX, adjacentY, held);
                 dragScroll[steps + 2] = atPointer;
             }
@@ -162,10 +211,20 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.SendBatch("PointerEvent", bodies, ct);
     }
 
-    private static void ValidatePointerPosition(int x, int y, (int Width, int Height) size)
+    private static (int X, int Y) PointerPixels(int x, int y, Messages.Mode mode)
     {
-        if ((uint)x >= size.Width) throw new ArgumentOutOfRangeException(nameof(x));
-        if ((uint)y >= size.Height) throw new ArgumentOutOfRangeException(nameof(y));
+        if ((uint)x >= mode.LogicalWidth) throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= mode.LogicalHeight) throw new ArgumentOutOfRangeException(nameof(y));
+        // screensharingd interprets RFB PointerEvent positions in backing pixels.
+        return ((int)((long)x * mode.RenderWidth / mode.LogicalWidth),
+            (int)((long)y * mode.RenderHeight / mode.LogicalHeight));
+    }
+
+    private static int AdjacentPixel(int pixel, int logicalLength, int backingLength)
+    {
+        // Move by at least one Mac point and one representable wire pixel.
+        int step = (backingLength + logicalLength - 1) / logicalLength;
+        return pixel + step < backingLength ? pixel + step : Math.Max(0, pixel - step);
     }
 
     /// <summary>Fetch the Mac's current pasteboard. The Mac sends no change notifications to

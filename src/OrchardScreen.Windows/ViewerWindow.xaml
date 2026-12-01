@@ -20,6 +20,7 @@
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE765;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
         <MenuFlyoutSeparator />
+        <ToggleMenuFlyoutItem x:Name="MatchItem" Text="Match window" Click="OnMatchWindow" />
         <RadioMenuFlyoutItem x:Name="FitItem" Text="Fit to window" GroupName="Scale" IsChecked="True" Click="OnScale" />
         <RadioMenuFlyoutItem x:Name="ActualItem" Text="Actual size" GroupName="Scale" Click="OnScale" />
         <MenuFlyoutSeparator />

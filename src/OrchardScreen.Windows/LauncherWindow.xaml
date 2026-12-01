@@ -130,11 +130,13 @@
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
             <StackPanel VerticalAlignment="Center">
               <TextBlock Text="Mac desktop size" />
-              <TextBlock Text="The Mac creates a desktop of this size for the session." Style="{StaticResource Description}" />
+              <TextBlock Text="Match the viewer window or choose a fixed desktop size." Style="{StaticResource Description}" />
             </StackPanel>
             <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
                       AutomationProperties.Name="Mac desktop size">
+              <ComboBoxItem Content="Match window" />
               <ComboBoxItem Content="1920 × 1080 (Full HD)" />
+              <ComboBoxItem Content="1920 × 1080 (Retina 2×)" />
               <ComboBoxItem Content="3840 × 2160 (4K)" />
             </ComboBox>
           </Grid>

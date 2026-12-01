@@ -11,7 +11,10 @@ public sealed partial class RfbSession
 {
     private long requested;
     private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
-    private bool resizing; // On the reader while it stops media for a resize whose requests it sends itself.
+    private int pendingDisplayRequests;
+    private long lastDisplayRequest;
+    private bool reofferRequested;
+    private DisplayLayout? offeredLayout; // Geometry associated with the most recent offer on the reader.
     private readonly byte[] headerScratch = new byte[16];
     private readonly byte[] pixelScratch = new byte[65536];
     private readonly byte[] compressedScratch = new byte[65536];
@@ -65,8 +68,9 @@ public sealed partial class RfbSession
         Count("message 0x00");
         Count("encoding 0x44f");
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
-        var mode = new Messages.Mode(options.LogicalWidth, options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
-        await io.Send("SetDisplayConfiguration", Messages.DisplayConfiguration(mode), ct);
+        await io.Send("SetDisplayConfiguration", options.DynamicResolution
+            ? Messages.DynamicDisplayConfiguration(InitialMode, Probe.Rotations)
+            : Messages.DisplayConfiguration(InitialMode), ct);
         await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
         if (format.Bits != wanted[4] || !format.Supported)
@@ -86,7 +90,15 @@ public sealed partial class RfbSession
         int type = Wire.U16(payload, 2);
         if (type == 2)
         {
-            media?.Answered(Stopwatch.GetTimestamp());
+            Count("media answer");
+            var answer = MediaAnswer.Parse(payload);
+            Report($"Media answer: video SSRC={answer?.VideoSsrc} canvas={answer?.CanvasSize}");
+            if (media is { State: MediaState.Negotiating } starting && offeredLayout is { } initial &&
+                answer?.CanvasSize is { } canvas)
+                starting.SetInitialLayout(inputLayout is { } confirmed && (confirmed.Width, confirmed.Height) == canvas
+                    ? confirmed : initial with { Width = canvas.Width, Height = canvas.Height });
+            media?.Answered(Stopwatch.GetTimestamp(), answer?.VideoSsrc);
+            await ReofferIfChanged(ct);
             return;
         }
         if (type != 1 || media is not null) return;
@@ -102,7 +114,7 @@ public sealed partial class RfbSession
             else
             {
                 var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
-                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14)); }
+                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14), PendingDisplayRequest); }
                 catch (SocketException error)
                 {
                     bindError = error.Message;
@@ -112,9 +124,15 @@ public sealed partial class RfbSession
             media = created;
             created.StateChanged += state =>
             {
-                if (state == MediaState.Failed && !disposed && !resizing) _ = ResumeFramebuffer();
+                if (state == MediaState.Failed && !disposed) _ = ResumeFramebuffer();
             };
-            if (created.State == MediaState.Negotiating) offer = created.CreateOffer();
+            if (created.State == MediaState.Negotiating)
+            {
+                if (inputLayout is { } layout) created.SetInitialLayout(layout);
+                offeredLayout = inputLayout ?? new(InitialMode.LogicalWidth, InitialMode.LogicalHeight,
+                    InitialMode.RenderWidth, InitialMode.RenderHeight, uint.MaxValue, 0, []);
+                offer = created.CreateOffer(Probe.ReuseOffer);
+            }
         }
         try
         {
@@ -135,6 +153,25 @@ public sealed partial class RfbSession
         {
             if (offer is not null) CryptographicOperations.ZeroMemory(offer);
         }
+    }
+
+    private async ValueTask ReofferIfChanged(CancellationToken ct)
+    {
+        if (media is not { State: MediaState.Active, ReofferPending: false } active ||
+            inputLayout is not { } layout || offeredLayout is not { } previous) return;
+        if (!reofferRequested && (layout.Width, layout.Height, layout.LogicalWidth, layout.LogicalHeight) ==
+            (previous.Width, previous.Height, previous.LogicalWidth, previous.LogicalHeight)) return;
+        var offer = active.BeginReoffer(layout, Probe.ReuseOffer);
+        if (offer is null) return;
+        offeredLayout = layout;
+        reofferRequested = false;
+        try
+        {
+            await io.Send("MediaStreamOptions", offer, ct);
+            active.OfferSent(Stopwatch.GetTimestamp());
+            Count("media re-offer");
+        }
+        finally { CryptographicOperations.ZeroMemory(offer); }
     }
 
     /// <summary>Back on the framebuffer path after media fails or stops. While 0x3f2 stays advertised the Mac
@@ -250,7 +287,7 @@ public sealed partial class RfbSession
         // afterwards, once it is known whether a full frame is still needed.
         // While video arrives over media, the Mac still pushes cursor and layout rectangles unasked,
         // as it does for the native client, so framebuffer requests stop.
-        bool pollAfter = media is not { State: MediaState.Active };
+        bool pollAfter = media is not { State: MediaState.Active or MediaState.Negotiating };
         bool early = Framebuffer.IsComplete && Probe.Poll && pollAfter;
         Task? next = early ? RequestUpdate(incremental: !Probe.Full, ct) : null;
         for (int i = 0; i < count; i++)
@@ -281,26 +318,27 @@ public sealed partial class RfbSession
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
                     var layout = Metadata.Layout(await Blob16(ct), area);
-                    if (layout.LogicalWidth > 0 && layout.LogicalHeight > 0) inputLayout = layout;
-                    bool resume = false;
+                    if (layout.LogicalWidth > 0 && layout.LogicalHeight > 0)
+                    {
+                        inputLayout = layout;
+                        if (media is { State: MediaState.Negotiating } starting)
+                            starting.SetInitialLayout(layout);
+                    }
                     if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
                     {
                         framebuffer = new(layout.Width, layout.Height);
                         regions.Clear();
-                        // The Mac stops video after a resize until it gets a new offer (§10.9), which
-                        // this client does not send yet. The requests below resume the framebuffer.
-                        if (media is { State: MediaState.Active } resized)
-                        {
-                            resizing = true;
-                            try { resized.Stop("The Mac's display size changed.", MediaEndReason.PictureSizeChanged); }
-                            finally { resizing = false; }
-                            resume = true;
-                        }
                     }
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
-                    if (resume) await io.Send("SetEncodings", Messages.SetEncodings(Encodings), ct);
                     await RearmFramebuffer(ct);
                     pollAfter = false;
+                    // Even a request the Mac clamps to the existing geometry restarts its AV streams.
+                    // An unsolicited same-size notification only rearms the cursor.
+                    bool requestedLayout = PendingDisplayRequest().HasValue;
+                    if (requestedLayout && media is { State: MediaState.Active })
+                        reofferRequested = true;
+                    await ReofferIfChanged(ct);
+                    if (requestedLayout) TakeDisplayRequest();
                     LayoutChanged?.Invoke(layout);
                     break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
@@ -331,7 +369,7 @@ public sealed partial class RfbSession
         long read = Stopwatch.GetTimestamp();
         if (next is not null) await next;
         // A layout or a media fallback rearms the Mac with its own full-frame request.
-        else if (pollAfter && Volatile.Read(ref resync) == 0 && media is not { State: MediaState.Active } &&
+        else if (pollAfter && Volatile.Read(ref resync) == 0 && media is not { State: MediaState.Active or MediaState.Negotiating } &&
             (Probe.Poll || !Framebuffer.IsComplete))
             await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
         long delivering = Stopwatch.GetTimestamp();

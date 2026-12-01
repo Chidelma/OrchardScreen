@@ -4,6 +4,8 @@ namespace OrchardScreen.Windows.Video;
 
 internal enum StripUpdate { Buffered, Published, FirstCanvas }
 
+internal sealed record DecodedStripBatch(int Generation, int CanvasHeight, List<StripPicture> Pictures);
+
 /// <summary>Groups a scrolling canvas by source timestamp. Partial updates remain immediate once
 /// the source stops sending the whole desktop. The renderer takes only published pictures.</summary>
 internal sealed class DecodedStripBuffer(int frameWidth, int frameHeight) : IDisposable
@@ -11,6 +13,7 @@ internal sealed class DecodedStripBuffer(int frameWidth, int frameHeight) : IDis
     private readonly Dictionary<int, StripPicture> pending = [], published = [];
     private readonly HashSet<int> seen = [];
     private int generation, required;
+    public int Height { get; private set; }
     private uint? timestamp;
     private bool initialized, groupWholeFrame;
 
@@ -30,8 +33,8 @@ internal sealed class DecodedStripBuffer(int frameWidth, int frameHeight) : IDis
         }
         if (required == 0)
         {
-            int height = CanvasHeight(frameWidth, frameHeight, strip.Picture.Width);
-            required = (height + strip.Picture.Height - 1) / strip.Picture.Height;
+            Height = CanvasHeight(frameWidth, frameHeight, strip.Picture.Width);
+            required = (Height + strip.Picture.Height - 1) / strip.Picture.Height;
         }
 
         var update = StripUpdate.Buffered;
@@ -112,6 +115,7 @@ internal sealed class DecodedStripBuffer(int frameWidth, int frameHeight) : IDis
         pending.Clear();
         seen.Clear();
         initialized = false;
+        required = Height = 0;
         timestamp = null;
         ReleaseAt = null;
     }

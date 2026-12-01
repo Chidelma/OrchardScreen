@@ -9,9 +9,8 @@ internal readonly struct FrameSourceSelection(object? framebufferBeforeVideo)
     public FrameSourceSelection FramebufferUpdated(object framebuffer, bool complete) =>
         complete && !ReferenceEquals(framebuffer, framebufferBeforeVideo) ? default : this;
 
-    public VideoCanvasUse SelectVideoCanvas(bool receivingVideo, bool complete, bool dimensionsChanged = false)
+    public VideoCanvasUse SelectVideoCanvas(bool receivingVideo, bool complete)
     {
-        if (dimensionsChanged) return VideoCanvasUse.Discard;
         if (complete && (receivingVideo || framebufferBeforeVideo is not null)) return VideoCanvasUse.Present;
         return receivingVideo ? VideoCanvasUse.Accumulate : VideoCanvasUse.Discard;
     }

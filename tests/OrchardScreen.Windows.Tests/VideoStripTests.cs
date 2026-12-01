@@ -157,8 +157,7 @@ public class VideoStripTests
         using var peer = new UdpClient(AddressFamily.InterNetwork);
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var framebuffer = new Framebuffer(64, 60);
-        using var feed = new VideoFeed(media, () => framebuffer, () =>
+        using var feed = new VideoFeed(media, (64, 60), () =>
         {
             var stats = media.TransportStats;
             if (stats.CompletedRecoveries == 1) restored.TrySetResult();
@@ -179,14 +178,10 @@ public class VideoStripTests
             }
         }
         var nals = FixtureNals();
-        byte[] Slice(int i, byte don)
-        {
-            var nal = nals[i + 3]; // VPS, SPS, PPS precede the four slices.
-            return [nal[0], nal[1], 0, don, .. nal.AsSpan(2)];
-        }
+        byte[] Slice(int i, byte don) => RtpSlice(nals, i, don);
         (byte Y, byte U, byte V)[] Pixels()
         {
-            var batch = feed.Take();
+            var batch = Assert.IsType<DecodedStripBatch>(feed.Take()).Pictures;
             try
             {
                 return batch.OrderBy(s => s.Strip).Select(s =>
@@ -196,14 +191,7 @@ public class VideoStripTests
             finally { foreach (var s in batch) s.Picture.Dispose(); }
         }
 
-        var parameters = new List<byte> { 0x60, 1, 0, 10 };
-        foreach (var nal in nals.Take(3))
-        {
-            parameters.Add((byte)(nal.Length >> 8));
-            parameters.Add((byte)nal.Length);
-            parameters.AddRange(nal);
-        }
-        await Send(0, 0, parameters.ToArray(), marker: false);
+        await Send(0, 0, RtpParameters(nals), marker: false);
         for (int i = 0; i < 4; i++) await Send(i, (ushort)(i == 0 ? 1 : 0), Slice(i, (byte)(10 + i)));
         await first.Task.WaitAsync(ct);
         Assert.Equal(Samples, Pixels());
@@ -219,7 +207,7 @@ public class VideoStripTests
         await Send(2, 1, Slice(1, 21));
         await Send(1, 4, Slice(2, 22));
         await WaitFeedback(p => p[1] == 204 && Wire.U32(p, 8) == 5 && Wire.U32(p, 12) == 22);
-        Assert.Empty(feed.Take());
+        Assert.Null(feed.Take());
         await Send(3, 1, Slice(3, 23));
         await restored.Task.WaitAsync(ct);
         Assert.Equal([Samples[0], Samples[2], Samples[1], Samples[3]], Pixels());
@@ -230,6 +218,95 @@ public class VideoStripTests
         Assert.Equal(0, result.MissingPackets);
         Assert.Equal(8, result.PictureAcksSent);
         Assert.Equal(MediaState.Active, media.State);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task ReofferKeepsTheOldCanvasUntilAllStripsOfTheNewSizeCanBePresented()
+    {
+        RequireFFmpeg();
+        var ct = TestContext.Current.CancellationToken;
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        using var published = new SemaphoreSlim(0);
+        using var feed = new VideoFeed(media, (64, 60), () => published.Release());
+        byte[] offer = media.CreateOffer();
+        uint source = 100;
+        var nals = FixtureNals();
+        media.Answered(Stopwatch.GetTimestamp(), source);
+        VideoCanvas? canvas = null;
+
+        byte[] Key(bool outgoing)
+        {
+            int start = 0x80 + Wire.U16(offer, 0x0a) + (outgoing ? 0 : 46);
+            return offer.AsSpan(start, 46).ToArray();
+        }
+        async Task Send(int strip)
+        {
+            if (strip == 0)
+                await peer.SendAsync(SrtpSender.Protect(Key(false), 0, 0, source, RtpParameters(nals)),
+                    media.LocalVideoEndPoint, ct);
+            byte[] slice = RtpSlice(nals, strip, (byte)(10 + strip));
+            await peer.SendAsync(SrtpSender.Protect(Key(false), (ushort)(strip == 0 ? 1 : 0), 0,
+                source + (uint)strip, slice, marker: true), media.LocalVideoEndPoint, ct);
+        }
+        async Task Upload()
+        {
+            await published.WaitAsync(ct);
+            var batch = Assert.IsType<DecodedStripBatch>(feed.Take());
+            try { Assert.True(VideoCanvas.Upload(gpu, batch, ref canvas)); }
+            finally { foreach (var strip in batch.Pictures) strip.Picture.Dispose(); }
+        }
+        byte[] Pixels()
+        {
+            Assert.NotNull(canvas);
+            var viewport = Viewport.Create(new(canvas.Width, canvas.Height, 1, 1),
+                canvas.Width, canvas.Height, ScaleMode.Actual, 0, 0);
+            return RenderTests.ReadPixels(gpu, viewport, target => gpu.DrawYuv(target, canvas, viewport));
+        }
+
+        try
+        {
+            for (int i = 0; i < 4; i++) await Send(i);
+            await Upload();
+            byte[] original = Pixels();
+            Assert.Equal((64, 60), (canvas!.Width, canvas.Height));
+            Assert.Equal((byte)16, original[0]);
+            Assert.Equal((byte)235, original[64 * 16 * 4]);
+
+            var layout = new DisplayLayout(48, 61, 96, 122, uint.MaxValue, 0, []);
+            offer = Assert.IsType<byte[]>(media.BeginReoffer(layout));
+            nals = FixtureNals("strips444-96x32.h265");
+            source = 200;
+            media.Answered(Stopwatch.GetTimestamp(), source);
+            using var feedback = new SrtpReceiver(Key(true));
+            for (int i = 0; i < 3; i++) await Send(i);
+            // Wait until the new decoder has acknowledged the third strip.
+            while (true)
+            {
+                byte[] wire = (await peer.ReceiveAsync(ct)).Buffer;
+                var packet = feedback.UnprotectRtcp(wire);
+                if (packet is { Length: >= 16 } && packet[1] == 204 && Wire.U32(packet, 12) == 12) break;
+            }
+            Assert.Null(feed.Take());
+            Assert.Equal(original, Pixels());
+
+            await Send(3);
+            await Upload();
+            Assert.Equal((96, 122), (canvas.Width, canvas.Height));
+            var next = Pixels();
+            for (int y = 0; y < canvas.Height; y++)
+            {
+                byte luma = (byte)(64 + (y / 32) * 40);
+                for (int x = 0; x < canvas.Width; x++)
+                {
+                    int p = (y * canvas.Width + x) * 4;
+                    Assert.Equal(new byte[] { luma, luma, luma, 255 }, next.AsSpan(p, 4).ToArray());
+                }
+            }
+            Assert.Equal(MediaState.Active, media.State);
+        }
+        finally { canvas?.Dispose(); }
     }
 
     [Fact]
@@ -335,9 +412,27 @@ public class VideoStripTests
                 $"Expected opaque black at pixel {i / 4}.");
     }
 
-    private static List<byte[]> FixtureNals()
+    private static byte[] RtpParameters(List<byte[]> nals)
     {
-        var data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", "strips444.h265"));
+        var parameters = new List<byte> { 0x60, 1, 0, 10 };
+        foreach (var nal in nals.Take(3))
+        {
+            parameters.Add((byte)(nal.Length >> 8));
+            parameters.Add((byte)nal.Length);
+            parameters.AddRange(nal);
+        }
+        return parameters.ToArray();
+    }
+
+    private static byte[] RtpSlice(List<byte[]> nals, int strip, byte don)
+    {
+        var nal = nals[strip + 3]; // VPS, SPS, PPS precede the four slices.
+        return [nal[0], nal[1], 0, don, .. nal.AsSpan(2)];
+    }
+
+    private static List<byte[]> FixtureNals(string file = "strips444.h265")
+    {
+        var data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", file));
         var nals = new List<byte[]>();
         int offset = -1;
         for (int i = 0; i + 4 < data.Length; i++)

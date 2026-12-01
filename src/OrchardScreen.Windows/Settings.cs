@@ -6,19 +6,26 @@ using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Windows;
 
-public enum DesktopResolution { FullHd, UltraHd }
+public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x }
 
 /// <summary>Viewer preferences shared by every Mac.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
     ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true, bool PerfLog = false,
     PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SessionMetrics = true,
-    DesktopResolution Resolution = DesktopResolution.FullHd)
+    DesktopResolution Resolution = DesktopResolution.MatchWindow)
 {
-    internal ConnectionOptions CreateConnectionOptions(SavedHost host)
+    internal DesktopSize InitialSize(DesktopSize? window) => Resolution switch
     {
-        var (width, height) = Resolution == DesktopResolution.UltraHd ? (3840, 2160) : (1920, 1080);
-        return new(host.Host, host.User, host.Port, width, height, Depth: Depth, Media: Video);
-    }
+        DesktopResolution.MatchWindow when window is { } size => size,
+        DesktopResolution.UltraHd => new(3840, 2160, 3840, 2160),
+        DesktopResolution.Retina2x => new(3840, 2160, 1920, 1080),
+        _ => new(1920, 1080, 1920, 1080),
+    };
+
+    internal ConnectionOptions CreateConnectionOptions(SavedHost host, DesktopSize size, bool matchWindow) =>
+        new(host.Host, host.User, host.Port, size.LogicalWidth, size.LogicalHeight, Depth: Depth, Media: Video,
+            RenderWidth: size.RenderWidth, RenderHeight: size.RenderHeight,
+            DynamicResolution: matchWindow || size.RenderWidth != size.LogicalWidth || size.RenderHeight != size.LogicalHeight);
 }
 
 [JsonSerializable(typeof(Settings))]

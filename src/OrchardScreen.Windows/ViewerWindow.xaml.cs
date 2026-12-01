@@ -16,29 +16,71 @@ using OrchardScreen.Windows.Rendering;
 
 namespace OrchardScreen.Windows;
 
+// Before connecting, choose the viewer's initial client area on the launcher's monitor.
+// The handshake and the new window use the same physical viewport.
+internal readonly record struct ViewerPlacement(int X, int Y, int Width, int Height, double Dpi)
+{
+    internal int ViewHeight => Math.Max(1, Height - (int)Math.Ceiling(32 * Dpi));
+    internal DesktopSize? Desktop => DesktopSize.Match(Width / Dpi, ViewHeight / Dpi, Dpi, Dpi);
+
+    internal static ViewerPlacement ForWindow(Window owner)
+    {
+        var area = DisplayArea.GetFromWindowId(owner.AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        double dpi = NativeWindow.Scale(owner);
+        int width = (int)(area.Width * 0.9), height = (int)(area.Height * 0.9);
+        return new(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2,
+            width, height, dpi);
+    }
+}
+
 /// <summary>One Mac. The window holds only the remote screen; commands live in the title bar menu,
 /// or in full screen in a bar that appears when the pointer rests at the top centre.</summary>
 public sealed partial class ViewerWindow : Window
 {
     private readonly SavedHost host;
-    private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer;
+    private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer, resizeTimer;
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
     private SessionAudio? audio;
-    private bool signInNeeded, keyboardReleased, active;
+    private WindowResolution resolution;
+    private RfbSession? displaySession;
+    private Action? detachDisplayEvents;
+    private bool signInNeeded, keyboardReleased, active, placingWindow;
 
     internal SavedHost Host => host;
 
-    internal ViewerWindow(RfbSession session, SavedHost host, Settings settings)
+    internal ViewerWindow(RfbSession session, SavedHost host, Settings settings, DesktopSize desktop, ViewerPlacement? placement)
     {
         connection = new(session);
+        resolution = new(desktop);
         this.host = host;
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(ViewerTitleBar);
         Title = ViewerTitleBar.Title = FullScreenTitle.Text = host.DisplayName;
         ViewerTitleBar.Subtitle = host.Login;
-        FitToMac(session.Framebuffer.Width, session.Framebuffer.Height);
+        MatchItem.IsChecked = settings.Resolution == DesktopResolution.MatchWindow;
+        if (placement is { } initial)
+        {
+            placingWindow = true;
+            AppWindow.MoveAndResize(new(initial.X, initial.Y, initial.Width, initial.Height));
+            void FirstLayout(object sender, RoutedEventArgs args)
+            {
+                Remote.Loaded -= FirstLayout;
+                var outer = AppWindow.Size;
+                var viewport = Remote.WindowViewport;
+                if (viewport.Width > 0 && viewport.Height > 0)
+                {
+                    // Extended title bars change the usable area. Measure it before matching the Mac.
+                    var next = viewport.WindowForViewport(outer.Width, outer.Height, initial.Width, initial.ViewHeight);
+                    if (next != (outer.Width, outer.Height)) AppWindow.Resize(new(next.Width, next.Height));
+                }
+                placingWindow = false;
+                ScheduleResize();
+            }
+            Remote.Loaded += FirstLayout;
+        }
+        else FitToMac(desktop.RenderWidth, desktop.RenderHeight);
 
         revealTimer = Timer(400, () => FullScreenBar.Visibility = Visibility.Visible);
         hideTimer = Timer(250, () =>
@@ -48,7 +90,13 @@ public sealed partial class ViewerWindow : Window
             BarHint.Visibility = Visibility.Collapsed;
         });
         noticeTimer = Timer(2500, () => Notice.Visibility = Visibility.Collapsed);
+        resizeTimer = Timer(275, () =>
+        {
+            resolution.Desired = WindowDesktop();
+            SendResize();
+        });
         AppWindow.Changed += OnAppWindowChanged;
+        Remote.ViewportChanged += ScheduleResize;
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnPointerMoved), handledEventsToo: true);
 
         Remote.ScaleMode = settings.Scale;
@@ -98,7 +146,7 @@ public sealed partial class ViewerWindow : Window
         AppWindow.ResizeClient(new((int)(width * scale), (int)(height * scale) + titleBar));
     }
 
-    internal void Start(RfbSession session, Settings settings)
+    internal void Start(RfbSession session, Settings settings, DesktopSize desktop)
     {
         void Dispatch(Action update) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -111,6 +159,7 @@ public sealed partial class ViewerWindow : Window
         SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, SettingsStore.MetricsFolder,
             error => Dispatch(() => ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4))) : null;
         Remote.Attach(session, CreateLog, CreateMetrics);
+        AttachDisplay(session, desktop);
         audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)));
         clipboard.Attach(session);
         FocusRemote();
@@ -128,6 +177,75 @@ public sealed partial class ViewerWindow : Window
         });
     }
 
+    private DesktopSize? WindowDesktop() =>
+        AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } ? null : Remote.WindowDesktop;
+
+    private void ScheduleResize()
+    {
+        resizeTimer.Stop();
+        resolution.Desired = null;
+        if (!placingWindow && MatchItem.IsChecked && displaySession is not null) resizeTimer.Start();
+    }
+
+    private void AttachDisplay(RfbSession session, DesktopSize desktop)
+    {
+        displaySession = session;
+        resolution = new(desktop);
+        if (session.Layout is { } initial) resolution.Confirm(DesktopSize.From(initial));
+        void Dispatch(Action action) => DispatcherQueue.TryEnqueue(() => { if (session == displaySession) action(); });
+        void LayoutChanged(DisplayLayout layout) => Dispatch(() =>
+        {
+            resolution.Confirm(DesktopSize.From(layout));
+            SendResize();
+        });
+        MediaSession? observed = null;
+        void StateChanged(MediaState state) => Dispatch(SendResize);
+        void MediaStarted(MediaSession media) => Dispatch(() =>
+        {
+            observed = media;
+            media.StateChanged += StateChanged;
+            SendResize();
+        });
+        session.LayoutChanged += LayoutChanged;
+        session.MediaStarted += MediaStarted;
+        if (session.Media is { } media) MediaStarted(media);
+        detachDisplayEvents = () =>
+        {
+            session.LayoutChanged -= LayoutChanged;
+            session.MediaStarted -= MediaStarted;
+            if (observed is not null) observed.StateChanged -= StateChanged;
+        };
+        ScheduleResize();
+    }
+
+    private void DetachDisplay()
+    {
+        resizeTimer.Stop();
+        if (displaySession?.Layout is { } last) resolution.Confirm(DesktopSize.From(last));
+        displaySession = null;
+        detachDisplayEvents?.Invoke();
+        detachDisplayEvents = null;
+    }
+
+    private async void SendResize()
+    {
+        if (!MatchItem.IsChecked || displaySession is not { } session) return;
+        bool mediaBusy = session.Media is { State: MediaState.Negotiating } or { ReofferPending: true };
+        if (resolution.TakeRequest(mediaBusy) is not { } size) return;
+        try
+        {
+            await session.SetDisplaySizeAsync(size.RenderWidth, size.RenderHeight,
+                size.LogicalWidth, size.LogicalHeight, connection.Stopping);
+        }
+        catch (Exception error)
+        {
+            if (displaySession == session && !connection.Stopping.IsCancellationRequested)
+                ShowEnded(Errors.DescribeEnded(error, host), signIn: false);
+        }
+    }
+
+    private void OnMatchWindow(object sender, RoutedEventArgs e) => ScheduleResize();
+
     private async Task StopAsync()
     {
         try
@@ -135,6 +253,8 @@ public sealed partial class ViewerWindow : Window
             using var listener = clipboard;
             audio?.Stop();
             AppWindow.Changed -= OnAppWindowChanged;
+            Remote.ViewportChanged -= ScheduleResize;
+            DetachDisplay();
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
@@ -158,6 +278,7 @@ public sealed partial class ViewerWindow : Window
 
     private void ShowEnded(string detail, bool signIn)
     {
+        DetachDisplay();
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();
         clipboard.Detach();
@@ -197,12 +318,14 @@ public sealed partial class ViewerWindow : Window
             await DetachAudioAsync();
             if (connection.Stopping.IsCancellationRequested) return;
             var settings = SettingsStore.Load();
-            var next = new RfbSession(settings.CreateConnectionOptions(host));
+            bool match = MatchItem.IsChecked;
+            var desktop = match ? WindowDesktop() ?? resolution.Current : resolution.Current;
+            var next = new RfbSession(settings.CreateConnectionOptions(host, desktop, match));
             await connection.ReconnectAsync(next, ct => next.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 session =>
                 {
                     EndedOverlay.Visibility = Visibility.Collapsed;
-                    Start(session, SettingsStore.Load());
+                    Start(session, settings, desktop);
                 });
         }
         catch (Exception error)
@@ -347,6 +470,7 @@ public sealed partial class ViewerWindow : Window
     private void OnAppWindowChanged(AppWindow window, AppWindowChangedEventArgs args)
     {
         if (args.DidPresenterChange) UpdateFullScreenControls();
+        if (args.DidSizeChange || args.DidPresenterChange) ScheduleResize();
     }
 
     private void UpdateFullScreenControls()

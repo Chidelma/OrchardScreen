@@ -18,6 +18,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data/eld-stereo.bin" />
-    <None Update="Data/strips444.h265" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Data/strips444*.h265" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

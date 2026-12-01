@@ -1,5 +1,6 @@
 using System.Text.Json;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Windows.Tests;
 
@@ -8,22 +9,32 @@ public class ResolutionSettingsTests
     private static readonly SavedHost Host = new("mac", 5901, "user", DateTimeOffset.UnixEpoch);
 
     [Fact]
-    public void ExistingSettingsRequest1080pAndKeepTheConfiguredTransportAndColorDepth()
+    public void SettingsWithoutAnExplicitDesktopSizeMatchTheWindowAndKeepTransportPreferences()
     {
         const string json = """{"Depth":"Bits16","Video":false}""";
         var settings = JsonSerializer.Deserialize(json, SettingsJson.Default.Settings)!;
 
-        Assert.Equal(DesktopResolution.FullHd, settings.Resolution);
-        Assert.Equal(new ConnectionOptions("mac", "user", 5901, 1920, 1080, Depth: PixelDepth.Bits16, Media: false),
-            settings.CreateConnectionOptions(Host));
+        Assert.Equal(DesktopResolution.MatchWindow, settings.Resolution);
+        var window = new DesktopSize(3144, 1792, 1572, 896);
+        Assert.Equal(window, settings.InitialSize(window));
+        Assert.Equal(new ConnectionOptions("mac", "user", 5901, 1572, 896, Depth: PixelDepth.Bits16, Media: false,
+            RenderWidth: 3144, RenderHeight: 1792, DynamicResolution: true),
+            settings.CreateConnectionOptions(Host, window, matchWindow: true));
     }
 
-    [Fact]
-    public void Saved4kSelectionRequests3840By2160OnTheNextConnection()
+    [Theory]
+    [InlineData("\"FullHd\"", 1920, 1080, 1920, 1080)]
+    [InlineData("0", 1920, 1080, 1920, 1080)]
+    [InlineData("\"UltraHd\"", 3840, 2160, 3840, 2160)]
+    [InlineData("1", 3840, 2160, 3840, 2160)]
+    [InlineData("\"Retina2x\"", 3840, 2160, 1920, 1080)]
+    public void FixedPresetsKeepTheirBackingAndLogicalSizes(string value, int rw, int rh, int lw, int lh)
     {
-        var json = JsonSerializer.Serialize(new Settings(Resolution: DesktopResolution.UltraHd), SettingsJson.Default.Settings);
-        var settings = JsonSerializer.Deserialize(json, SettingsJson.Default.Settings)!;
-
-        Assert.Equal(new ConnectionOptions("mac", "user", 5901, 3840, 2160, Media: true), settings.CreateConnectionOptions(Host));
+        var settings = JsonSerializer.Deserialize($"{{\"Resolution\":{value}}}", SettingsJson.Default.Settings)!;
+        var size = settings.InitialSize(new(800, 600, 800, 600));
+        Assert.Equal(new DesktopSize(rw, rh, lw, lh), size);
+        var options = settings.CreateConnectionOptions(Host, size, matchWindow: false);
+        Assert.Equal((rw, rh, lw, lh), (options.RenderWidth!.Value, options.RenderHeight!.Value,
+            options.LogicalWidth, options.LogicalHeight));
     }
 }

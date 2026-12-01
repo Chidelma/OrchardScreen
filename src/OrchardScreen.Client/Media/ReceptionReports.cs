@@ -10,6 +10,7 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
     private const int MaxBlocks = 31;
     private readonly Dictionary<uint, Source> sources = [];
     private readonly byte[] name = System.Text.Encoding.UTF8.GetBytes(cname);
+    private long priorReceived, priorExpected;
     internal long ReceivedBytes { get; private set; }
     internal long ReorderedPackets { get; private set; }
     internal long? LastPacketTimestamp { get; private set; }
@@ -26,7 +27,16 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
         internal long SenderReportArrived;
     }
 
-    internal uint Ssrc => ssrc;
+    internal uint Ssrc { get; private set; } = ssrc;
+
+    internal void StartStream(uint sender)
+    {
+        // The next wire report describes only the new sources. UI counters span the TCP session.
+        var previous = Totals();
+        (priorReceived, priorExpected) = (previous.Received, previous.Expected);
+        Ssrc = sender;
+        sources.Clear();
+    }
 
     /// <summary>One accepted RTP packet: its SRTP index (ROC || seq), RTP timestamp and arrival in Stopwatch ticks.</summary>
     internal void Packet(uint source, ulong index, uint timestamp, long arrived, int wireBytes)
@@ -54,7 +64,7 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
 
     internal (long Received, long Expected, double? MaxJitterMs) Totals()
     {
-        long received = 0, expected = 0;
+        long received = priorReceived, expected = priorExpected;
         double? maxJitter = null;
         foreach (var source in sources.Values)
         {
@@ -92,7 +102,7 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
         packet[0] = (byte)(0x80 | sources.Count);
         packet[1] = 201;
         Wire.Put16(packet, 2, rr / 4 - 1);
-        Wire.Put32(packet, 4, ssrc);
+        Wire.Put32(packet, 4, Ssrc);
         int p = 8;
         foreach (var (source, s) in sources)
         {
@@ -119,7 +129,7 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
         packet[p] = 0x81;
         packet[p + 1] = 202;
         Wire.Put16(packet, p + 2, sdes / 4 - 1);
-        Wire.Put32(packet, p + 4, ssrc);
+        Wire.Put32(packet, p + 4, Ssrc);
         packet[p + 8] = 1; // CNAME
         packet[p + 9] = (byte)name.Length;
         name.CopyTo(packet, p + 10);

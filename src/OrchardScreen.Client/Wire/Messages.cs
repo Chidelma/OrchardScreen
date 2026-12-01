@@ -14,7 +14,27 @@ internal static class Messages
     internal static byte[] Encryption1 => [0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1];
     internal static byte[] Encryption2 => [0x12, 0, 0, 2, 0, 1, 0, 0];
 
-    internal readonly record struct Mode(int RenderWidth, int RenderHeight, int LogicalWidth, int LogicalHeight);
+    internal readonly record struct Mode(int RenderWidth, int RenderHeight, int LogicalWidth, int LogicalHeight)
+    {
+        internal void Validate()
+        {
+            if (LogicalWidth is < 1 or > 65535 || LogicalHeight is < 1 or > 65535 ||
+                RenderWidth is < 1 or > 65535 || RenderHeight is < 1 or > 65535)
+                throw new ArgumentOutOfRangeException(nameof(Mode), "Logical and render dimensions must be in 1..65535.");
+        }
+    }
+
+    internal static byte[] DynamicDisplayConfiguration(Mode mode, uint rotations = 0)
+    {
+        byte[] message = DisplayConfiguration(mode);
+        var descriptor = message.AsSpan(12);
+        Wire.Put32(descriptor, 0x7a, 1);
+        Wire.Put32(descriptor, 0x7e, 4);
+        Wire.Put32(descriptor, 0x8a, (uint)Math.Max(3840, mode.RenderWidth));
+        Wire.Put32(descriptor, 0x8e, (uint)Math.Max(2160, mode.RenderHeight));
+        Wire.Put32(descriptor, 0x96, rotations);
+        return message;
+    }
 
     internal static byte[] DisplayConfiguration(params Mode[] modes)
     {
@@ -35,6 +55,7 @@ internal static class Messages
         var entry = descriptor[0x9c..];
         foreach (var mode in modes)
         {
+            mode.Validate();
             Wire.Put32(entry, 0, (uint)mode.RenderWidth);
             Wire.Put32(entry, 4, (uint)mode.RenderHeight);
             Wire.Put32(entry, 8, (uint)mode.LogicalWidth);
@@ -46,7 +67,8 @@ internal static class Messages
     }
 
     // RFC 6143 §7.5.2: in order of preference.
-    internal static readonly int[] Encodings = [1, 6, 0, 0x44f, 0x450, 0x451, 0x453, 0x455, 0x456];
+    // This Mac sends AppleDisplayLayout only when both 0x44d and 0x451 are advertised.
+    internal static readonly int[] Encodings = [1, 6, 0, 0x44d, 0x44f, 0x450, 0x451, 0x453, 0x455, 0x456];
 
     internal static byte[] SetEncodings(int[]? replacement = null)
     {

@@ -55,6 +55,13 @@ public sealed partial class RemoteView : UserControl
     private WheelAccumulator wheelX, wheelY;
 
     public event EventHandler<LocalCommand>? LocalCommand;
+    internal event Action? ViewportChanged;
+
+    // Scrollbars in Actual size change the panel's dimensions. Match the entire remote view.
+    internal DesktopSize? WindowDesktop => DesktopSize.Match(ActualWidth, ActualHeight,
+        panel.CompositionScaleX, panel.CompositionScaleY);
+    internal SurfaceSize WindowViewport => SurfaceSize.FromDips(ActualWidth, ActualHeight,
+        panel.CompositionScaleX, panel.CompositionScaleY);
 
     public ScaleMode ScaleMode
     {
@@ -111,8 +118,9 @@ public sealed partial class RemoteView : UserControl
         horizontal.ValueChanged += (_, _) => UpdateView();
         vertical.ValueChanged += (_, _) => UpdateView();
         panel.SizeChanged += (_, _) => UpdateView();
-        panel.CompositionScaleChanged += (_, _) => UpdateView();
-        Loaded += (_, _) => { SetupKeyboard(); UpdateView(); };
+        SizeChanged += (_, _) => ViewportChanged?.Invoke();
+        panel.CompositionScaleChanged += (_, _) => { UpdateView(); ViewportChanged?.Invoke(); };
+        Loaded += (_, _) => { SetupKeyboard(); UpdateView(); ViewportChanged?.Invoke(); };
         Unloaded += (_, _) => Detach();
         GotFocus += (_, _) => UpdateFocus();
         LostFocus += (_, _) => UpdateFocus();
