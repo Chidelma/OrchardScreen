@@ -89,8 +89,11 @@ internal static class MetricsReport
             }
             if (last.ExpectedPackets is > 0 && last.MissingPackets is long missing)
                 Line($"  HEVC SRTP: peak {videoPeak:F2} Mbit/s, latest gaps {missing}/{last.ExpectedPackets} ({100.0 * missing / last.ExpectedPackets:F3}%), reordered {last.ReorderedPackets}");
-            if (last.RecoveryAttempts is > 0)
-                Line($"  HEVC recovery: {last.CompletedRecoveries}/{last.RecoveryAttempts} completed, {last.RefreshRequestsSent} keyframe requests sent");
+            if (last.RecoveryAttempts is > 0 || last.VideoOverflows is > 0)
+            {
+                string overflows = last.VideoOverflows is > 0 ? $", {last.VideoOverflows} queue overflows" : "";
+                Line($"  HEVC recovery: {last.CompletedRecoveries ?? 0}/{last.RecoveryAttempts ?? 0} completed, {last.RefreshRequestsSent ?? 0} keyframe requests sent{overflows}");
+            }
             if (peakHevcFps is double fps)
                 Line($"  Peak HEVC presentation rate {fps:F2} frames/s across complete intervals");
             if (slowestPresent is { } slow)

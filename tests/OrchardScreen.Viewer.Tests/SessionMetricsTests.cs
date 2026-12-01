@@ -89,7 +89,7 @@ public class SessionMetricsTests
         var sample = metrics.TakeSample(controlOnly with { RtcpReceived = 3, RecoveryAttempts = 1, RefreshRequestsSent = 1 }, MediaState.Failed,
             MediaEndReason.FirstPictureTimeout, default(MediaStats) with
             {
-                AuthFailures = 2, AudioReceiveErrors = 1, AudioSocketReopens = 1,
+                AuthFailures = 2, Overflows = 3, AudioReceiveErrors = 1, AudioSocketReopens = 1,
                 LastAudioSocketError = System.Net.Sockets.SocketError.OperationAborted,
             }, final: false);
         Assert.Null(sample.VideoMbps);
@@ -101,6 +101,7 @@ public class SessionMetricsTests
         Assert.Equal(1, sample.RefreshRequestsSent);
         Assert.Equal(0, sample.CompletedRecoveries);
         Assert.Equal(2, sample.AuthFailures);
+        Assert.Equal(3, sample.VideoOverflows);
         Assert.Equal(1, sample.AudioReceiveErrors);
         Assert.Equal(1, sample.AudioSocketReopens);
         Assert.Equal((int)System.Net.Sockets.SocketError.OperationAborted, sample.LastAudioSocketError);

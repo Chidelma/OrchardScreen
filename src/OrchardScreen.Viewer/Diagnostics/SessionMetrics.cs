@@ -147,7 +147,7 @@ internal sealed class SessionMetrics : IDisposable
             LastHevcCanvasWidth: canvas?.Width, LastHevcCanvasHeight: canvas?.Height,
             InputWidth: input.Width, InputHeight: input.Height,
             AudioReceiveErrors: stats?.AudioReceiveErrors, AudioSocketReopens: stats?.AudioSocketReopens,
-            LastAudioSocketError: (int?)stats?.LastAudioSocketError);
+            LastAudioSocketError: (int?)stats?.LastAudioSocketError, VideoOverflows: stats?.Overflows);
         previous = now;
         previousBytes = videoBytes;
         return row;

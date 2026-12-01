@@ -23,8 +23,8 @@ public sealed class MediaSession : IDisposable
     private const int VideoReceiveTimeoutMs = 5;
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(10);
     private static readonly int AudioReceiveTimeoutMs = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
-    private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(
-        new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    // One decoder reads pictures. On overflow the UDP publisher also drains invalidated pictures.
+    private readonly Channel<VideoAccessUnit> video = Channel.CreateBounded<VideoAccessUnit>(64);
     // A slow output device must not block the UDP reader or accumulate stale audio.
     private readonly Channel<AudioPacket> audio = Channel.CreateBounded<AudioPacket>(
         new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
@@ -72,8 +72,8 @@ public sealed class MediaSession : IDisposable
     public event Action<MediaState>? StateChanged;
     /// <summary>Raised on the receive thread when the incoming stream needs a new decoding reference.</summary>
     public event Action? PictureLost;
-    /// <summary>Complete pictures in decoding order. One consumer reads this 64-picture channel.
-    /// A full channel fails the session and completes the channel with an error.</summary>
+    /// <summary>Complete pictures in decoding order for one consumer. If its 64-picture queue fills,
+    /// the receiver discards the backlog and restarts on a new generation's base-strip IDR.</summary>
     public ChannelReader<VideoAccessUnit> Video => video.Reader;
     public ChannelReader<AudioPacket> Audio => audio.Reader;
     /// <summary>Authenticated video RTCP datagrams received from the Mac and feedback datagrams sent to it.</summary>
@@ -512,7 +512,7 @@ public sealed class MediaSession : IDisposable
                             hevc = plain;
                         }
                     }
-                    result = pictures.Receive(hevc, index, now, video.Writer);
+                    result = pictures.Receive(hevc, index, now, video);
                 }
                 if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
                 if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
@@ -525,11 +525,6 @@ public sealed class MediaSession : IDisposable
                     rateReported = now;
                     if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate, rate: rateFeedback);
                 }
-            }
-            if (result.EndReason == MediaEndReason.ChannelFull)
-            {
-                Fail(new IOException("The media video channel is full."), MediaEndReason.ChannelFull);
-                return;
             }
             if (result.PictureLost) PictureLost?.Invoke();
             if (result.EndReason == MediaEndReason.RecoveryTimeout)
@@ -560,6 +555,12 @@ public sealed class MediaSession : IDisposable
     {
         lock (statsLock)
             if (state == MediaState.Active) pictures.ConfirmCanvas(generation);
+    }
+
+    // A capture-only consumer can resume its Annex B stream as soon as it consumes the new base IDR.
+    internal void ConfirmCapturedPicture(VideoAccessUnit unit)
+    {
+        if (unit is { Strip: 0, Irap: true }) ConfirmVideoCanvas(unit.Generation);
     }
 
     /// <summary>Acknowledges a successfully decoded strip, including when a newer strip supersedes it

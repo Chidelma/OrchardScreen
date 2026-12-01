@@ -27,6 +27,12 @@ FFmpeg 9.1 on the Windows test machine (i7-13700H, RTX 4060 Laptop with driver 5
 
 The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. A CLI probe on Windows over Tailscale received every packet with no firewall change, running as `dotnet.exe`.
 
+## Queue overflow and recovery
+
+The receiver accepts 64 pending strip access units. If the next write fails, it counts one overflow, advances the decoder generation, drains the old queue and requests a base-strip IDR. The UDP publisher is the only writer. It drains synchronously before it can publish a new-generation unit. An old picture already taken by the decoder can finish, but its acknowledgement and canvas confirmation are generation-checked.
+
+The viewer keeps the last complete canvas until every visible strip in the new generation has decoded. FIR requests are limited to one per second during an unfinished recovery. A second overflow while recovering can invalidate another generation, but the three-second deadline still runs from the first loss. Once the viewer confirms a complete canvas, a later independent overflow starts a fresh deadline. An unfinished recovery ends with `RecoveryTimeout` and RFB resumes on the same connection. The capture-only CLI confirms once it has consumed the new base IDR.
+
 ## Display scaling
 
 In a live 4K session the Mac reported a 3840×2160-point virtual display at 60 Hz with a scale factor of 1. Windows presented a 3840×2160 HEVC canvas and the RFB framebuffer was 1920×1080. In Actual size, the video pixel at (1566, 694) maps to the Mac point (1566, 694). On a 1920×1080-point Retina desktop, the same pixel in a 4K canvas maps to (783, 347).
@@ -83,7 +89,7 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 | First HEVC frame | Keep showing RFB until every visible strip has decoded. If the first canvas is incomplete five seconds after the answer, request a refresh when video packets have arrived, or return directly to RFB when none arrived | On a static desktop the last initial strip can be lost without a later packet revealing the gap |
 | Reordered fragments | Deliver contiguous RTP immediately. Buffer a sequence gap for up to 10 ms per SSRC within the SRTP replay window. If the base strip’s final FU and RTP marker arrive while its picture still lacks a fragment, send a FIR during that window (at most once per second) | A late fragment can still complete the picture in the current decoder generation. A confirmed gap can reuse the FIR already sent for that picture |
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
-| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization, channel overflow or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
+| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
 
 From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless).
 

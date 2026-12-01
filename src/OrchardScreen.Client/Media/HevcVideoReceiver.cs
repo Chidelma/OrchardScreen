@@ -127,7 +127,7 @@ internal sealed class HevcVideoReceiver
         return true;
     }
 
-    internal VideoReceiveResult Receive(ReadOnlyMemory<byte> video, ulong index, long now, ChannelWriter<VideoAccessUnit> output)
+    internal VideoReceiveResult Receive(ReadOnlyMemory<byte> video, ulong index, long now, Channel<VideoAccessUnit> output)
     {
         int previousGeneration = Generation;
         ulong? behindGap = null;
@@ -197,11 +197,10 @@ internal sealed class HevcVideoReceiver
         if (RecoveryStarted is long started && Stopwatch.GetElapsedTime(started, now) >= RecoveryDeadline)
             end = MediaEndReason.RecoveryTimeout;
         bool refresh = end != MediaEndReason.RecoveryTimeout && RefreshDue(now);
-        if (Overflows != 0) end = MediaEndReason.ChannelFull;
         return new(Generation, Generation != previousGeneration, refresh, end);
     }
 
-    private void Publish(long now, ChannelWriter<VideoAccessUnit> output, long skippedBefore)
+    private void Publish(long now, Channel<VideoAccessUnit> output, long skippedBefore)
     {
         int first = 0;
         if (skippedBefore != Order.Skipped)
@@ -235,7 +234,14 @@ internal sealed class HevcVideoReceiver
                 if (!picture.Irap || picture.Strip != 0) continue;
                 waitingForIdr = awaitingNewStream = false;
             }
-            if (!output.TryWrite(picture)) { Overflows++; break; }
+            if (!output.Writer.TryWrite(picture))
+            {
+                Overflows++;
+                LoseReference(now);
+                // Publication is serialized. Everything still queued belongs to an older generation.
+                while (output.Reader.TryRead(out _)) { }
+                break;
+            }
             AccessUnits++;
         }
         ordered.Clear();

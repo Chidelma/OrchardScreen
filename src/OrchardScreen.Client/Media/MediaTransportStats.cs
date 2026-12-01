@@ -16,7 +16,7 @@ public readonly record struct MediaTransportStats(
 
 public enum MediaEndReason
 {
-    NoPorts, BindFailed, NegotiationTimeout, FirstPictureTimeout, ChannelFull, ReceiveFailed,
+    NoPorts, BindFailed, NegotiationTimeout, FirstPictureTimeout, ReceiveFailed,
     PictureLost, DecodeFailed, DecoderUnavailable, PictureSizeChanged, GraphicsDeviceReset,
     Stopped, Disposed, RecoveryTimeout
 }

@@ -68,4 +68,20 @@ public class MetricsReportTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void ReportsQueueOverflows()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """
+                {"schema":1,"sessionId":"11112233-4455-6677-8899-aabbccddeeff","utc":"2026-01-01T00:00:02Z","path":"hevc","recoveryAttempts":2,"completedRecoveries":2,"refreshRequestsSent":2,"videoOverflows":3}
+                """);
+            using var output = new StringWriter();
+            MetricsReport.Write(path, output);
+            Assert.Contains("HEVC recovery: 2/2 completed, 2 keyframe requests sent, 3 queue overflows", output.ToString());
+        }
+        finally { File.Delete(path); }
+    }
 }

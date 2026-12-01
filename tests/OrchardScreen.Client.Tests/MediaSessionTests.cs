@@ -379,27 +379,62 @@ public class MediaSessionTests
         Assert.Equal(MediaEndReason.NegotiationTimeout, media.EndReason);
     }
 
-    [Fact(Timeout = 5000)]
-    public async Task FullVideoChannelFailsOnTheSixtyFifthPicture()
+    [Theory(Timeout = 8000)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task FullVideoChannelDiscardsTheBacklogAndRequestsANewBaseIdr(bool peerRefreshes, bool display)
     {
         var ct = TestContext.Current.CancellationToken;
         using var media = new MediaSession(IPAddress.Loopback, 0, 0);
-        var key = VideoKey(media.CreateOffer());
-        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        media.StateChanged += state => { if (state == MediaState.Failed) failed.SetResult(); };
+        var offer = media.CreateOffer();
+        var key = VideoKey(offer);
+        using var feedback = new SrtpReceiver(offer.AsSpan(0x80 + Wire.U16(offer, 0x0a), 46));
+        var overflow = new TaskCompletionSource<MediaState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        media.PictureLost += () => overflow.TrySetResult(media.State);
+        media.StateChanged += state => { if (state == MediaState.Failed) overflow.TrySetResult(state); };
+        if (display) media.RequireInitialVideoCanvas();
         media.Answered(Stopwatch.GetTimestamp());
-        using var sender = new UdpClient(AddressFamily.InterNetwork);
-        for (byte i = 0; i < 65; i++)
-        {
-            byte[] payload = [(byte)(i == 0 ? 40 : 2), 1, 0, i, 1];
-            await sender.SendAsync(SrtpSender.Protect(key, i, 0, 10, payload, true), media.LocalVideoEndPoint, ct);
-        }
-        await failed.Task.WaitAsync(ct);
-        Assert.Equal(MediaState.Failed, media.State);
-        Assert.Equal(MediaEndReason.ChannelFull, media.EndReason);
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        async Task Send(byte don, bool idr = false) =>
+            await peer.SendAsync(SrtpSender.Protect(key, don, 0, 10, [(byte)(idr ? 40 : 2), 1, 0, don, 1], true),
+                media.LocalVideoEndPoint, ct);
+        await Send(0, idr: true);
+        var inFlight = await media.Video.ReadAsync(ct);
+        if (display) media.ConfirmVideoCanvas(inFlight.Generation);
+        else media.ConfirmCapturedPicture(inFlight);
+        for (byte i = 1; i <= 65; i++) await Send(i);
+
+        Assert.Equal(MediaState.Active, await overflow.Task.WaitAsync(ct));
+        Assert.Equal(1, media.VideoGeneration);
+        Assert.False(media.Video.TryRead(out _));
         Assert.Equal(1, media.Stats.Overflows);
-        for (int i = 0; i < 64; i++) Assert.Equal(i, (await media.Video.ReadAsync(ct)).Don);
-        await Assert.ThrowsAsync<IOException>(() => media.Video.Completion);
+        Assert.Equal(1, media.TransportStats.RecoveryAttempts);
+        while (feedback.UnprotectRtcp((await peer.ReceiveAsync(ct)).Buffer)?[1] != 192) { }
+        media.AcknowledgePicture(inFlight);
+        media.ConfirmVideoCanvas(inFlight.Generation);
+        Assert.Equal(0, media.TransportStats.PictureAcksSent);
+        Assert.Equal(0, media.TransportStats.CompletedRecoveries);
+        await Send(66);
+        if (!peerRefreshes)
+        {
+            await Assert.ThrowsAsync<IOException>(() => media.Video.Completion.WaitAsync(ct));
+            Assert.Equal(MediaState.Failed, media.State);
+            Assert.Equal(MediaEndReason.RecoveryTimeout, media.EndReason);
+            return;
+        }
+
+        await Send(67, idr: true);
+        var refreshed = await media.Video.ReadAsync(ct);
+        Assert.Equal((67, 1, true, 0), ((int)refreshed.Don, refreshed.Generation, refreshed.Irap, refreshed.Strip));
+        if (display) media.ConfirmVideoCanvas(refreshed.Generation);
+        else media.ConfirmCapturedPicture(refreshed);
+        await Send(68);
+        var following = await media.Video.ReadAsync(ct);
+        Assert.Equal((68, 1, false), ((int)following.Don, following.Generation, following.Irap));
+        Assert.Equal(MediaState.Active, media.State);
+        Assert.Equal(1, media.Stats.Overflows);
+        Assert.Equal(1, media.TransportStats.CompletedRecoveries);
     }
 
     [Fact(Timeout = 5000)]

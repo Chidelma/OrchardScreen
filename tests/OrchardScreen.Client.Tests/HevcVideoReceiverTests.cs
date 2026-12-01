@@ -6,21 +6,21 @@ namespace OrchardScreen.Client.Tests;
 public class HevcVideoReceiverTests
 {
     private readonly HevcVideoReceiver receiver = new();
-    private readonly Channel<VideoAccessUnit> output = Channel.CreateUnbounded<VideoAccessUnit>();
+    private Channel<VideoAccessUnit> output = Channel.CreateUnbounded<VideoAccessUnit>();
     private ulong sequence;
     private const long Start = 100;
     private static long AfterTimeout => Start + Stopwatch.Frequency / 50 + 10;
 
     public HevcVideoReceiverTests() => receiver.Answered(Start);
 
-    private void Send(byte don, int type, long now)
+    private VideoReceiveResult Send(byte don, int type, long now)
     {
         sequence++;
         byte[] packet = [0x80, 0xe4, 0, (byte)sequence, 0, 0, 0, don, 0, 0, 0, 20, (byte)(type << 1), 1, 0, don, 7];
-        receiver.Receive(packet, sequence, now, output.Writer);
+        return receiver.Receive(packet, sequence, now, output);
     }
 
-    private VideoReceiveResult Idle(long now) => receiver.Receive(default, 0, now, output.Writer);
+    private VideoReceiveResult Idle(long now) => receiver.Receive(default, 0, now, output);
 
     private VideoReceiveResult Fragment(byte seq, byte don, byte flags, long now, byte source = 20, byte? timestamp = null,
         bool? last = null)
@@ -28,7 +28,7 @@ public class HevcVideoReceiverTests
         bool marker = last ?? (flags & 0x40) != 0;
         byte[] packet = [0x80, marker ? (byte)0xe4 : (byte)100, 0, seq, 0, 0, 0, timestamp ?? don, 0, 0, 0, source,
             0x62, 1, (byte)(flags | 1), 0, don, 7];
-        return receiver.Receive(packet, seq, now, output.Writer);
+        return receiver.Receive(packet, seq, now, output);
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class HevcVideoReceiverTests
         Send(1, 20, Start);
         Assert.Equal([1], ReadDons(0));
         Send(3, 20, Start + 1);
-        if (idle) receiver.Receive(default, 0, AfterTimeout, output.Writer);
+        if (idle) receiver.Receive(default, 0, AfterTimeout, output);
         Send(4, 1, AfterTimeout + 1);
         Assert.Equal([3, 4], ReadDons(1));
     }
@@ -129,7 +129,7 @@ public class HevcVideoReceiverTests
         Assert.Equal([1], ReadDons(0));
         Send(3, 20, Start + 1);
         Send(5, finalType, Start + 2);
-        receiver.Receive(default, 0, AfterTimeout, output.Writer);
+        receiver.Receive(default, 0, AfterTimeout, output);
         Send(6, 1, AfterTimeout + 1);
         if (finalType == 20) Assert.Equal([5, 6], ReadDons(1));
         else
@@ -179,6 +179,26 @@ public class HevcVideoReceiverTests
         Assert.Equal(new VideoReceiveResult(1, false, false, MediaEndReason.RecoveryTimeout),
             Idle(Start + 3 * Stopwatch.Frequency));
         Assert.Equal(0, receiver.CompletedRecoveries);
+    }
+
+    [Fact]
+    public void RepeatedOverflowKeepsTheDeadlineOfTheFirstMissingCanvas()
+    {
+        receiver.RequireInitialCanvas();
+        output = Channel.CreateBounded<VideoAccessUnit>(1);
+        Send(1, 20, Start);
+        long overflow = Start + 1;
+        Assert.Equal(new VideoReceiveResult(1, true, true, null), Send(2, 1, overflow));
+        Send(3, 20, overflow + 1); // The decoder still has not consumed this replacement.
+        Assert.Equal(new VideoReceiveResult(2, true, false, null), Send(4, 1, overflow + 2));
+        Assert.Empty(ReadDons(2));
+        Assert.Equal(2, receiver.Overflows);
+        Assert.Equal(1, receiver.RecoveryAttempts);
+        Assert.True(Idle(overflow + Stopwatch.Frequency).RequestRefresh);
+        receiver.ConfirmCanvas(1);
+        Assert.Null(Idle(overflow + 3 * Stopwatch.Frequency - 1).EndReason);
+        Assert.Equal(new VideoReceiveResult(2, false, false, MediaEndReason.RecoveryTimeout),
+            Idle(overflow + 3 * Stopwatch.Frequency));
     }
 
     [Theory]

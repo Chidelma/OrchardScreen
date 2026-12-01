@@ -13,7 +13,7 @@ internal sealed record SessionMetricRow(int Schema, Guid SessionId, DateTimeOffs
     int? RecoveryAttempts = null, int? CompletedRecoveries = null, long? RefreshRequestsSent = null,
     int? HevcPresentedFrames = null, int? LastHevcCanvasWidth = null, int? LastHevcCanvasHeight = null,
     int? InputWidth = null, int? InputHeight = null, int? AudioReceiveErrors = null,
-    int? AudioSocketReopens = null, int? LastAudioSocketError = null);
+    int? AudioSocketReopens = null, int? LastAudioSocketError = null, long? VideoOverflows = null);
 
 [JsonSerializable(typeof(SessionMetricRow))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

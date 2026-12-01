@@ -60,6 +60,7 @@ internal static class ResizeProbe
                             (output is null ? "" : $" Annex B={path}"));
                     }
                     output?.Write(picture.Data);
+                    media.ConfirmCapturedPicture(picture);
                     count++;
                     int bit = 1 << picture.Strip;
                     if ((strips & bit) != 0) continue;

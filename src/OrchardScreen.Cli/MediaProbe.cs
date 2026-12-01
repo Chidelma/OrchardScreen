@@ -77,6 +77,7 @@ internal static class MediaProbe
                     await foreach (var picture in media.Video.ReadAllAsync())
                     {
                         pictures?.Write(picture.Data);
+                        media.ConfirmCapturedPicture(picture);
                         var count = strips.GetValueOrDefault(picture.Strip);
                         strips[picture.Strip] = (count.Pictures + 1, count.Bytes + picture.Data.Length);
                     }
