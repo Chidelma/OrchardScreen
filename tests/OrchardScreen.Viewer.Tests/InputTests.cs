@@ -203,56 +203,82 @@ public class InputTests
             (0xffe7u, false)], wire);
     }
 
-    [Fact]
-    public void WheelStepsArePixelsScaledByLinesKeepingFractionsUntilReversal()
+    [Theory]
+    [InlineData(false, false, 120, 3, 0, 3, ScrollUnit.Lines)]
+    [InlineData(false, false, -240, 2, 0, -4, ScrollUnit.Lines)]
+    [InlineData(true, false, 120, 4, 4, 0, ScrollUnit.Lines)]
+    [InlineData(true, false, -120, 1, -1, 0, ScrollUnit.Lines)]
+    [InlineData(false, true, 120, 3, 0, 30, ScrollUnit.Pixels)]
+    [InlineData(true, true, -40, 3, -10, 0, ScrollUnit.Pixels)]
+    [InlineData(false, false, 40, 3, 0, 10, ScrollUnit.Pixels)]
+    [InlineData(true, false, 180, 3, 45, 0, ScrollUnit.Pixels)]
+    public void WheelSamplesChooseUnitAndPreserveAxisAndSign(bool horizontal, bool touchpad, int delta, int units,
+        int x, int y, ScrollUnit unit)
     {
         WheelAccumulator wheel = new();
-        Assert.Equal(100, wheel.Add(120, 3));
-        Assert.Equal(-33, wheel.Add(-120, 1)); // reversal drops the remainder; 1/3 px stays behind
-        Assert.Equal(-33, wheel.Add(-120, 1));
-        Assert.Equal(-34, wheel.Add(-120, 1)); // three notches at one line add up to 100 px
-        Assert.Equal(0, wheel.Add(120, 0));
-        // Touchpad deltas scale the same way: 12 x 10 = one notch.
-        WheelAccumulator touchpad = new();
-        int total = 0;
-        for (int i = 0; i < 12; i++) total += touchpad.Add(10, 3);
-        Assert.Equal(100, total);
+        Assert.Equal(new WheelDelta(x, y, unit), wheel.Add(delta, units, horizontal, touchpad));
     }
 
-    [Theory]
-    [InlineData(false, 2, PointerButtons.ScrollUp)]
-    [InlineData(false, -2, PointerButtons.ScrollDown)]
-    [InlineData(true, -2, PointerButtons.ScrollLeft)]
-    [InlineData(true, 2, PointerButtons.ScrollRight)]
-    public async Task WheelRunKeepsHeldButtonsAndJoinsOnlyMatchingBacklog(bool horizontal, int steps, PointerButtons bit)
+    [Fact]
+    public void SubpixelRemaindersAreIndependentForEachAxisAndReportedDeviceType()
+    {
+        WheelAccumulator wheel = new();
+        var streams = new[] { (false, false), (true, false), (false, true), (true, true) };
+        foreach (var (horizontal, touchpad) in streams)
+            Assert.Null(wheel.Add(2, 3, horizontal, touchpad));
+        foreach (var (horizontal, touchpad) in streams)
+        {
+            var expected = horizontal ? new WheelDelta(1, 0, ScrollUnit.Pixels) : new WheelDelta(0, 1, ScrollUnit.Pixels);
+            Assert.Equal(expected, wheel.Add(2, 3, horizontal, touchpad));
+        }
+    }
+
+    [Fact]
+    public void ChangingDirectionOrReleasingControlDiscardsSubpixelMotion()
+    {
+        WheelAccumulator wheel = new();
+        WheelDelta? Add(int delta) => wheel.Add(delta, 3, horizontal: false, touchpad: false);
+        Assert.Null(Add(3));
+        Assert.Null(Add(-1));
+        Assert.Equal(new WheelDelta(0, -1, ScrollUnit.Pixels), Add(-3));
+        Assert.Null(Add(3));
+        Assert.Equal(new WheelDelta(0, -3, ScrollUnit.Lines), Add(-120));
+        Assert.Null(Add(1));
+        wheel.Clear();
+        Assert.Null(Add(3));
+    }
+
+    [Fact]
+    public void DisabledAxisDropsRemainderAndProducesNoScroll()
+    {
+        WheelAccumulator wheel = new();
+        Assert.Null(wheel.Add(3, 3, horizontal: true, touchpad: true));
+        Assert.Null(wheel.Add(120, 0, horizontal: true, touchpad: true));
+        Assert.Null(wheel.Add(1, 3, horizontal: true, touchpad: true));
+        Assert.Null(wheel.Add(120, 0, horizontal: false, touchpad: false));
+    }
+
+    [Fact]
+    public async Task ConsecutiveWheelEventsKeepTheirOwnDeltaButtonsAndDragRefresh()
     {
         var queue = new InputQueue();
         var held = PointerButtons.Left | PointerButtons.Right;
-        queue.Wheel(3, 7, held, horizontal, steps);
-        queue.Wheel(3, 7, held, horizontal, steps);
-        queue.Wheel(3, 7, held, horizontal, 0);
-        queue.Wheel(3, 7, held, horizontal, -steps);
-        queue.Wheel(4, 7, held, horizontal, -steps);
+        var delta = new WheelDelta(-2, 0, ScrollUnit.Pixels);
+        var sample = InputMessage.Wheel(3, 7, held, delta, refreshDragPosition: true);
+        queue.Add(sample);
+        queue.Add(sample);
         queue.Add(InputMessage.Key('a', true));
-        queue.Wheel(4, 7, held, horizontal, -steps);
-        var reverse = (PointerButtons)((int)bit switch { 8 => 16, 16 => 8, 32 => 64, _ => 32 });
-        Assert.Equal(InputMessage.Wheel(3, 7, held | bit, 4), await queue.Next());
-        Assert.Equal(InputMessage.Wheel(3, 7, held | reverse, 2), await queue.Next());
-        Assert.Equal(InputMessage.Wheel(4, 7, held | reverse, 2), await queue.Next());
+        queue.Add(InputMessage.Wheel(3, 7, 0, new(0, 3, ScrollUnit.Lines)));
+        for (int i = 0; i < 2; i++)
+        {
+            var read = await queue.Next();
+            Assert.Equal((InputKind.Wheel, 3, 7, held, delta, true),
+                (read.Kind, read.X, read.Y, read.Buttons, read.Scroll, read.RefreshDragPosition));
+        }
         Assert.Equal(InputMessage.Key('a', true), await queue.Next());
-        Assert.Equal(InputMessage.Wheel(4, 7, held | reverse, 2), await queue.Next());
-    }
-
-    [Fact]
-    public async Task WheelRunsPreserveDragPositionRefreshBoundaries()
-    {
-        var queue = new InputQueue();
-        var sample = InputMessage.Wheel(3, 7, PointerButtons.Left | PointerButtons.ScrollUp, 1);
-        foreach (bool refresh in new[] { false, true, true, false })
-            queue.Wheel(3, 7, PointerButtons.Left, horizontal: false, steps: 1, refreshDragPosition: refresh);
-        Assert.Equal(sample, await queue.Next());
-        Assert.Equal(sample with { Steps = 2, RefreshDragPosition = true }, await queue.Next());
-        Assert.Equal(sample, await queue.Next());
+        var next = await queue.Next();
+        Assert.Equal((PointerButtons.None, new WheelDelta(0, 3, ScrollUnit.Lines), false),
+            (next.Buttons, next.Scroll, next.RefreshDragPosition));
     }
 
     [Fact]
@@ -263,7 +289,7 @@ public class InputTests
         InputMessage Move(int x, PointerButtons buttons = 0) => InputMessage.Pointer(x, 1, buttons, true);
         InputMessage Button(int x, PointerButtons buttons) => InputMessage.Pointer(x, 1, buttons);
         InputMessage[] events = [Move(1), Move(2), Button(3, left), Move(4, left), Move(5, left),
-            Button(5, left | PointerButtons.ScrollUp), Button(5, left), InputMessage.Key(65, true),
+            InputMessage.Wheel(5, 1, left, new(0, 3, ScrollUnit.Lines)), Button(5, left), InputMessage.Key(65, true),
             Move(6, left), Button(7, 0)];
         foreach (var m in events) q.Add(m);
         foreach (int i in new[] { 1, 2, 4, 5, 6, 7, 8, 9 }) Assert.Equal(events[i], await q.Next());

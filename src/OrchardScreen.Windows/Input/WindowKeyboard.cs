@@ -83,15 +83,20 @@ internal sealed class WindowKeyboard : IDisposable
 
     public static bool CapsLockOn => (GetKeyState(0x14) & 1) != 0;
 
-    public static int WheelScrollLines => ReadWheelSetting(0x0068, 3); // SPI_GETWHEELSCROLLLINES
-    public static int WheelScrollChars => ReadWheelSetting(0x006c, 3); // SPI_GETWHEELSCROLLCHARS
+    public static int WheelScrollLines => ReadWheelSetting(0x0068); // SPI_GETWHEELSCROLLLINES
+    public static int WheelScrollChars => ReadWheelSetting(0x006c); // SPI_GETWHEELSCROLLCHARS
 
-    private static int ReadWheelSetting(uint action, int fallback)
+    private static int ReadWheelSetting(uint action)
     {
-        uint value = 0;
-        if (!SystemParametersInfoW(action, 0, ref value, 0)) return fallback;
+        bool success = SystemParametersInfoW(action, 0, out uint value, 0);
+        return NormalizeWheelSetting(success, value);
+    }
+
+    internal static int NormalizeWheelSetting(bool success, uint value)
+    {
+        if (!success) return 3;
         if (value == uint.MaxValue) return 10; // WHEEL_PAGESCROLL
-        return (int)Math.Min(value, 100); // the Windows setting allows 1..100
+        return (int)Math.Min(value, 100); // Zero disables scrolling on this axis.
     }
 
     /// <summary>The character the active Windows layout types for this key, as a keysym.
@@ -133,7 +138,7 @@ internal sealed class WindowKeyboard : IDisposable
     [DllImport("user32")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32")] private static extern short GetAsyncKeyState(int vk);
     [DllImport("user32")] private static extern short GetKeyState(int vk);
-    [DllImport("user32")] private static extern bool SystemParametersInfoW(uint action, uint param, ref uint value, uint winIni);
+    [DllImport("user32")] private static extern bool SystemParametersInfoW(uint action, uint param, out uint value, uint winIni);
     [DllImport("user32")] private static extern nint GetKeyboardLayout(uint thread);
     [DllImport("user32")] private static extern uint MapVirtualKeyExW(uint code, uint type, nint layout);
     [DllImport("user32")] private static extern unsafe int ToUnicodeEx(uint vk, uint scan, byte* state, char* text, int size, uint flags, nint layout);

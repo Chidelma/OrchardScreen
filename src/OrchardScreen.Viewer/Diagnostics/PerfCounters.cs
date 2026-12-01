@@ -6,7 +6,7 @@ namespace OrchardScreen.Viewer.Diagnostics;
 
 internal readonly record struct BatchTiming(long Enqueued, long PixelArrival);
 
-// A wheel press carries its gesture through the FIFO, even if a later gesture has already started.
+// A scroll event carries its gesture through the FIFO, even if a later gesture has already started.
 internal sealed class WheelGesture(bool touchpad, long first)
 {
     public readonly bool Touchpad = touchpad;
@@ -80,7 +80,7 @@ internal sealed class PerfCounters
         }
     }
 
-    public WheelGesture Wheel(bool touchpad, int delta, long now)
+    public WheelGesture Wheel(bool touchpad, bool horizontal, int delta, long now)
     {
         lock (gate)
         {
@@ -88,6 +88,11 @@ internal sealed class PerfCounters
             var wheel = interval.Wheels[device];
             wheel.Events++;
             wheel.Delta += delta;
+            if (horizontal)
+            {
+                wheel.HorizontalEvents++;
+                wheel.HorizontalDelta += delta;
+            }
             var gesture = gestures[device];
             if (gesture is null || now - gesture.Last > Stopwatch.Frequency / 5)
                 gestures[device] = gesture = new(touchpad, now);
@@ -106,10 +111,10 @@ internal sealed class PerfCounters
             if (message.Kind == InputKind.Move) interval.Moves++;
             if (message.Kind == InputKind.Key && message.Down && IsCharacter(message.Symbol))
                 characterKeys.Enqueue(now);
-            if (message.WheelPress is { } gesture)
+            if (message.Gesture is { } gesture)
             {
                 var wheel = interval.Wheels[gesture.Touchpad ? 1 : 0];
-                wheel.Steps += message.Steps;
+                wheel.WrittenEvents++;
                 if (!gesture.Sent) wheel.FirstStep.Add(Ms(gesture.First, now));
                 gesture.Sent = true;
             }

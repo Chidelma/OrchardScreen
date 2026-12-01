@@ -4,22 +4,36 @@ using OrchardScreen.Viewer.Diagnostics;
 
 namespace OrchardScreen.Viewer.Input;
 
-// The Mac's Screen Sharing agent turns each RFB scroll press into a continuous 1-pixel scroll with
-// no acceleration (measured live), so one step here is one pixel. A notch scrolls about 33 px per
-// configured Windows line, about what a Windows browser scrolls. Touchpad deltas scale the same way.
-internal struct WheelAccumulator
-{
-    private const int PixelsPerThreeLines = 100;
-    private long remainder; // in 1/360 px
+internal readonly record struct WheelDelta(int X, int Y, ScrollUnit Unit);
 
-    public int Add(int delta, int lines)
+internal sealed class WheelAccumulator
+{
+    private const int DeltaPerNotch = 120;
+    // A native discrete line scroll on the Mac produces a point delta of ten.
+    private const int PointsPerLine = 10;
+    private readonly int[,] remainders = new int[2, 2];
+
+    public void Clear() => Array.Clear(remainders);
+
+    public WheelDelta? Add(int delta, int units, bool horizontal, bool touchpad)
     {
-        if (delta == 0 || lines <= 0) return 0;
+        ref int remainder = ref remainders[horizontal ? 1 : 0, touchpad ? 1 : 0];
+        if (units <= 0) { remainder = 0; return null; }
+        if (delta == 0) return null;
         if (Math.Sign(delta) != Math.Sign(remainder)) remainder = 0;
-        remainder += (long)delta * lines * PixelsPerThreeLines;
-        int steps = (int)(remainder / (120 * 3));
-        remainder %= 120 * 3;
-        return steps;
+        bool discrete = !touchpad && delta % DeltaPerNotch == 0;
+        int distance;
+        if (discrete)
+            distance = delta / DeltaPerNotch * units;
+        else
+        {
+            long total = remainder + (long)delta * units * PointsPerLine;
+            remainder = (int)(total % DeltaPerNotch);
+            distance = (int)(total / DeltaPerNotch);
+            if (distance == 0) return null;
+        }
+        var unit = discrete ? ScrollUnit.Lines : ScrollUnit.Pixels;
+        return horizontal ? new(distance, 0, unit) : new(0, distance, unit);
     }
 }
 
@@ -27,19 +41,19 @@ internal enum InputKind { Key, Move, Pointer, Wheel, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
     public long Enqueued { get; init; }
-    public WheelGesture? WheelPress { get; init; }
+    public WheelGesture? Gesture { get; init; }
     public bool RefreshDragPosition { get; init; }
-    /// <summary>The number of one-pixel steps in this scroll batch.</summary>
-    public int Steps { get; init; }
+    public WheelDelta Scroll { get; init; }
 
     public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
         new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
-    public static InputMessage Wheel(int x, int y, PointerButtons buttons, int steps) =>
-        new(InputKind.Wheel, x, y, buttons, 0, false) { Steps = steps };
+    public static InputMessage Wheel(int x, int y, PointerButtons held, WheelDelta scroll,
+        WheelGesture? gesture = null, bool refreshDragPosition = false) =>
+        new(InputKind.Wheel, x, y, held, 0, false) { Scroll = scroll, Gesture = gesture, RefreshDragPosition = refreshDragPosition };
 }
 
-// All transitions share one FIFO. Only a consecutive run of moves, or of matching wheel steps, can collapse.
+// All transitions share one FIFO. Only consecutive pointer moves can collapse.
 internal sealed class InputQueue(bool measure = false)
 {
     private readonly LinkedList<InputMessage> pending = [];
@@ -57,27 +71,6 @@ internal sealed class InputQueue(bool measure = false)
                 pending.AddLast(message);
                 available.Release();
             }
-        }
-    }
-
-    public void Wheel(int x, int y, PointerButtons held, bool horizontal, int steps, WheelGesture? gesture = null,
-        bool refreshDragPosition = false)
-    {
-        if (steps == 0) return;
-        var bit = horizontal ? (steps > 0 ? PointerButtons.ScrollRight : PointerButtons.ScrollLeft) :
-            (steps > 0 ? PointerButtons.ScrollUp : PointerButtons.ScrollDown);
-        var message = InputMessage.Wheel(x, y, held | bit, Math.Abs(steps)) with
-        {
-            WheelPress = gesture,
-            RefreshDragPosition = refreshDragPosition
-        };
-        lock (pending)
-        {
-            // Steps that pile up behind a write join the waiting run, so a fast spin costs one write.
-            if (pending.Last is { Value: { Kind: InputKind.Wheel } last } node && last.X == x && last.Y == y &&
-                last.Buttons == message.Buttons && last.WheelPress == gesture && last.RefreshDragPosition == refreshDragPosition)
-                node.Value = last with { Steps = last.Steps + message.Steps };
-            else Add(message);
         }
     }
 

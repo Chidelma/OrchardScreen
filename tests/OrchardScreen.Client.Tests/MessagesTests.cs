@@ -1,4 +1,5 @@
 using OrchardScreen.Client;
+using System.Buffers.Binary;
 
 namespace OrchardScreen.Client.Tests;
 
@@ -29,6 +30,47 @@ public class MessagesTests
     {
         byte[] field = [.. Convert.FromHexString(prefix), .. System.Text.Encoding.UTF8.GetBytes(name)];
         Assert.Equal(name, Messages.DesktopName(field));
+    }
+
+    // Screen Sharing.app, decrypted relay records at pointer position (1628, 949).
+    // Repeating the (19, 0) pixel event produced the same bytes.
+    [Theory]
+    [InlineData(0, 1, false, "170000360001000B000000010000000000000001000000000000000000000000000A0000000000000000000000000000000000000000065C03B5")]
+    [InlineData(0, -1, false, "170000360001000B0000FFFF000000000000FFFF00000000000000000000FFFFFFF60000000000000000000000000000000000000000065C03B5")]
+    [InlineData(0, 2, false, "170000360001000B00000002000000000000000200000000000000000000000000140000000000000000000000000000000000000000065C03B5")]
+    [InlineData(0, 13, true, "170000360001000B0000000100000000000000014CCC00000000000000000000000D0000000000000000000000000000000000000002065C03B5")]
+    [InlineData(0, -13, true, "170000360001000B0000FFFF000000000000FFFEB3340000000000000000FFFFFFF30000000000000000000000000000000000000002065C03B5")]
+    [InlineData(0, 29, true, "170000360001000B000000020000000000000002E66600000000000000000000001D0000000000000000000000000000000000000002065C03B5")]
+    [InlineData(19, 0, true, "170000360001000B0001000000000001E666000000000000000000000013000000000000000000000000000000000000000000000002065C03B5")]
+    [InlineData(-19, 0, true, "170000360001000BFFFF00000000FFFE199A0000000000000000FFFFFFED000000000000000000000000000000000000000000000002065C03B5")]
+    [InlineData(5, 0, true, "170000360001000B00010000000000008000000000000000000000000005000000000000000000000000000000000000000000000002065C03B5")]
+    [InlineData(11, -7, true, "170000360001000B0001FFFF000000011999FFFF4CCD000000000000000BFFFFFFF90000000000000000000000000000000000000002065C03B5")]
+    [InlineData(-1, 0, false, "170000360001000BFFFF00000000FFFF00000000000000000000FFFFFFF6000000000000000000000000000000000000000000000000065C03B5")]
+    public void ScrollEventMatchesNativeCapture(int dx, int dy, bool pixels, string hex)
+    {
+        Assert.Equal(hex, Convert.ToHexString(Messages.ScrollEvent(1628, 949, dx, dy, pixels)));
+    }
+
+    [Theory]
+    [InlineData(-32768, 32767, false, 2147418112)]
+    [InlineData(-327680, 327679, true, 2147477094)]
+    public void ScrollEventPreservesRepresentableLimits(int minimum, int maximum, bool pixels, int maximumFixed)
+    {
+        byte[] message = Messages.ScrollEvent(0, 65535, minimum, maximum, pixels);
+        Assert.Equal(int.MinValue, BinaryPrimitives.ReadInt32BigEndian(message.AsSpan(14)));
+        Assert.Equal(maximumFixed, BinaryPrimitives.ReadInt32BigEndian(message.AsSpan(18)));
+        Assert.Equal(0, Wire.U16(message, 54));
+        Assert.Equal(65535, Wire.U16(message, 56));
+    }
+
+    [Theory]
+    [InlineData(-32769, 0, false, "deltaX")]
+    [InlineData(0, 32768, false, "deltaY")]
+    [InlineData(-327681, 0, true, "deltaX")]
+    [InlineData(0, 327680, true, "deltaY")]
+    public void ScrollEventRejectsUnrepresentableDeltas(int dx, int dy, bool pixels, string parameter)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => Messages.ScrollEvent(0, 0, dx, dy, pixels));
     }
 
     [Fact]

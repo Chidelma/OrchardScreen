@@ -16,6 +16,8 @@ macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/
 
 OrchardScreen is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
 
+The viewer sends mouse wheel and touchpad input using the Mac’s native two-axis scroll message. See [Remote scrolling](docs/scroll-input.md).
+
 ## Stack
 
 | Part | Choice |

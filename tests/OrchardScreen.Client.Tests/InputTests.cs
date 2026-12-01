@@ -16,14 +16,19 @@ public class InputTests
     [InlineData(PointerButtons.Left, "01")]
     [InlineData(PointerButtons.Right, "02")]
     [InlineData(PointerButtons.Middle, "04")]
-    [InlineData(PointerButtons.ScrollUp, "08")]
-    [InlineData(PointerButtons.ScrollDown, "10")]
-    [InlineData(PointerButtons.ScrollLeft, "20")]
-    [InlineData(PointerButtons.ScrollRight, "40")]
-    [InlineData(PointerButtons.Middle | PointerButtons.Left | PointerButtons.ScrollDown, "15")]
+    [InlineData(PointerButtons.Middle | PointerButtons.Left, "05")]
     public void PointerEventsCarryButtonStateAndBigEndianPixelCoordinates(PointerButtons buttons, string mask)
     {
         Assert.Equal($"05{mask}1234FEDC", Convert.ToHexString(Messages.PointerEvent(0x1234, 0xfedc, buttons)));
+    }
+
+    [Theory]
+    [InlineData(PointerButtons.ScrollLeft)]
+    [InlineData(PointerButtons.ScrollRight)]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollUp)]
+    public void LogicalScrollDirectionsCannotLeakIntoPhysicalPointerEvents(PointerButtons buttons)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Messages.PointerEvent(0, 0, buttons));
     }
 
     // Duplex replay stream. Hold one socket write open, independently of OS buffer sizes.
@@ -61,15 +66,15 @@ public class InputTests
     }
 
     [Theory(Timeout = 5000)]
-    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, false, 10, 20, 256, 256, "10@10,20 10@10,20 01@10,20")]
-    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 10, 20, 256, 256, "10@10,20 10@10,20 01@10,20 01@11,20 01@10,20")]
-    [InlineData(PointerButtons.Left | PointerButtons.ScrollUp, true, 255, 0, 256, 256, "08@255,0 08@255,0 01@255,0 01@254,0 01@255,0")]
-    [InlineData(PointerButtons.Left | PointerButtons.ScrollRight, true, 0, 1, 1, 2, "40@0,1 40@0,1 01@0,1 01@0,0 01@0,1")]
-    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 0, 0, 1, 1, "10@0,0 10@0,0 01@0,0")]
-    [InlineData(PointerButtons.ScrollDown, false, 10, 20, 256, 256, "10@10,20 00@10,20 10@10,20 00@10,20")]
-    [InlineData(PointerButtons.Right | PointerButtons.ScrollDown, true, 10, 20, 256, 256, "12@10,20 02@10,20 12@10,20 02@10,20")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, false, 10, 20, 256, 256, 0, -2, "")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 10, 20, 256, 256, 0, -2, "01@10,20 01@11,20 01@10,20")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollUp, true, 255, 0, 256, 256, 0, 2, "01@255,0 01@254,0 01@255,0")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollRight, true, 0, 1, 1, 2, -2, 0, "01@0,1 01@0,0 01@0,1")]
+    [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 0, 0, 1, 1, 0, -2, "")]
+    [InlineData(PointerButtons.ScrollLeft, false, 10, 20, 256, 256, 2, 0, "")]
+    [InlineData(PointerButtons.Right | PointerButtons.ScrollDown, true, 10, 20, 256, 256, 0, -2, "")]
     public async Task WheelBatchEndsAtTheRealPointerBeforeItsRelease(PointerButtons buttons, bool refresh,
-        int x, int y, int width, int height, string expected)
+        int x, int y, int width, int height, int quartzX, int quartzY, string drag)
     {
         var ct = TestContext.Current.CancellationToken;
         byte[] wrap = new byte[16], rekey = new byte[36];
@@ -83,13 +88,32 @@ public class InputTests
         Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 0, PointerButtons.ScrollUp, 0, ct); });
 
         int writes = stream.Writes;
+        await session.SendScrollAsync(x, y, PointerButtons.Left, 0, 0, ScrollUnit.Lines, refresh, ct);
+        Assert.Equal(writes, stream.Writes);
         await session.SendScrollAsync(x, y, buttons, 2, refresh, ct);
         Assert.Equal(writes + 1, stream.Writes);
-
+        var held = buttons & (PointerButtons.Left | PointerButtons.Right | PointerButtons.Middle);
+        await session.SendScrollAsync(x, y, held, -quartzX, quartzY, ScrollUnit.Lines, refresh, ct);
+        Assert.Equal(writes + 2, stream.Writes);
         await session.SendPointerAsync(x, y, PointerButtons.None, ct);
-        var pointers = stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal))
-            .Select(m => $"{m[2..4]}@{Convert.ToInt32(m[4..8], 16)},{Convert.ToInt32(m[8..12], 16)}");
-        Assert.Equal($"{expected} 00@{x},{y}", string.Join(" ", pointers));
+
+        var input = stream.DecryptSent(peer).Skip(4).ToArray();
+        Assert.Equal(Convert.ToHexString(Messages.ScrollEvent(x, y, quartzX, quartzY, pixels: true)), input[0]);
+        // The legacy mask overload establishes the complete button state even without a drag.
+        string legacyPointers = drag.Length == 0 ? $"{(byte)held:X2}@{x},{y}" : drag;
+        int next = 1 + legacyPointers.Split(' ').Length;
+        // A discrete scroll animates after the drag motion in Chrome. The equivalent precise
+        // distance must already have taken effect when the selection endpoint is refreshed.
+        bool continuousDrag = refresh && held == PointerButtons.Left;
+        int scale = continuousDrag ? 10 : 1;
+        Assert.Equal(Convert.ToHexString(Messages.ScrollEvent(x, y, quartzX * scale, quartzY * scale, continuousDrag)), input[next]);
+        static string Pointer(string m)
+        {
+            Assert.StartsWith("05", m);
+            return $"{m[2..4]}@{Convert.ToInt32(m[4..8], 16)},{Convert.ToInt32(m[8..12], 16)}";
+        }
+        Assert.Equal(legacyPointers, string.Join(" ", input[1..next].Select(Pointer)));
+        Assert.Equal($"{drag} 00@{x},{y}".TrimStart(), string.Join(" ", input[(next + 1)..].Select(Pointer)));
     }
 
     [Theory(Timeout = 5000)]
@@ -128,10 +152,16 @@ public class InputTests
         Assert.Throws<ArgumentOutOfRangeException>(() => { _ = session.SendScrollAsync(0, 904, PointerButtons.ScrollDown, 1, ct); });
         await session.SendPointerAsync(x, y, PointerButtons.None, ct);
         await session.SendScrollAsync(x, y, PointerButtons.Left | PointerButtons.ScrollDown, 1, true, ct);
+        await session.SendScrollAsync(x, y, PointerButtons.None, 3, -1, ScrollUnit.Lines, ct: ct);
+        await session.SendPointerAsync(x, y, PointerButtons.Left | PointerButtons.ScrollRight | PointerButtons.ScrollUp, ct);
         string position = $"{wireX:X4}{wireY:X4}";
-        Assert.Equal(["05010EFE086E", "05100EFE086E", "05000EFE086E", "0500" + position, "0510" + position,
-            "0501" + position, $"0501{adjacentWireX:X4}{wireY:X4}", "0501" + position],
-            stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal)));
+        static string Scroll(int x, int y, int dx, int dy, bool pixels) =>
+            Convert.ToHexString(Messages.ScrollEvent(x, y, dx, dy, pixels));
+        var inputs = stream.DecryptSent(peer).Where(m => m.StartsWith("05", StringComparison.Ordinal) ||
+            m.StartsWith("17", StringComparison.Ordinal));
+        Assert.Equal(["05010EFE086E", Scroll(3838, 2158, 0, -1, true), "05000EFE086E", "0500" + position,
+            Scroll(wireX, wireY, 0, -1, true), "0501" + position, $"0501{adjacentWireX:X4}{wireY:X4}", "0501" + position,
+            Scroll(wireX, wireY, -3, -1, false), "0501" + position, Scroll(wireX, wireY, -1, 1, true)], inputs);
     }
 
     [Fact(Timeout = 5000)]

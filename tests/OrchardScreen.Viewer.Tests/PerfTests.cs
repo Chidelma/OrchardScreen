@@ -66,21 +66,26 @@ public class PerfTests
     {
         var perf = new PerfCounters();
         var queue = new InputQueue();
-        var first = perf.Wheel(true, -30, Tick(10));
-        var mouse = perf.Wheel(false, 240, Tick(15));
-        var same = perf.Wheel(true, -90, Tick(210)); // exactly 200 ms
+        var first = perf.Wheel(touchpad: true, horizontal: false, -30, Tick(10));
+        var mouse = perf.Wheel(touchpad: false, horizontal: false, 240, Tick(15));
+        var same = perf.Wheel(touchpad: true, horizontal: true, -90, Tick(210)); // exactly 200 ms
         Assert.Same(first, same);
-        queue.Wheel(1, 1, 0, false, 2, mouse);
-        queue.Wheel(1, 1, 0, true, -1, same);
-        var next = perf.Wheel(true, 60, Tick(411));
+        queue.Add(InputMessage.Wheel(1, 1, 0, new(0, 6, ScrollUnit.Lines), mouse));
+        queue.Add(InputMessage.Wheel(1, 1, 0, new(-22, 0, ScrollUnit.Pixels), same));
+        perf.Wheel(touchpad: false, horizontal: true, 120, Tick(300));
+        var next = perf.Wheel(touchpad: true, horizontal: true, 60, Tick(411));
         Assert.NotSame(same, next);
         var row = perf.Take();
-        Assert.Equal((3, -60L, 0), (row.Wheels[1].Events, row.Wheels[1].Delta, row.Wheels[1].Steps));
+        Assert.Equal((3, -60L, 0), (row.Wheels[1].Events, row.Wheels[1].Delta, row.Wheels[1].WrittenEvents));
+        string[] Fields(bool header) => row.Format(0, default, header).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var cells = Fields(header: true).Zip(Fields(header: false)).ToDictionary();
+        Assert.Equal(("2", "360", "1", "120"), (cells["mEvt"], cells["mDelta"], cells["mHEvt"], cells["mHDelta"]));
+        Assert.Equal(("3", "-60", "2", "-30"), (cells["tpEvt"], cells["tpDelta"], cells["tpHEvt"], cells["tpHDelta"]));
 
         for (int i = 0; i < 2; i++) perf.Written(await queue.Next(), Tick(420 + i));
         row = perf.Take();
-        Assert.Equal(2, row.Wheels[0].Steps);
-        Assert.Equal(1, row.Wheels[1].Steps);
+        Assert.Equal(1, row.Wheels[0].WrittenEvents);
+        Assert.Equal(1, row.Wheels[1].WrittenEvents);
         Assert.Equal(1, row.Wheels[0].FirstStep.Count);
         Assert.Equal(405, row.Wheels[0].FirstStep.Percentile(50));
         Assert.Equal(411, row.Wheels[1].FirstStep.Percentile(100));

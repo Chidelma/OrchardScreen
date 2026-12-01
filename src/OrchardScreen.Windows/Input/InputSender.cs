@@ -5,7 +5,7 @@ using OrchardScreen.Viewer.Input;
 
 namespace OrchardScreen.Windows.Input;
 
-// One consumer keeps keys, button transitions, wheel runs and moves in order.
+// One consumer keeps keys, button transitions, scroll events and moves in order.
 internal sealed class InputSender : IDisposable
 {
     private readonly RfbSession session;
@@ -53,7 +53,7 @@ internal sealed class InputSender : IDisposable
     {
         int x = Math.Clamp(m.X, 0, input.Width - 1), y = Math.Clamp(m.Y, 0, input.Height - 1);
         if (m.Kind == InputKind.Wheel)
-            return session.SendScrollAsync(x, y, m.Buttons, m.Steps, m.RefreshDragPosition, CancellationToken.None);
+            return session.SendScrollAsync(x, y, m.Buttons, m.Scroll.X, m.Scroll.Y, m.Scroll.Unit, m.RefreshDragPosition);
         return session.SendPointerAsync(x, y, m.Buttons);
     }
 

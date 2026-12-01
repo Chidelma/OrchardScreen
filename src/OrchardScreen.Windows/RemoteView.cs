@@ -52,7 +52,7 @@ public sealed partial class RemoteView : UserControl
     private readonly PointerState pointer = new();
     private InputCursor? remoteCursor;
     private bool showingRemote;
-    private WheelAccumulator wheelX, wheelY;
+    private readonly WheelAccumulator wheel = new();
 
     public event EventHandler<LocalCommand>? LocalCommand;
     internal event Action? ViewportChanged;
@@ -329,7 +329,7 @@ public sealed partial class RemoteView : UserControl
         rawKeys.Clear();
         keys.Blur(SendKey);
         ReleasePointer();
-        wheelX = wheelY = default;
+        wheel.Clear();
     }
 
     private void ReleasePointer()
@@ -399,20 +399,19 @@ public sealed partial class RemoteView : UserControl
         bool inControl = InControl;
         if (!inControl && perfLog is null) return;
         var point = e.GetCurrentPoint(picture);
+        var p = point.Properties;
         // Use the device identity reported by WinUI: a high-resolution mouse may also emit fractional deltas.
-        var gesture = perfLog?.Counters.Wheel(e.Pointer.PointerDeviceType == PointerDeviceType.Touchpad,
-            point.Properties.MouseWheelDelta, observed);
+        bool touchpad = e.Pointer.PointerDeviceType == PointerDeviceType.Touchpad;
+        var gesture = perfLog?.Counters.Wheel(touchpad, p.IsHorizontalMouseWheel, p.MouseWheelDelta, observed);
         if (!inControl) return;
         if (!InputView.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y)) return;
         DrainKeys();
-        var p = point.Properties;
         if (pointer.WheelButtons(InControl, keyboard?.IsForeground == true, PressedButtons(p)) is not { } held) return;
-        int lines = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
-        int steps = p.IsHorizontalMouseWheel ? wheelX.Add(p.MouseWheelDelta, lines) : wheelY.Add(p.MouseWheelDelta, lines);
-        if (steps != 0)
+        int units = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
+        if (wheel.Add(p.MouseWheelDelta, units, p.IsHorizontalMouseWheel, touchpad) is { } scroll)
         {
             keys.FlushModifiers(SendKey);
-            this.sender.Queue.Wheel(x, y, held, p.IsHorizontalMouseWheel, steps, gesture, pointer.RefreshDragPosition);
+            this.sender.Queue.Add(InputMessage.Wheel(x, y, held, scroll, gesture, pointer.RefreshDragPosition));
         }
         e.Handled = true;
     }

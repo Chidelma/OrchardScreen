@@ -50,8 +50,8 @@ internal readonly record struct PerfGc(int Gen0, int Gen1, int Gen2, long Alloca
 
 internal sealed class WheelInterval
 {
-    public int Events, Steps;
-    public long Delta;
+    public int Events, WrittenEvents, HorizontalEvents;
+    public long Delta, HorizontalDelta;
     public readonly Samples FirstStep = new();
 }
 
@@ -91,12 +91,14 @@ internal sealed class PerfInterval
             string prefix = i == 0 ? "m" : "tp";
             var wheel = Wheels[i];
             Field(prefix + "Evt", wheel.Events); Field(prefix + "Delta", wheel.Delta);
-            Field(prefix + "Step", wheel.Steps); Field(prefix + "1st50", wheel.FirstStep.Percentile(50), 2);
+            Field(prefix + "Step", wheel.WrittenEvents); Field(prefix + "1st50", wheel.FirstStep.Percentile(50), 2);
             Field(prefix + "1stMax", wheel.FirstStep.Percentile(100), 2);
         }
         Field("move", Moves); Field("sendAvg", Send.Mean, 2); Field("sendMax", Send.Max, 2);
         Field("gen0", gc.Gen0); Field("gen1", gc.Gen1); Field("gen2", gc.Gen2);
         Field("allocB", gc.Allocated); Field("gcMs", gc.Paused.TotalMilliseconds, 2);
+        Field("mHEvt", Wheels[0].HorizontalEvents); Field("mHDelta", Wheels[0].HorizontalDelta);
+        Field("tpHEvt", Wheels[1].HorizontalEvents); Field("tpHDelta", Wheels[1].HorizontalDelta);
         return string.Join(' ', fields);
     }
 }

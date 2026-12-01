@@ -9,8 +9,12 @@ namespace OrchardScreen.Client;
 public enum PointerButtons : byte
 {
     None = 0, Left = 1, Right = 2, Middle = 4,
+    // Direction flags accepted by the button-mask overloads.
     ScrollUp = 8, ScrollDown = 16, ScrollLeft = 32, ScrollRight = 64
 }
+
+/// <summary>Discrete lines or Quartz scroll points. Retina scaling applies only to the event position.</summary>
+public enum ScrollUnit { Lines, Pixels }
 
 /// <summary>One FramebufferUpdate. Latency runs from the moment the request it answers was written to the
 /// arrival of the record holding the update's first byte. Busy runs from that arrival until every rectangle is
@@ -159,56 +163,80 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.Send("KeyEvent", Messages.KeyEvent(keysym, down), ct);
     }
 
-    /// <summary>Send logical desktop coordinates and the complete RFB button mask.
-    /// A wheel step uses a scroll bit followed by its release.</summary>
+    private const PointerButtons WheelDirections = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
+        PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
+
+    /// <summary>Send logical desktop coordinates and the complete button state.
+    /// A scroll direction in the mask adds a one-point scroll at that position.</summary>
     public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
     {
         EnsureReady();
         (x, y) = PointerPixels(x, y, InputMode);
-        return io.Send("PointerEvent", Messages.PointerEvent(x, y, buttons), ct);
+        var pointer = Messages.PointerEvent(x, y, buttons & ~WheelDirections);
+        int dx = (buttons.HasFlag(PointerButtons.ScrollRight) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollLeft) ? 1 : 0);
+        int dy = (buttons.HasFlag(PointerButtons.ScrollUp) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollDown) ? 1 : 0);
+        if (dx == 0 && dy == 0) return io.Send("PointerEvent", pointer, ct);
+        return io.Send("PointerEvent", pointer, ct, ("ScrollEvent", Messages.ScrollEvent(x, y, -dx, dy, pixels: true)));
     }
 
-    /// <summary>Send a run of wheel steps at one position in a single write.
-    /// The button mask includes the held buttons and one scroll direction.</summary>
+    /// <summary>Scroll the given number of points in the direction specified by the mask.</summary>
     public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default)
         => SendScrollAsync(x, y, buttons, steps, refreshDragPosition: false, ct);
 
-    /// <summary>Send a wheel run, optionally refreshing an established drag at its original location.</summary>
     public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, bool refreshDragPosition, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
+        var (dx, dy) = ScrollDirection(buttons, steps);
+        return SendScroll(x, y, buttons & ~WheelDirections, dx, dy, ScrollUnit.Pixels, refreshDragPosition,
+            setButtons: true, ct);
+    }
+
+    private static (int X, int Y) ScrollDirection(PointerButtons buttons, int steps) => (buttons & WheelDirections) switch
+    {
+        PointerButtons.ScrollUp => (0, steps),
+        PointerButtons.ScrollDown => (0, -steps),
+        PointerButtons.ScrollLeft => (-steps, 0),
+        PointerButtons.ScrollRight => (steps, 0),
+        _ => throw new ArgumentOutOfRangeException(nameof(buttons), "Expected one scroll direction.")
+    };
+
+    /// <summary>Send one two-axis scroll at a logical desktop position. Positive X scrolls right and
+    /// positive Y scrolls up. The held buttons describe the current drag. The scroll preserves them.</summary>
+    public ValueTask SendScrollAsync(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
+        bool refreshDragPosition = false, CancellationToken ct = default)
+        => SendScroll(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons: false, ct);
+
+    private ValueTask SendScroll(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
+        bool refreshDragPosition, bool setButtons, CancellationToken ct)
+    {
         EnsureReady();
+        if ((held & ~(PointerButtons.Left | PointerButtons.Middle | PointerButtons.Right)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(held));
+        if (unit is not (ScrollUnit.Lines or ScrollUnit.Pixels)) throw new ArgumentOutOfRangeException(nameof(unit));
+        if (deltaX == int.MinValue) throw new ArgumentOutOfRangeException(nameof(deltaX));
         var mode = InputMode;
         (x, y) = PointerPixels(x, y, mode);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
-        const PointerButtons scroll = PointerButtons.ScrollUp | PointerButtons.ScrollDown |
-            PointerButtons.ScrollLeft | PointerButtons.ScrollRight;
-        var held = buttons & ~scroll;
-        if (held == PointerButtons.Left && (buttons & scroll) != 0)
+        if (deltaX == 0 && deltaY == 0) return ValueTask.CompletedTask;
+        // Quartz axis 2 is positive to the left. The event location uses backing pixels in both modes.
+        bool dragging = refreshDragPosition && held == PointerButtons.Left;
+        // A browser animates discrete line scrolls beyond the drag-position update. Use the same
+        // point distance as a continuous event so the selection follows the scrolled content.
+        var scroll = Messages.ScrollEvent(x, y, -deltaX, deltaY, unit == ScrollUnit.Pixels, continuous: dragging);
+        if (dragging)
         {
-            // The Mac ignores the wheel when the same record also carries the left button.
-            // Send the wheel on its own, then resume the held button once for the entire batch.
-            bool horizontal = mode.LogicalWidth > 1 && mode.RenderWidth > 1;
-            bool move = refreshDragPosition && (horizontal || (mode.LogicalHeight > 1 && mode.RenderHeight > 1));
-            var dragScroll = new byte[checked(steps + (move ? 3 : 1))][];
-            Array.Fill(dragScroll, Messages.PointerEvent(x, y, buttons & scroll), 0, steps);
-            byte[] atPointer = Messages.PointerEvent(x, y, held);
-            dragScroll[steps] = atPointer;
-            if (move)
+            // Refresh the stationary selection with the left button down, then return to its real position.
+            int adjacentX = AdjacentPixel(x, mode.LogicalWidth, mode.RenderWidth);
+            int adjacentY = adjacentX == x ? AdjacentPixel(y, mode.LogicalHeight, mode.RenderHeight) : y;
+            if (adjacentX != x || adjacentY != y)
             {
-                // A stationary drag needs fresh motion for the application to extend its
-                // selection into the scrolled content. Return to the user's exact position.
-                int adjacentX = x, adjacentY = y;
-                if (horizontal) adjacentX = AdjacentPixel(x, mode.LogicalWidth, mode.RenderWidth);
-                else adjacentY = AdjacentPixel(y, mode.LogicalHeight, mode.RenderHeight);
-                dragScroll[steps + 1] = Messages.PointerEvent(adjacentX, adjacentY, held);
-                dragScroll[steps + 2] = atPointer;
+                byte[] atPointer = Messages.PointerEvent(x, y, held);
+                return io.SendBatch("ScrollEvent and drag motion",
+                    [scroll, atPointer, Messages.PointerEvent(adjacentX, adjacentY, held), atPointer], ct);
             }
-            return io.SendBatch("PointerEvent", dragScroll, ct);
         }
-        byte[] press = Messages.PointerEvent(x, y, buttons), release = Messages.PointerEvent(x, y, held);
-        var bodies = new byte[checked(2 * steps)][];
-        for (int i = 0; i < bodies.Length; i += 2) (bodies[i], bodies[i + 1]) = (press, release);
-        return io.SendBatch("PointerEvent", bodies, ct);
+        // The button-mask overload also sets the complete physical button state after scrolling.
+        if (setButtons) return io.Send("ScrollEvent", scroll, ct, ("PointerEvent", Messages.PointerEvent(x, y, held)));
+        return io.Send("ScrollEvent", scroll, ct);
     }
 
     private static (int X, int Y) PointerPixels(int x, int y, Messages.Mode mode)
@@ -223,6 +251,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private static int AdjacentPixel(int pixel, int logicalLength, int backingLength)
     {
         // Move by at least one Mac point and one representable wire pixel.
+        if (logicalLength == 1 || backingLength == 1) return pixel;
         int step = (backingLength + logicalLength - 1) / logicalLength;
         return pixel + step < backingLength ? pixel + step : Math.Max(0, pixel - step);
     }

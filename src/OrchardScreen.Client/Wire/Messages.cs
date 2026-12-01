@@ -89,11 +89,43 @@ internal static class Messages
 
     internal static byte[] PointerEvent(int x, int y, PointerButtons buttons)
     {
-        if (((byte)buttons & 0x80) != 0) throw new ArgumentOutOfRangeException(nameof(buttons));
+        if ((buttons & ~(PointerButtons.Left | PointerButtons.Right | PointerButtons.Middle)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(buttons));
         byte[] message = [5, (byte)buttons, 0, 0, 0, 0];
         Wire.Put16(message, 2, x);
         Wire.Put16(message, 4, y);
         return message;
+    }
+
+    // Screen Sharing.app sends Quartz scroll deltas in integer lines, 16.16 lines and points.
+    internal static byte[] ScrollEvent(int x, int y, int deltaX, int deltaY, bool pixels, bool continuous = false)
+    {
+        byte[] message = new byte[58];
+        message[0] = 0x17;
+        Wire.Put16(message, 2, message.Length - 4);
+        Wire.Put16(message, 4, 1);
+        Wire.Put16(message, 6, 0x0b);
+        WriteAxis(0, deltaX, nameof(deltaX));
+        WriteAxis(1, deltaY, nameof(deltaY));
+        Wire.Put16(message, 52, pixels || continuous ? 2 : 0);
+        Wire.Put16(message, 54, x);
+        Wire.Put16(message, 56, y);
+        return message;
+
+        void WriteAxis(int axis, int delta, string paramName)
+        {
+            const int pointsPerLine = 10;
+            long points = pixels ? delta : (long)delta * pointsPerLine;
+            long fixedLines = points * 65536 / pointsPerLine;
+            if (fixedLines is < int.MinValue or > int.MaxValue)
+                throw new ArgumentOutOfRangeException(paramName, delta, "Scroll delta exceeds the signed 16.16 line field.");
+            int lines = (int)(points / pointsPerLine);
+            // Even a sub-line pixel movement carries a signed unit in the integer field.
+            if (lines == 0) lines = Math.Sign(delta);
+            BinaryPrimitives.WriteInt16BigEndian(message.AsSpan(8 + 2 * axis), (short)lines);
+            BinaryPrimitives.WriteInt32BigEndian(message.AsSpan(14 + 4 * axis), (int)fixedLines);
+            BinaryPrimitives.WriteInt32BigEndian(message.AsSpan(26 + 4 * axis), (int)points);
+        }
     }
 
     // Live Mac: exactly 8 bytes. A shorter or longer fetch desynchronizes its message parser.
