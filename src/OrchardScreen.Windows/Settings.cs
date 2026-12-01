@@ -22,10 +22,9 @@ public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Position
         _ => new(1920, 1080, 1920, 1080),
     };
 
-    internal ConnectionOptions CreateConnectionOptions(SavedHost host, DesktopSize size, bool matchWindow) =>
+    internal ConnectionOptions CreateConnectionOptions(SavedHost host, DesktopSize size) =>
         new(host.Host, host.User, host.Port, size.LogicalWidth, size.LogicalHeight, Depth: Depth, Media: Video,
-            RenderWidth: size.RenderWidth, RenderHeight: size.RenderHeight,
-            DynamicResolution: matchWindow || size.RenderWidth != size.LogicalWidth || size.RenderHeight != size.LogicalHeight);
+            RenderWidth: size.RenderWidth, RenderHeight: size.RenderHeight, DynamicResolution: true);
 }
 
 [JsonSerializable(typeof(Settings))]

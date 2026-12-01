@@ -41,6 +41,11 @@ internal sealed class WindowResolution(DesktopSize initial)
         awaitingLayout = false;
     }
 
+    internal void ResetRequest()
+    {
+        if (!awaitingLayout) lastRequested = Current;
+    }
+
     internal DesktopSize? TakeRequest(bool mediaBusy)
     {
         if (awaitingLayout || mediaBusy || Desired is not { } size || size == lastRequested || size == Current)

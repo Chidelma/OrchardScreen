@@ -86,4 +86,21 @@ public class DesktopSizeTests
         Assert.Null(state.TakeRequest(false));
         Assert.Equal(custom, state.Current);
     }
+
+    [Fact]
+    public void ReenablingMatchWindowRequestsTheWindowSizeAfterAnExternalResize()
+    {
+        var window = new DesktopSize(3144, 1792, 1572, 896);
+        var external = new DesktopSize(1280, 720, 1280, 720);
+        var state = new WindowResolution(window) { Desired = null };
+        state.Confirm(external);
+        state.Desired = window;
+        Assert.Null(state.TakeRequest(false)); // Unsolicited change alone does not fight the Mac.
+
+        state.ResetRequest();
+        Assert.Equal(window, state.TakeRequest(false));
+        // Resetting while a request is already in flight must not clear the pending guard.
+        state.ResetRequest();
+        Assert.Null(state.TakeRequest(false));
+    }
 }

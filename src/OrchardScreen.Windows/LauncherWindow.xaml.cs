@@ -284,7 +284,7 @@ public sealed partial class LauncherWindow : Window
             bool match = settings.Resolution == DesktopResolution.MatchWindow;
             var placement = match ? ViewerPlacement.ForWindow(this) : (ViewerPlacement?)null;
             var desktop = settings.InitialSize(placement?.Desktop);
-            var session = new RfbSession(settings.CreateConnectionOptions(host, desktop, match));
+            var session = new RfbSession(settings.CreateConnectionOptions(host, desktop));
             await connection.ConnectAsync(session, ct => session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 accepted =>
                 {

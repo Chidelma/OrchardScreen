@@ -379,6 +379,8 @@ public sealed class MediaSession : IDisposable
             nextAudioReceiver = null;
             retiredAudioSources.Clear();
             audioOrder.Clear();
+            audioSource = null;
+            audioSourceMayChange = false;
         }
         else
         {

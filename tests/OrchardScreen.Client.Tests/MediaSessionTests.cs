@@ -262,6 +262,33 @@ public class MediaSessionTests
     }
 
     [Fact(Timeout = 5000)]
+    public async Task AudioKeyPromotionAcceptsNewSourceEvenAfterAnEarlierSourceSwitch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var first = media.CreateOffer();
+        media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 20);
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        async Task Audio(byte[] offer, uint source, ushort seq) =>
+            await mac.SendAsync(SrtpSender.Protect(offer[0x52..0x80], seq, 0, source, [9], true, (uint)seq * 480, 101),
+                media.LocalAudioEndPoint, ct);
+
+        await Audio(first, 33, 1);
+        Assert.Equal(33u, (await media.Audio.ReadAsync(ct)).Ssrc);
+
+        var second = Assert.IsType<byte[]>(media.BeginReoffer(new(1572, 896, 3144, 1792, 0, 0, [])));
+        media.OfferSent(Stopwatch.GetTimestamp());
+        // An old-key source switch before the new key arrives consumes audioSourceMayChange.
+        await Audio(first, 34, 2);
+        Assert.Equal(34u, (await media.Audio.ReadAsync(ct)).Ssrc);
+
+        media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 70);
+        await Audio(second, 89, 1);
+        var promoted = await media.Audio.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(1), ct);
+        Assert.Equal(89u, promoted.Ssrc);
+    }
+
+    [Fact(Timeout = 5000)]
     public async Task ReofferWithNoAnswerTimesOutAndIgnoresLateAnswer()
     {
         using var media = new MediaSession(IPAddress.Loopback, 0, 0);

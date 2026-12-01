@@ -202,6 +202,7 @@ public sealed partial class ViewerWindow : Window
         void StateChanged(MediaState state) => Dispatch(SendResize);
         void MediaStarted(MediaSession media) => Dispatch(() =>
         {
+            if (ReferenceEquals(observed, media)) return;
             observed = media;
             media.StateChanged += StateChanged;
             SendResize();
@@ -244,7 +245,11 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
-    private void OnMatchWindow(object sender, RoutedEventArgs e) => ScheduleResize();
+    private void OnMatchWindow(object sender, RoutedEventArgs e)
+    {
+        if (MatchItem.IsChecked) resolution.ResetRequest();
+        ScheduleResize();
+    }
 
     private async Task StopAsync()
     {
@@ -320,7 +325,7 @@ public sealed partial class ViewerWindow : Window
             var settings = SettingsStore.Load();
             bool match = MatchItem.IsChecked;
             var desktop = match ? WindowDesktop() ?? resolution.Current : resolution.Current;
-            var next = new RfbSession(settings.CreateConnectionOptions(host, desktop, match));
+            var next = new RfbSession(settings.CreateConnectionOptions(host, desktop));
             await connection.ReconnectAsync(next, ct => next.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 session =>
                 {

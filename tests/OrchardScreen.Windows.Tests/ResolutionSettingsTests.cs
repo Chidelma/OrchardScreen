@@ -19,7 +19,7 @@ public class ResolutionSettingsTests
         Assert.Equal(window, settings.InitialSize(window));
         Assert.Equal(new ConnectionOptions("mac", "user", 5901, 1572, 896, Depth: PixelDepth.Bits16, Media: false,
             RenderWidth: 3144, RenderHeight: 1792, DynamicResolution: true),
-            settings.CreateConnectionOptions(Host, window, matchWindow: true));
+            settings.CreateConnectionOptions(Host, window));
     }
 
     [Theory]
@@ -28,13 +28,14 @@ public class ResolutionSettingsTests
     [InlineData("\"UltraHd\"", 3840, 2160, 3840, 2160)]
     [InlineData("1", 3840, 2160, 3840, 2160)]
     [InlineData("\"Retina2x\"", 3840, 2160, 1920, 1080)]
-    public void FixedPresetsKeepTheirBackingAndLogicalSizes(string value, int rw, int rh, int lw, int lh)
+    public void FixedPresetsKeepTheirBackingAndLogicalSizesAndEnableDynamicResize(string value, int rw, int rh, int lw, int lh)
     {
         var settings = JsonSerializer.Deserialize($"{{\"Resolution\":{value}}}", SettingsJson.Default.Settings)!;
         var size = settings.InitialSize(new(800, 600, 800, 600));
         Assert.Equal(new DesktopSize(rw, rh, lw, lh), size);
-        var options = settings.CreateConnectionOptions(Host, size, matchWindow: false);
+        var options = settings.CreateConnectionOptions(Host, size);
         Assert.Equal((rw, rh, lw, lh), (options.RenderWidth!.Value, options.RenderHeight!.Value,
             options.LogicalWidth, options.LogicalHeight));
+        Assert.True(options.DynamicResolution);
     }
 }
