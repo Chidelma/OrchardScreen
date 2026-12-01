@@ -50,7 +50,7 @@ Only the 960×540 case uses the additional samples. Its YUV drawing cost increas
 Use the same plaintext `.rtp` capture from `--probe-media --dump` for both builds. The CLI loads it once, warms up with one replay, and reports median elapsed time and managed allocations over seven more replays. Each replay assembles Annex B pictures in decoding order and hashes their bytes. Check the SHA-256, picture count and loss counters before comparing timings.
 
 ```sh
-dotnet run -c Release --project src/RfbDesk.Cli -- depacketize --measure out/long.rtp
+dotnet run -c Release --project src/OrchardScreen.Cli -- depacketize --measure out/long.rtp
 ```
 
 On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and 71,881,782 identical bytes before and after the fragment-storage change. With tiered compilation disabled for both builds, managed allocation fell from 343.0 MB to 77.3 MB. Across two processes per build, median replay time was 35.0–41.1 ms before and 28.3–30.7 ms after. These measurements cover depacketizing, ordering, assembly and hashing. The viewer's connection metrics cover packet-to-Present timing during a session.
@@ -84,7 +84,7 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | Step | Delivers | Verified by |
 |---|---|---|
 | 1 | `MediaSession` in the protocol library: offer built in code (no captured templates), UDP receive, SRTP, depacketizing, access units, stats | Unit tests; CLI live tests from the Mac and from Windows |
-| 2 | `HevcDecoder` (software) and the YUV canvas and shader in `RfbDesk.Windows` | `RfbDesk.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
+| 2 | `HevcDecoder` (software) and the YUV canvas and shader in `OrchardScreen.Windows` | `OrchardScreen.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
 | 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
 | 5 | Media re-offer after `0x451` resizes | Live tests with resizes |
@@ -98,5 +98,5 @@ A 3840×2160, 60 Hz scroll test dropped one middle RTP fragment of the base stri
 | Risk | Plan |
 |---|---|
 | The server may omit a visible strip after a keyframe request | Track recovery attempts and completed canvases during live use. The three-second deadline includes waiting for visible strip coverage |
-| The packaged `RfbDesk.exe` may trigger a Windows firewall prompt for inbound UDP | Check at step 3 |
+| The packaged `OrchardScreen.exe` may trigger a Windows firewall prompt for inbound UDP | Check at step 3 |
 | CPU load of software decode at 4K | Measure at step 3; NVDEC at step 4 |

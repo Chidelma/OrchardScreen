@@ -1,6 +1,6 @@
-# Agent rules for RfbDesk
+# Agent rules for OrchardScreen
 
-RfbDesk is MIT-licensed, so it must stay a clean-room implementation.
+OrchardScreen is MIT-licensed, so it must stay a clean-room implementation.
 
 ## Clean room
 
@@ -15,11 +15,11 @@ When the document doesn't settle a question, find out with a live test, or stop 
 ## Live tests
 
 - The test Mac is the owner's everyday machine.
-- The password comes from the `RFBDESK_PASSWORD` environment variable. Never print it, log it, or write it to a file.
+- The password comes from the `ORCHARDSCREEN_PASSWORD` environment variable. Never print it, log it, or write it to a file.
 - Only send input with no visible effect: a pointer move that is put back afterwards, or a lone modifier key. Before doing so, check that nobody is using the Mac: `HIDIdleTime` should be over 60 seconds.
 
 ## Build
 
 - `dotnet test` builds and tests the protocol library and the CLI. It works on macOS and Windows.
-- `src/RfbDesk.Windows` (WinUI 3) and `tests/RfbDesk.Windows.Tests` build only on Windows. Use `scripts/win run '<PowerShell>'` from the Mac.
+- `src/OrchardScreen.Windows` (WinUI 3) and `tests/OrchardScreen.Windows.Tests` build only on Windows. Use `scripts/win run '<PowerShell>'` from the Mac.
 - The Windows desktop is in use. Don't start windowed programs there.

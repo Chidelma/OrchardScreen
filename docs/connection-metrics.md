@@ -4,12 +4,12 @@ When scrolling becomes blurry, note the time. Find the matching UTC sample and c
 
 ## Reading a session
 
-The Windows viewer records one JSON line per second and a final partial interval on detach. Files live under `%LOCALAPPDATA%\RfbDesk\metrics\`. The launcher setting **Save connection metrics** (under Settings) takes effect on the next connection and defaults to on. Files contain numeric measurements, timing, display dimensions, connection states, a viewer build ID and a random session ID. All processing is local.
+The Windows viewer records one JSON line per second and a final partial interval on detach. Files live under `%LOCALAPPDATA%\OrchardScreen\metrics\`. The launcher setting **Save connection metrics** (under Settings) takes effect on the next connection and defaults to on. Files contain numeric measurements, timing, display dimensions, connection states, a viewer build ID and a random session ID. All processing is local.
 
 ```powershell
-rfbdesk-cli metrics
-rfbdesk-cli metrics C:\captures\metrics
-Get-Content (Get-ChildItem "$env:LOCALAPPDATA\RfbDesk\metrics\session-*.jsonl" |
+orchardscreen-cli metrics
+orchardscreen-cli metrics C:\captures\metrics
+Get-Content (Get-ChildItem "$env:LOCALAPPDATA\OrchardScreen\metrics\session-*.jsonl" |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName -Wait -Tail 1
 ```
 

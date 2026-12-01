@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace RfbDesk.Diagnostics;
+namespace OrchardScreen.Diagnostics;
 
 internal sealed record SessionMetricRow(int Schema, Guid SessionId, DateTimeOffset Utc, double ElapsedMs,
     double IntervalMs, bool Final, string Path, string? MediaState, string? MediaEndReason, double? TcpRttMs,

@@ -1,0 +1,439 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace OrchardScreen.Client;
+
+public sealed partial class RfbSession
+{
+    private long requested;
+    private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
+    private bool resizing; // On the reader while it stops media for a resize whose requests it sends itself.
+    private readonly byte[] headerScratch = new byte[16];
+    private readonly byte[] pixelScratch = new byte[65536];
+    private readonly byte[] compressedScratch = new byte[65536];
+
+    private async Task Negotiate(Transport io, CancellationToken ct)
+    {
+        var banner = await io.Bytes(12, ct);
+        Report($"Server version {Encoding.ASCII.GetString(banner).TrimEnd()}");
+        io.TraceRead("ProtocolVersion", 0);
+        if (!banner.AsSpan().SequenceEqual(Messages.Banner)) throw new NotSupportedException("Expected RFB 003.889 (macOS Screen Sharing).");
+        await io.Send("ProtocolVersion", Messages.Banner, ct);
+        long start = io.Received;
+        int count = (await io.Bytes(1, ct))[0];
+        if (count == 0) throw new InvalidDataException("Server offered no security types (failure list).");
+        var types = await io.Bytes(count, ct);
+        io.TraceRead("security types", start);
+        Report($"Server security types [{string.Join(", ", types)}]");
+        if (!types.Contains((byte)33)) throw new NotSupportedException("Server did not offer required security type 33.");
+    }
+
+    internal async Task Initialize(Transport transport, RecordLayer recordLayer, CancellationToken ct)
+    {
+        io = transport;
+        io.Records = recordLayer;
+        await io.Send("ClientInit", Messages.ClientInit, ct);
+        long start = io.Received;
+        var init = await io.Bytes(24, ct);
+        framebuffer = new(Wire.U16(init), Wire.U16(init, 2));
+        format = PixelFormat.Parse(init.AsSpan(4));
+        DesktopName = Messages.DesktopName(await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct));
+        io.TraceRead("ServerInit", start);
+        Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format} name={DesktopName}");
+        // ViewerInfo (§5.5) is omitted: its byte format is unconfirmed, a guessed one
+        // stalls the rekey, and macOS rekeys and streams frames without it.
+        await io.Send("SetEncryption(1)", Messages.Encryption1, ct);
+
+        // Full duplex: accept the rekey immediately while finishing the cleartext
+        // prelude. §9's first encrypted outbound record is always 0x1d, seq=0.
+        var rekey = FirstRekey(ct);
+        try
+        {
+            await io.Send("SetEncryption(2)", Messages.Encryption2, ct);
+        }
+        catch
+        {
+            client.Dispose();
+            try { await rekey; } catch (Exception) { /* Preserve the write failure. */ }
+            throw;
+        }
+        await InstallRekey(await rekey, ct);
+        Count("message 0x00");
+        Count("encoding 0x44f");
+        io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
+        var mode = new Messages.Mode(options.LogicalWidth, options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
+        await io.Send("SetDisplayConfiguration", Messages.DisplayConfiguration(mode), ct);
+        await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
+        var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
+        if (format.Bits != wanted[4] || !format.Supported)
+        {
+            await io.Send("SetPixelFormat", wanted, ct);
+            format = PixelFormat.Parse(wanted.AsSpan(4));
+        }
+        format.Validate();
+        await RequestUpdate(incremental: false, ct);
+        await AutoUpdate(ct);
+        ready = true;
+    }
+
+    private async ValueTask HandleMedia(byte[] payload, CancellationToken ct)
+    {
+        if (!options.Media || payload.Length < 4) return;
+        int type = Wire.U16(payload, 2);
+        if (type == 2)
+        {
+            media?.Answered(Stopwatch.GetTimestamp());
+            return;
+        }
+        if (type != 1 || media is not null) return;
+
+        MediaSession created;
+        string? bindError = null;
+        byte[]? offer = null;
+        lock (lifetime)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (payload.Length < 22 || Wire.U16(payload, 8) == 0 || Wire.U16(payload, 14) == 0)
+                created = new(MediaState.Unavailable, MediaEndReason.NoPorts);
+            else
+            {
+                var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
+                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14)); }
+                catch (SocketException error)
+                {
+                    bindError = error.Message;
+                    created = new(MediaState.Failed, MediaEndReason.BindFailed);
+                }
+            }
+            media = created;
+            created.StateChanged += state =>
+            {
+                if (state == MediaState.Failed && !disposed && !resizing) _ = ResumeFramebuffer();
+            };
+            if (created.State == MediaState.Negotiating) offer = created.CreateOffer();
+        }
+        try
+        {
+            if (bindError is not null) Report($"Media UDP bind failed: {bindError}");
+            MediaStarted?.Invoke(created);
+            // No ports or no sockets: framebuffer updates need 0x3f2 withdrawn, as after media.
+            if (offer is null)
+            {
+                await ResumeFramebuffer();
+                return;
+            }
+            // A subscriber may already have stopped media.
+            if (created.State != MediaState.Negotiating) return;
+            await io.Send("MediaStreamOptions", offer, ct);
+            created.OfferSent(Stopwatch.GetTimestamp());
+        }
+        finally
+        {
+            if (offer is not null) CryptographicOperations.ZeroMemory(offer);
+        }
+    }
+
+    /// <summary>Back on the framebuffer path after media fails or stops. While 0x3f2 stays advertised the Mac
+    /// answers framebuffer requests with metadata only, so first advertise the list without it, then ask
+    /// for a full frame, which restarts the request-per-update cycle. Live 2026-11-29: the full frame came
+    /// 770 ms after media ended. The pixels from before video are stale, so the reader
+    /// starts a fresh framebuffer that is complete again only once the full frame has covered it.
+    /// A closed session surfaces its error on the reader.</summary>
+    private async Task ResumeFramebuffer()
+    {
+        Volatile.Write(ref resync, 1);
+        try
+        {
+            await io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
+            await RearmFramebuffer(CancellationToken.None);
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            Report($"Resuming framebuffer updates failed: {e.Message}");
+        }
+    }
+
+    private int[] Encodings => [.. (Probe.Encodings ?? Messages.Encodings).Where(e => e != 0x3f2)];
+
+    private async Task<byte[]> FirstRekey(CancellationToken ct)
+    {
+        var header = await io.Bytes(4, ct);
+        if (header[0] != 0 || Wire.U16(header, 2) != 1)
+            throw new InvalidDataException("Expected a single-rectangle FramebufferUpdate for initial rekey.");
+        var rect = await io.Bytes(12, ct);
+        if (Wire.U64(rect) != 0 || Wire.U32(rect, 8) != 0x44f)
+            throw new InvalidDataException($"Expected initial rekey 0x44f, received encoding 0x{Wire.U32(rect, 8):x}.");
+        return await io.Bytes(36, ct);
+    }
+
+    private async ValueTask InstallRekey(byte[] data, CancellationToken ct) =>
+        Report($"Rekey generation={await io.InstallRekey(data, ct)}");
+
+    private async Task RequestUpdate(bool incremental, CancellationToken ct)
+    {
+        await io.Send("FramebufferUpdateRequest", Messages.FrameRequest(Framebuffer.Width, Framebuffer.Height, incremental), ct);
+        Volatile.Write(ref requested, Stopwatch.GetTimestamp());
+    }
+
+    private ValueTask AutoUpdate(CancellationToken ct) =>
+        io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(Framebuffer.Width, Framebuffer.Height), ct);
+
+    private async ValueTask RearmFramebuffer(CancellationToken ct)
+    {
+        var frame = Framebuffer;
+        await io.Send("AutoFrameBufferUpdate", Messages.AutoUpdate(frame.Width, frame.Height), ct,
+            ("FramebufferUpdateRequest", Messages.FrameRequest(frame.Width, frame.Height)));
+        Volatile.Write(ref requested, Stopwatch.GetTimestamp());
+    }
+
+    private async Task ReadServerMessage(CancellationToken ct)
+    {
+        long start = io.Received;
+        bool fresh = !io.HasPending;
+        await io.ReadAsync(headerScratch.AsMemory(0, 1), ct);
+        byte type = headerScratch[0];
+        long arrived = fresh ? io.RecordArrived : Stopwatch.GetTimestamp();
+        string label = $"message 0x{type:x2}";
+        Count(label);
+        switch (type)
+        {
+            case 0: await Update(arrived, ct); break;
+            case 2: break; // Bell
+            case 0x14:
+                await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
+                await io.Skip(Wire.U16(headerScratch, 1), ct);
+                break;
+            case 0x1f:
+                var header = await io.Bytes(15, ct);
+                IReadOnlyList<PasteboardItem> items = [];
+                // Oversized content is skipped like an empty pasteboard; the session continues.
+                if (Pasteboard.Fits(header)) items = Pasteboard.Decode(header, await io.Bytes((int)Wire.U32(header, 11), ct));
+                else
+                {
+                    Report($"Skipped a {Wire.U32(header, 11)}-byte clipboard reply over the size limit");
+                    await io.Skip(Wire.U32(header, 11), ct);
+                }
+                TaskCompletionSource<IReadOnlyList<PasteboardItem>>? reply = null;
+                lock (lifetime)
+                    if (fetches.First is { } first)
+                    {
+                        reply = first.Value;
+                        fetches.RemoveFirst();
+                    }
+                reply?.TrySetResult(items);
+                break;
+            case 3: // standard ServerCutText
+                await io.ReadAsync(headerScratch.AsMemory(0, 7), ct);
+                await io.Skip(Wire.U32(headerScratch, 3), ct);
+                break;
+            default: throw new InvalidDataException($"Cannot determine length of server {label}.");
+        }
+        io.TraceRead(label, start);
+    }
+
+    private async Task Update(long arrived, CancellationToken ct)
+    {
+        long start = io.Received - 1, decode = 0, painted = 0, copied = 0;
+        await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
+        int count = Wire.U16(headerScratch, 1);
+        var regions = new List<Rectangle>(Math.Min(count, 64));
+        long answered = Volatile.Read(ref requested);
+        if (Interlocked.Exchange(ref resync, 0) != 0) framebuffer = new(Framebuffer.Width, Framebuffer.Height);
+        // The live Mac answers each request with one update and doesn't stream after 0x09, so
+        // every update asks for the next. Asking before reading the rectangles lets the Mac
+        // encode the next update while this one is received and decoded; the rectangles are read
+        // while the request waits for the writer. Until the first full frame has arrived, ask
+        // afterwards, once it is known whether a full frame is still needed.
+        // While video arrives over media, the Mac still pushes cursor and layout rectangles unasked,
+        // as it does for the native client, so framebuffer requests stop.
+        bool pollAfter = media is not { State: MediaState.Active };
+        bool early = Framebuffer.IsComplete && Probe.Poll && pollAfter;
+        Task? next = early ? RequestUpdate(incremental: !Probe.Full, ct) : null;
+        for (int i = 0; i < count; i++)
+        {
+            long rectangle = io.Received;
+            await io.ReadAsync(headerScratch.AsMemory(0, 12), ct);
+            var area = Metadata.Bounds(headerScratch);
+            uint encoding = Wire.U32(headerScratch, 8);
+            string name = $"encoding 0x{encoding:x}";
+            Count(name);
+            if (encoding == 0xffffff20) // LastRect (-224)
+            {
+                io.TraceRead(name, rectangle);
+                break;
+            }
+            switch (encoding)
+            {
+                case 0:
+                case 6:
+                    Framebuffer.Validate(area);
+                    decode += encoding == 0 ? await PaintRaw(area, ct) : await PaintZlib(area, ct);
+                    painted += (long)area.Width * area.Height;
+                    regions.Add(area);
+                    break;
+                case 0x44f:
+                    await InstallRekey(await io.Bytes(36, ct), ct);
+                    break;
+                case 0x450: await Cursor(area, ct); break;
+                case 0x451:
+                    var layout = Metadata.Layout(await Blob16(ct), area);
+                    if (layout.LogicalWidth > 0 && layout.LogicalHeight > 0) inputLayout = layout;
+                    bool resume = false;
+                    if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
+                    {
+                        framebuffer = new(layout.Width, layout.Height);
+                        regions.Clear();
+                        // The Mac stops video after a resize until it gets a new offer (§10.9), which
+                        // this client does not send yet. The requests below resume the framebuffer.
+                        if (media is { State: MediaState.Active } resized)
+                        {
+                            resizing = true;
+                            try { resized.Stop("The Mac's display size changed.", MediaEndReason.PictureSizeChanged); }
+                            finally { resizing = false; }
+                            resume = true;
+                        }
+                    }
+                    Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
+                    if (resume) await io.Send("SetEncodings", Messages.SetEncodings(Encodings), ct);
+                    await RearmFramebuffer(ct);
+                    pollAfter = false;
+                    LayoutChanged?.Invoke(layout);
+                    break;
+                case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
+                case 0x453: // VendorKeysyms
+                case 0x456: // DeviceInfo
+                    await io.Skip(await ReadU16(ct), ct);
+                    break;
+                case 0x3f2: // Media announcement or answer, §8.8.
+                    await HandleMedia(await Blob16(ct), ct);
+                    break;
+                case 1: // CopyRect
+                    await io.ReadAsync(headerScratch.AsMemory(0, 4), ct);
+                    long copying = Stopwatch.GetTimestamp();
+                    Framebuffer.Copy(Wire.U16(headerScratch), Wire.U16(headerScratch, 2), area);
+                    decode += Stopwatch.GetTimestamp() - copying;
+                    copied += (long)area.Width * area.Height;
+                    regions.Add(area);
+                    break;
+                case 16: // ZRLE
+                case 0x3f3: // Bounded rectangle with an unadvertised pixel encoding.
+                    await io.Skip(await ReadU32(ct), ct);
+                    Framebuffer.Invalidate(area);
+                    break;
+                default: throw new InvalidDataException($"Cannot determine rectangle length for {name}, rect {i + 1}/{count}.");
+            }
+            io.TraceRead(name, rectangle);
+        }
+        long read = Stopwatch.GetTimestamp();
+        if (next is not null) await next;
+        // A layout or a media fallback rearms the Mac with its own full-frame request.
+        else if (pollAfter && Volatile.Read(ref resync) == 0 && media is not { State: MediaState.Active } &&
+            (Probe.Poll || !Framebuffer.IsComplete))
+            await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
+        long delivering = Stopwatch.GetTimestamp();
+        if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly(), arrived));
+        UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),
+            Stopwatch.GetElapsedTime(0, decode), Stopwatch.GetElapsedTime(delivering), io.Received - start, painted, copied, count));
+    }
+
+    private async ValueTask<long> PaintRaw(Rectangle area, CancellationToken ct)
+    {
+        if (area.Width == 0 || area.Height == 0) return 0;
+        int stride = checked(area.Width * format.BytesPerPixel);
+        byte[]? rented = stride <= pixelScratch.Length ? null : ArrayPool<byte>.Shared.Rent(stride);
+        byte[] chunkBuffer = rented ?? pixelScratch;
+        int rowsPerChunk = chunkBuffer.Length / stride;
+        long decode = 0;
+        try
+        {
+            for (int y = 0; y < area.Height;)
+            {
+                int rows = Math.Min(rowsPerChunk, area.Height - y);
+                int bytes = rows * stride;
+                await io.ReadAsync(chunkBuffer.AsMemory(0, bytes), ct);
+                long decoding = Stopwatch.GetTimestamp();
+                Framebuffer.Paint(new(area.X, area.Y + y, area.Width, rows), chunkBuffer.AsSpan(0, bytes), format);
+                decode += Stopwatch.GetTimestamp() - decoding;
+                y += rows;
+            }
+        }
+        finally { if (rented is not null) ArrayPool<byte>.Shared.Return(rented); }
+        return decode;
+    }
+
+    private async ValueTask<long> PaintZlib(Rectangle area, CancellationToken ct)
+    {
+        int stride = checked(area.Width * format.BytesPerPixel);
+        int length = checked(stride * area.Height);
+        int compressedLength = Wire.Size(await ReadU32(ct), length + (length / 100) + 65536, "zlib");
+        byte[]? rentedCompressed = compressedLength <= compressedScratch.Length ? null : ArrayPool<byte>.Shared.Rent(compressedLength);
+        byte[] compressed = rentedCompressed ?? compressedScratch;
+        byte[]? rentedPixels = stride <= pixelScratch.Length ? null : ArrayPool<byte>.Shared.Rent(stride);
+        byte[] chunkBuffer = rentedPixels ?? pixelScratch;
+        try
+        {
+            await io.ReadAsync(compressed.AsMemory(0, compressedLength), ct);
+            long decoding = Stopwatch.GetTimestamp();
+            inflater.Begin(compressed, 0, compressedLength);
+            try
+            {
+                if (length > 0)
+                {
+                    int rowsPerChunk = chunkBuffer.Length / stride;
+                    for (int y = 0; y < area.Height;)
+                    {
+                        int rows = Math.Min(rowsPerChunk, area.Height - y);
+                        var chunk = chunkBuffer.AsSpan(0, rows * stride);
+                        inflater.Read(chunk);
+                        Framebuffer.Paint(new(area.X, area.Y + y, area.Width, rows), chunk, format);
+                        y += rows;
+                    }
+                }
+                inflater.Finish();
+            }
+            finally { inflater.Clear(); }
+            return Stopwatch.GetTimestamp() - decoding;
+        }
+        finally
+        {
+            if (rentedPixels is not null) ArrayPool<byte>.Shared.Return(rentedPixels);
+            if (rentedCompressed is not null) ArrayPool<byte>.Shared.Return(rentedCompressed);
+        }
+    }
+
+    private async ValueTask<ushort> ReadU16(CancellationToken ct)
+    {
+        await io.ReadAsync(headerScratch.AsMemory(0, 2), ct);
+        return Wire.U16(headerScratch);
+    }
+
+    private async ValueTask<uint> ReadU32(CancellationToken ct)
+    {
+        await io.ReadAsync(headerScratch.AsMemory(0, 4), ct);
+        return Wire.U32(headerScratch);
+    }
+
+    private async ValueTask<byte[]> Blob16(CancellationToken ct) => await io.Bytes(await ReadU16(ct), ct);
+    private async ValueTask<byte[]> Blob32(string name, int max, CancellationToken ct) =>
+        await io.Bytes(Wire.Size(await ReadU32(ct), max, name), ct);
+
+    private async Task Cursor(Rectangle area, CancellationToken ct)
+    {
+        uint id = await ReadU32(ct);
+        byte[] data = await Blob32("cursor", 16 << 20, ct);
+        if (data.Length > 0)
+        {
+            int count = Wire.Size((uint)area.Width * (uint)area.Height, 4 << 20, "cursor pixels");
+            using var cursorInflater = new SessionInflater();
+            var parts = cursorInflater.Decode(data, count * 5);
+            var pixels = parts[..(count * 4)];
+            for (int i = 0; i < count; i++) pixels[4 * i + 3] = parts[count * 4 + i];
+            cursors[id] = new(id, area, pixels);
+        }
+        if (cursors.TryGetValue(id, out var cursor)) CursorChanged?.Invoke(cursor);
+    }
+}

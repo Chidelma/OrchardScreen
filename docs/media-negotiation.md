@@ -1,6 +1,6 @@
 # Media negotiation (High Performance mode)
 
-Observed on 2026-11-29 on one Mac (macOS 26, Apple silicon): the native Screen Sharing.app, in High Performance mode, connected to that same Mac through `rfbdesk-cli relay`, with the decrypted records and macOS's own logs read side by side. Section numbers (§) refer to the protocol document named in AGENTS.md. Field meanings marked *inferred* come from matching values against the configuration AVConference writes to the system log; the rest are only values seen once.
+Observed on 2026-11-29 on one Mac (macOS 26, Apple silicon): the native Screen Sharing.app, in High Performance mode, connected to that same Mac through `orchardscreen-cli relay`, with the decrypted records and macOS's own logs read side by side. Section numbers (§) refer to the protocol document named in AGENTS.md. Field meanings marked *inferred* come from matching values against the configuration AVConference writes to the system log; the rest are only values seen once.
 
 ## Sequence
 
@@ -118,7 +118,7 @@ On one Mac the client's ports collide with the server's unless the two TCP ends 
 
 ## Own offer from the CLI
 
-`rfbdesk-cli <host> --user <account> --probe-media <seconds> [--local <client address>] [--dump <prefix>]` enables media in the protocol session. The session advertises `0x3f2` first and binds the announced UDP ports on the TCP connection's local address. Use `--local` to choose that TCP address. The library generates four SRTP keys and sends a `0x1c` offer with a fresh session UUID and a separate CallID and SSRC for each stream. After the answer it authenticates and decrypts video with the video stream's `key2`. A separate receiver uses the audio stream's `key2` and delivers PT 101 payloads to the viewer. The probe reports receive statistics and picture and byte counts per strip. With `--dump`, it writes decrypted video RTP to `<prefix>.rtp` and complete strip pictures in Annex B decoding order to `<prefix>.h265`.
+`orchardscreen-cli <host> --user <account> --probe-media <seconds> [--local <client address>] [--dump <prefix>]` enables media in the protocol session. The session advertises `0x3f2` first and binds the announced UDP ports on the TCP connection's local address. Use `--local` to choose that TCP address. The library generates four SRTP keys and sends a `0x1c` offer with a fresh session UUID and a separate CallID and SSRC for each stream. After the answer it authenticates and decrypts video with the video stream's `key2`. A separate receiver uses the audio stream's `key2` and delivers PT 101 payloads to the viewer. The probe reports receive statistics and picture and byte counts per strip. With `--dump`, it writes decrypted video RTP to `<prefix>.rtp` and complete strip pictures in Annex B decoding order to `<prefix>.h265`.
 
 Result on 2026-11-29 (host `192.168.1.7`, `--local 127.0.0.1`, 5 seconds):
 
@@ -159,10 +159,10 @@ Fed to one decoder in DON order, a 10-second capture of 2374 pictures decoded wi
 
 ## Capturing a session with the relay
 
-`rfbdesk-cli relay` accepts Screen Sharing.app as a type-33 server with its own RSA key, signs in to this Mac's screensharingd with the same account, and writes every decrypted record to a JSON Lines file. Both addresses must belong to this Mac. Authentication packets are logged by length only, and the SRTP key blobs of a `0x1c` offer are zeroed in the capture.
+`orchardscreen-cli relay` accepts Screen Sharing.app as a type-33 server with its own RSA key, signs in to this Mac's screensharingd with the same account, and writes every decrypted record to a JSON Lines file. Both addresses must belong to this Mac. Authentication packets are logged by length only, and the SRTP key blobs of a `0x1c` offer are zeroed in the capture.
 
 ```sh
-RFBDESK_PASSWORD="…" rfbdesk-cli relay --listen <this Mac's Tailscale IP>:5997 \
+ORCHARDSCREEN_PASSWORD="…" orchardscreen-cli relay --listen <this Mac's Tailscale IP>:5997 \
   --upstream <same IP>:5900 --user <account> --capture out/relay.jsonl
 ```
 

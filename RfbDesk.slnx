@@ -1,7 +1,0 @@
-<Solution>
-  <Project Path="src/RfbDesk.Client/RfbDesk.Client.csproj" />
-  <Project Path="src/RfbDesk.Cli/RfbDesk.Cli.csproj" />
-  <Project Path="src/RfbDesk.Viewer/RfbDesk.Viewer.csproj" />
-  <Project Path="tests/RfbDesk.Client.Tests/RfbDesk.Client.Tests.csproj" />
-  <Project Path="tests/RfbDesk.Viewer.Tests/RfbDesk.Viewer.Tests.csproj" />
-</Solution>

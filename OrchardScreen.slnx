@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/OrchardScreen.Client/OrchardScreen.Client.csproj" />
+  <Project Path="src/OrchardScreen.Cli/OrchardScreen.Cli.csproj" />
+  <Project Path="src/OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+  <Project Path="tests/OrchardScreen.Client.Tests/OrchardScreen.Client.Tests.csproj" />
+  <Project Path="tests/OrchardScreen.Viewer.Tests/OrchardScreen.Viewer.Tests.csproj" />
+</Solution>

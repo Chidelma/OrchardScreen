@@ -1,0 +1,199 @@
+<Window x:Class="OrchardScreen.Windows.LauncherWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:OrchardScreen.Windows"
+    Title="OrchardScreen">
+  <Window.SystemBackdrop>
+    <MicaBackdrop />
+  </Window.SystemBackdrop>
+  <Grid RowDefinitions="Auto,*,Auto">
+    <Grid.Resources>
+      <Style x:Key="Card" TargetType="Border">
+        <Setter Property="Padding" Value="16" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+      </Style>
+      <Style x:Key="SectionHeader" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+        <Setter Property="Margin" Value="2,20,0,6" />
+      </Style>
+      <Style x:Key="Description" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+      </Style>
+    </Grid.Resources>
+
+    <TitleBar x:Name="AppTitleBar" Title="OrchardScreen" BackRequested="OnBack">
+      <TitleBar.IconSource>
+        <FontIconSource Glyph="&#xE7F4;" />
+      </TitleBar.IconSource>
+      <TitleBar.RightHeader>
+        <Button x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Margin="0,0,4,0"
+                ToolTipService.ToolTip="Settings" AutomationProperties.Name="Settings" Click="OnShowSettings">
+          <FontIcon Glyph="&#xE713;" FontSize="14" />
+        </Button>
+      </TitleBar.RightHeader>
+    </TitleBar>
+
+    <!-- Home: one click on a saved Mac reconnects; the form below adds a new one. -->
+    <ScrollViewer x:Name="HomePage" Grid.Row="1">
+      <StackPanel Padding="24,0,24,24" MaxWidth="560">
+        <StackPanel x:Name="Welcome" Margin="2,12,0,4" Spacing="4">
+          <TextBlock Text="Connect to a Mac" Style="{StaticResource SubtitleTextBlockStyle}" />
+          <TextBlock Style="{StaticResource Description}"
+                     Text="On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The ⓘ button next to it shows the Mac's address." />
+        </StackPanel>
+
+        <StackPanel x:Name="RecentSection">
+          <TextBlock Text="Recent" Style="{StaticResource SectionHeader}" Margin="2,12,0,6" />
+          <ItemsControl x:Name="RecentList" IsTabStop="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="local:SavedHost">
+                <Grid>
+                  <Grid.ContextFlyout>
+                    <MenuFlyout Opening="OnRecentMenuOpening">
+                      <MenuFlyoutItem Text="Edit" Click="OnEdit">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" /></MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
+                      <MenuFlyoutItem Text="Forget" Click="OnForget">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
+                    </MenuFlyout>
+                  </Grid.ContextFlyout>
+                  <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="8"
+                          Padding="16,12,56,12" Click="OnRecentClick" Loaded="OnRecentLoaded"
+                          AutomationProperties.Name="{x:Bind DisplayName}" ToolTipService.ToolTip="{x:Bind Login}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                      <FontIcon Glyph="&#xE7F4;" FontSize="24" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{x:Bind DisplayName}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        <TextBlock Text="{x:Bind Login}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                  <Button HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Width="36" Height="36"
+                          Padding="0" Style="{StaticResource SubtleButtonStyle}" Click="OnRecentMore"
+                          ToolTipService.ToolTip="More options" AutomationProperties.Name="More options">
+                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                  </Button>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <Grid x:Name="FormHeaderRow" ColumnDefinitions="*,Auto" Margin="2,20,0,0">
+          <TextBlock x:Name="FormHeader" Text="New connection" Style="{StaticResource BodyStrongTextBlockStyle}"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <HyperlinkButton x:Name="ClearFormButton" Grid.Column="1" Content="New connection" Padding="4,2"
+                           Visibility="Collapsed" Click="OnClearForm" />
+        </Grid>
+
+        <Border Style="{StaticResource Card}" Margin="0,6,0,0">
+          <StackPanel Spacing="12">
+            <TextBox x:Name="AddressBox" Header="Address" PlaceholderText="mac-mini.local, 192.168.1.20, or a Tailscale name"
+                     TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
+            <TextBox x:Name="UserBox" Header="Mac username" PlaceholderText="Mac login name"
+                     Description="Your Mac login name, not your Apple Account."
+                     TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
+            <PasswordBox x:Name="PasswordBox" Header="Password" KeyDown="OnFieldKeyDown" />
+            <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+              <CheckBox x:Name="RememberBox" Content="Remember password" IsChecked="True" />
+              <Button x:Name="ConnectButton" Grid.Column="1" Content="Connect" MinWidth="120"
+                      Style="{StaticResource AccentButtonStyle}" Click="OnConnect" />
+            </Grid>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Settings apply to new connections; viewer options live in each viewer's menu. -->
+    <ScrollViewer x:Name="SettingsPage" Grid.Row="1" Visibility="Collapsed" KeyboardAcceleratorPlacementMode="Hidden">
+      <ScrollViewer.KeyboardAccelerators>
+        <KeyboardAccelerator Key="Escape" Invoked="OnBackKey" />
+      </ScrollViewer.KeyboardAccelerators>
+      <StackPanel Padding="24,0,24,24" MaxWidth="560" Spacing="4">
+        <TextBlock Text="Settings" Style="{StaticResource SubtitleTextBlockStyle}" Margin="2,12,0,0" />
+        <TextBlock Text="Changes apply the next time you connect." Style="{StaticResource Description}" Margin="2,0,0,0" />
+
+        <TextBlock Text="Display" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource Card}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Mac desktop size" />
+              <TextBlock Text="The Mac creates a desktop of this size for the session." Style="{StaticResource Description}" />
+            </StackPanel>
+            <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
+                      AutomationProperties.Name="Mac desktop size">
+              <ComboBoxItem Content="1920 × 1080 (Full HD)" />
+              <ComboBoxItem Content="3840 × 2160 (4K)" />
+            </ComboBox>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource Card}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="HEVC video" />
+              <TextBlock Text="Smoother motion. Falls back to standard screen updates when the Mac doesn't send video."
+                         Style="{StaticResource Description}" />
+            </StackPanel>
+            <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="HEVC video" />
+          </Grid>
+        </Border>
+        <Border Style="{StaticResource Card}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Color depth" />
+              <TextBlock Text="Used when HEVC video is off or unavailable. 16-bit uses less bandwidth, but gradients may show banding."
+                         Style="{StaticResource Description}" />
+            </StackPanel>
+            <ComboBox x:Name="DepthBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
+                      AutomationProperties.Name="Color depth">
+              <ComboBoxItem Content="Full color (32-bit)" />
+              <ComboBoxItem Content="16-bit color" />
+            </ComboBox>
+          </Grid>
+        </Border>
+
+        <TextBlock Text="Diagnostics" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource Card}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="Save connection metrics" />
+              <TextBlock Text="Records one sample per second on this PC for troubleshooting."
+                         Style="{StaticResource Description}" />
+              <HyperlinkButton Content="Open metrics folder" Padding="0" Margin="0,4,0,0" Click="OnOpenMetrics" />
+            </StackPanel>
+            <ToggleSwitch x:Name="MetricsSwitch" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="Save connection metrics" />
+          </Grid>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Progress and errors stay in view wherever the connection was started. -->
+    <StackPanel Grid.Row="2" Padding="24,0,24,16" MaxWidth="560" Spacing="8">
+      <Border x:Name="Connecting" Style="{StaticResource Card}" Padding="16,10,10,10" Visibility="Collapsed">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+          <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20" />
+          <TextBlock x:Name="ConnectingText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <Button x:Name="CancelButton" Grid.Column="2" Content="Cancel" Click="OnCancel">
+            <Button.KeyboardAccelerators>
+              <KeyboardAccelerator Key="Escape" />
+            </Button.KeyboardAccelerators>
+          </Button>
+        </Grid>
+      </Border>
+      <InfoBar x:Name="Error" Severity="Error" IsClosable="True" Visibility="Collapsed" Closed="OnErrorClosed" />
+    </StackPanel>
+  </Grid>
+</Window>

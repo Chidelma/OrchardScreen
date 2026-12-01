@@ -1,0 +1,381 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Net;
+using System.Runtime.InteropServices;
+using OrchardScreen.Client.Tests;
+using OrchardScreen.Client;
+using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Windows.Rendering;
+using OrchardScreen.Windows.Video;
+using Vortice.Direct3D;
+
+namespace OrchardScreen.Windows.Tests;
+
+public class VideoStripTests
+{
+    private static readonly (byte Y, byte U, byte V)[] Samples =
+        [(16, 128, 128), (235, 128, 128), (81, 90, 240), (145, 54, 34)];
+
+    [Fact]
+    public void FeedAcknowledgesEachDecodedPictureBeforePresentation()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        var units = ReadStrips();
+        var first = units[0];
+        var second = units[1] with { Strip = first.Strip };
+        var invalid = second with { Don = 2, Data = [] };
+        var acknowledged = new List<VideoAccessUnit>();
+
+        foreach (var unit in new[] { first, second })
+        {
+            var strip = VideoFeed.DecodePicture(decoder, unit, acknowledged.Add);
+            using var picture = strip?.Picture;
+            Assert.NotNull(picture);
+        }
+        Assert.Null(VideoFeed.DecodePicture(decoder, invalid, acknowledged.Add));
+        Assert.Equal([first, second], acknowledged);
+    }
+
+    [Fact]
+    public void ARecoveryGenerationReplacesTheVisibleStripsTogether()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var strips = new DecodedStripBuffer(64, 60);
+        var units = ReadStrips();
+        StripPicture Decode(VideoAccessUnit unit) =>
+            VideoFeed.DecodePicture(decoder, unit, _ => { })!.Value;
+
+        for (int i = 0; i < units.Count - 1; i++)
+        {
+            Assert.Equal(StripUpdate.Buffered, strips.Add(0, Decode(units[i])));
+            Assert.Empty(strips.Take(0));
+        }
+        Assert.Equal(StripUpdate.FirstCanvas, strips.Add(0, Decode(units[^1])));
+        Assert.Empty(strips.Take(1));
+
+        decoder.ResetReferences();
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(StripUpdate.Buffered, strips.Add(1, Decode(units[i])));
+            Assert.Empty(strips.Take(1));
+        }
+        Assert.Equal(StripUpdate.FirstCanvas, strips.Add(1, Decode(units[3])));
+        var batch = strips.Take(1);
+        try { Assert.Equal(new[] { 0, 1, 2, 3 }, batch.Select(strip => strip.Strip).Order()); }
+        finally { foreach (var strip in batch) strip.Picture.Dispose(); }
+
+        // The Mac can send just one changed strip again once the refreshed screen is complete.
+        Assert.Equal(StripUpdate.Published, strips.Add(1, Decode(units[0])));
+        using var single = Assert.Single(strips.Take(1)).Picture;
+    }
+
+    [Fact]
+    public void PicturesWithOneTimestampReachTheRendererTogether()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var strips = new DecodedStripBuffer(64, 60);
+        var units = ReadStrips();
+        void Add(int index, uint timestamp) => strips.Add(0, VideoFeed.DecodePicture(
+            decoder, units[index] with { RtpTimestamp = timestamp }, _ => { })!.Value);
+        int[] Take(uint? expectedTimestamp = null)
+        {
+            var batch = strips.Take(0);
+            try
+            {
+                if (expectedTimestamp is { } timestamp)
+                    Assert.All(batch, p => Assert.Equal(timestamp, p.RtpTimestamp));
+                return batch.Select(p => p.Strip).Order().ToArray();
+            }
+            finally { foreach (var p in batch) p.Picture.Dispose(); }
+        }
+
+        for (int i = 0; i < 4; i++) Add(i, 400);
+        Assert.Equal([0, 1, 2, 3], Take());
+        for (int i = 0; i < 3; i++)
+        {
+            Add(i, 800);
+            Assert.Empty(Take()); // A render wake for other work must not consume half the frame.
+        }
+        Add(3, 800);
+        Add(0, 1200); // The completed frame is waiting for a render permit.
+        Assert.Equal([0, 1, 2, 3], Take(800));
+        Assert.Empty(Take());
+
+        // Motion stopped. The final single strip must be released even with no further packets.
+        long due = Assert.IsType<long>(strips.ReleaseAt);
+        Assert.False(strips.ReleaseIfDue(due - 1));
+        Assert.True(strips.ReleaseIfDue(due));
+        Assert.Equal([0], Take());
+        Assert.False(strips.ReleaseIfDue(due));
+
+        // The next local change should reach the screen immediately. Full motion resumes
+        // grouping after observing a complete timestamp again.
+        for (int i = 0; i < 4; i++)
+        {
+            Add(i, 1600);
+            Assert.Equal([i], Take());
+        }
+        Add(0, 2000);
+        Assert.Empty(Take());
+        Add(1, 2400); // New source timestamp closes the previous partial update before timeout.
+        Assert.Equal([0, 1], Take());
+    }
+
+    [Fact]
+    public unsafe void RecoveryIdrUsesTheSessionsParameterSetsToRestartTheSharedDecoder()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        var units = ReadStrips();
+        foreach (var unit in units) { using var picture = decoder.Decode(unit); Assert.NotNull(picture); }
+        decoder.ResetReferences();
+        byte[] data = units[0].Data;
+        int slice = Enumerable.Range(0, data.Length - 4).First(i =>
+            data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 && (data[i + 3] >> 1 & 63) < 32);
+        units[0] = units[0] with { Data = data[slice..] };
+        foreach (var unit in units)
+        {
+            using var picture = decoder.Decode(unit);
+            Assert.NotNull(picture);
+            Assert.Equal(Samples[unit.Strip].Y, *(byte*)picture.Plane(0));
+        }
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task UdpLossRequestsARefreshAndReplacesAllDecodedPixelsInTheSameSession()
+    {
+        RequireFFmpeg();
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        byte[] offer = media.CreateOffer();
+        int keyOffset = 0x80 + Wire.U16(offer, 0x0a);
+        byte[] videoKey = offer.AsSpan(keyOffset + 46, 46).ToArray();
+        using var feedback = new SrtpReceiver(offer.AsSpan(keyOffset, 46));
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framebuffer = new Framebuffer(64, 60);
+        using var feed = new VideoFeed(media, () => framebuffer, () =>
+        {
+            var stats = media.TransportStats;
+            if (stats.CompletedRecoveries == 1) restored.TrySetResult();
+            else if (stats.PictureAcksSent == 4) first.TrySetResult();
+        });
+        media.Answered(Stopwatch.GetTimestamp());
+
+        async Task Send(int strip, ushort seq, byte[] payload, bool marker = true) =>
+            await peer.SendAsync(SrtpSender.Protect(videoKey, seq, 0, (uint)(100 + strip), payload, marker),
+                media.LocalVideoEndPoint, ct);
+        async Task WaitFeedback(Func<byte[], bool> expected)
+        {
+            while (true)
+            {
+                byte[] wire = (await peer.ReceiveAsync(ct)).Buffer;
+                byte[] packet = Assert.IsType<byte[]>(feedback.UnprotectRtcp(wire));
+                if (expected(packet)) return;
+            }
+        }
+        var nals = FixtureNals();
+        byte[] Slice(int i, byte don)
+        {
+            var nal = nals[i + 3]; // VPS, SPS, PPS precede the four slices.
+            return [nal[0], nal[1], 0, don, .. nal.AsSpan(2)];
+        }
+        (byte Y, byte U, byte V)[] Pixels()
+        {
+            var batch = feed.Take();
+            try
+            {
+                return batch.OrderBy(s => s.Strip).Select(s =>
+                    (Marshal.ReadByte(s.Picture.Plane(0)), Marshal.ReadByte(s.Picture.Plane(1)),
+                     Marshal.ReadByte(s.Picture.Plane(2)))).ToArray();
+            }
+            finally { foreach (var s in batch) s.Picture.Dispose(); }
+        }
+
+        var parameters = new List<byte> { 0x60, 1, 0, 10 };
+        foreach (var nal in nals.Take(3))
+        {
+            parameters.Add((byte)(nal.Length >> 8));
+            parameters.Add((byte)nal.Length);
+            parameters.AddRange(nal);
+        }
+        await Send(0, 0, parameters.ToArray(), marker: false);
+        for (int i = 0; i < 4; i++) await Send(i, (ushort)(i == 0 ? 1 : 0), Slice(i, (byte)(10 + i)));
+        await first.Task.WaitAsync(ct);
+        Assert.Equal(Samples, Pixels());
+
+        // Withhold the middle fragment, then deliver it after the receiver has requested a refresh.
+        await Send(1, 1, [0x62, 1, 0x81, 0, 14, 11], marker: false);
+        await Send(1, 3, [0x62, 1, 0x41, 0, 14, 33]);
+        await WaitFeedback(p => p[1] == 192);
+        await Send(1, 2, [0x62, 1, 0x01, 0, 14, 22], marker: false);
+
+        // Restart with a bare base IDR and put two following P pictures on different strip SSRCs.
+        await Send(0, 2, Slice(0, 20));
+        await Send(2, 1, Slice(1, 21));
+        await Send(1, 4, Slice(2, 22));
+        await WaitFeedback(p => p[1] == 204 && Wire.U32(p, 8) == 5 && Wire.U32(p, 12) == 22);
+        Assert.Empty(feed.Take());
+        await Send(3, 1, Slice(3, 23));
+        await restored.Task.WaitAsync(ct);
+        Assert.Equal([Samples[0], Samples[2], Samples[1], Samples[3]], Pixels());
+        var result = media.TransportStats;
+        Assert.Equal(1, result.RecoveryAttempts);
+        Assert.Equal(1, result.CompletedRecoveries);
+        Assert.Equal(1, result.ReorderedPackets);
+        Assert.Equal(0, result.MissingPackets);
+        Assert.Equal(8, result.PictureAcksSent);
+        Assert.Equal(MediaState.Active, media.State);
+    }
+
+    [Fact]
+    public unsafe void DecodeReturnsEachLossless444StripImmediately()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        foreach (var au in ReadStrips())
+        {
+            using var picture = decoder.Decode(au);
+            Assert.NotNull(picture);
+            Assert.Equal((64, 16), (picture.Width, picture.Height));
+            var (y, u, v) = Samples[au.Strip];
+            byte[] expected = [y, u, v];
+            for (int plane = 0; plane < 3; plane++)
+            {
+                int pitch = picture.LineSize(plane);
+                for (int row = 0; row < picture.Height; row++)
+                {
+                    var pixels = new ReadOnlySpan<byte>((byte*)picture.Plane(plane) + row * pitch, picture.Width);
+                    Assert.False(pixels.ContainsAnyExcept(expected[plane]),
+                        $"Unexpected sample in strip {au.Strip}, plane {plane}, row {row}.");
+                }
+            }
+        }
+        Assert.Equal(0, decoder.Errors);
+    }
+
+    [Fact]
+    public void WarpInterpolatesHevcWhenBackingPixelsOutnumberVideoPixels()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        canvas.Resize(gpu, 64, 60, 16);
+        foreach (var unit in ReadStrips())
+        {
+            using var picture = decoder.Decode(unit);
+            Assert.NotNull(picture);
+            Assert.True(canvas.Apply(gpu, unit.Strip, picture));
+        }
+
+        // Actual size is 1:1 with the Mac's backing pixels; each decoded video pixel spans 2×2.
+        var view = Viewport.Create(new(128, 120, 1, 1), 128, 120, ScaleMode.Actual, 0, 0);
+        byte[] image = RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        // At the neutral grey boundary (16 → 235), the two central samples are 25% and 75% across.
+        foreach (var (row, expected) in new[] { (30, 16), (31, 71), (32, 180), (33, 235) })
+            for (int channel = 0; channel < 3; channel++)
+                Assert.InRange((int)image[(row * 128 + 64) * 4 + channel], expected - 1, expected + 1);
+    }
+
+    [Fact]
+    public void WarpRendersClippedStripsInFullRangeBt709()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder();
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        canvas.Resize(gpu, 64, 60, 16);
+        var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
+        byte[] Draw(Viewport viewport) =>
+            RenderTests.ReadPixels(gpu, viewport, target => gpu.DrawYuv(target, canvas, viewport));
+
+        foreach (var au in ReadStrips())
+        {
+            Assert.False(canvas.Complete);
+            using var picture = decoder.Decode(au);
+            Assert.NotNull(picture);
+            Assert.True(canvas.Apply(gpu, au.Strip, picture));
+            Assert.True(canvas.Apply(gpu, 4, picture)); // This strip lies entirely below row 59.
+        }
+        Assert.True(canvas.Complete);
+        var image = Draw(view);
+        for (int row = 0; row < 60; row++)
+        {
+            var (y, u, v) = Samples[row / 16];
+            int cb = u - 128, cr = v - 128;
+            byte Channel(double value) => (byte)Math.Clamp(Math.Round(value), 0, 255);
+            byte b = Channel(y + 1.8556 * cb), g = Channel(y - 0.187324 * cb - 0.468124 * cr);
+            byte r = Channel(y + 1.5748 * cr);
+            for (int x = 0; x < 64; x++)
+            {
+                int offset = (row * 64 + x) * 4;
+                Assert.InRange(Math.Abs(image[offset] - b), 0, 1);
+                Assert.InRange(Math.Abs(image[offset + 1] - g), 0, 1);
+                Assert.InRange(Math.Abs(image[offset + 2] - r), 0, 1);
+                Assert.Equal((byte)255, image[offset + 3]);
+            }
+        }
+
+        // Make the four cropped rows observable as a black border around the same viewport.
+        var bordered = Draw(view with { Surface = new(64, 64, 1, 1) });
+        Assert.Equal(image, bordered[..image.Length]);
+        AssertBlack(bordered.AsSpan(image.Length));
+        Assert.Equal(0, decoder.Errors);
+    }
+
+    private static void AssertBlack(ReadOnlySpan<byte> image)
+    {
+        for (int i = 0; i < image.Length; i += 4)
+            Assert.True(image[i] == 0 && image[i + 1] == 0 && image[i + 2] == 0 && image[i + 3] == 255,
+                $"Expected opaque black at pixel {i / 4}.");
+    }
+
+    private static List<byte[]> FixtureNals()
+    {
+        var data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", "strips444.h265"));
+        var nals = new List<byte[]>();
+        int offset = -1;
+        for (int i = 0; i + 4 < data.Length; i++)
+        {
+            if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) continue;
+            int start = i > 0 && data[i - 1] == 0 ? i - 1 : i;
+            if (offset >= 0) nals.Add(data[offset..start]);
+            offset = i + 3;
+            i += 2;
+        }
+        nals.Add(data[offset..]);
+        return nals;
+    }
+
+    private static List<VideoAccessUnit> ReadStrips()
+    {
+        // This fixture has one slice per picture. Keep leading parameter sets in the first AU.
+        var units = new List<VideoAccessUnit>();
+        var accessUnit = new List<byte>();
+        foreach (var nal in FixtureNals())
+        {
+            accessUnit.AddRange(new byte[] { 0, 0, 0, 1 });
+            accessUnit.AddRange(nal);
+            int type = (nal[0] >> 1) & 63;
+            if (type >= 32) continue;
+            int strip = units.Count;
+            units.Add(new(strip, (uint)strip, (ushort)strip, type is >= 16 and <= 23, 0, accessUnit.ToArray()));
+            accessUnit.Clear();
+        }
+        Assert.Equal(Samples.Length, units.Count);
+        return units;
+    }
+
+    private static void RequireFFmpeg()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows and the FFmpeg DLLs.");
+        foreach (string dll in new[] { "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll" })
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, dll)))
+                Assert.Skip($"Missing {dll}. Run scripts/fetch-ffmpeg.ps1 before building the tests.");
+    }
+}

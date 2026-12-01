@@ -1,4 +1,4 @@
-# RfbDesk
+# OrchardScreen
 
 An open-source, native Windows client for macOS Screen Sharing.
 
@@ -14,7 +14,7 @@ macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/
 | Apple extensions | macOS account authentication (SRP), AES-128 encrypted control channel, virtual displays, clipboard |
 | Apple media transport | HEVC 4:4:4 video and AAC-ELD audio over SRTP/UDP |
 
-RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
+OrchardScreen is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
 
 ## Stack
 
@@ -39,14 +39,14 @@ RfbDesk is written from protocol facts in the reverse-engineered [Apple VNC High
 
 | Project | Responsibility |
 |---|---|
-| `RfbDesk.Client` | Connects to the Mac and exposes the RFB session, framebuffer, clipboard and media stream. Media packet processing and recovery live in `Media/`. |
-| `RfbDesk.Viewer` | Owns viewer sessions, input, clipboard synchronization rules, frame selection and diagnostics. Runs on any supported .NET platform. |
-| `RfbDesk.Windows` | Hosts the WinUI windows. `Video/` decodes HEVC with FFmpeg and `Rendering/` presents frames through Direct3D. Builds `RfbDesk.exe`. |
-| `RfbDesk.Cli` | Builds `rfbdesk-cli` for connection probes, capture replay and metrics reports. |
+| `OrchardScreen.Client` | Connects to the Mac and exposes the RFB session, framebuffer, clipboard and media stream. Media packet processing and recovery live in `Media/`. |
+| `OrchardScreen.Viewer` | Owns viewer sessions, input, clipboard synchronization rules, frame selection and diagnostics. Runs on any supported .NET platform. |
+| `OrchardScreen.Windows` | Hosts the WinUI windows. `Video/` decodes HEVC with FFmpeg and `Rendering/` presents frames through Direct3D. Builds `OrchardScreen.exe`. |
+| `OrchardScreen.Cli` | Builds `orchardscreen-cli` for connection probes, capture replay and metrics reports. |
 
 Production projects are under `src/`. Their tests are under `tests/`. The client tests also exercise the CLI's relay and metrics report.
 
-`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/RfbDesk.Windows` to build the viewer and `dotnet test --project tests/RfbDesk.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
+`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/OrchardScreen.Windows` to build the viewer and `dotnet test --project tests/OrchardScreen.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
 
 ## Connection metrics
 
@@ -63,7 +63,7 @@ When the Mac accepts a media connection, the viewer plays Mac system audio on th
 
 In the viewer, **Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
 
-Run `rfbdesk-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
+Run `orchardscreen-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
 
 ## License
 

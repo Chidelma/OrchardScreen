@@ -1,0 +1,196 @@
+using OrchardScreen.Client;
+using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Windows.Rendering;
+using Vortice.DXGI;
+using Vortice.Direct3D11;
+using Vortice.Direct3D;
+
+namespace OrchardScreen.Windows.Tests;
+
+public class RenderTests
+{
+    // The four output columns/rows place a one-texel line at each possible phase of a 4:1 reduction.
+    // On an unscaled axis, alternating lines reveal any filtering across adjacent output pixels.
+    private static bool Line(int coordinate, int reduction) =>
+        reduction == 1 ? coordinate % 2 == 0 : coordinate % 4 == coordinate / 4;
+
+    [Fact]
+    public void WarpPreservesFineRgbLinesAtQuarterSize()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        const int size = 16;
+        var pixels = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int i = (y * size + x) * 4;
+                pixels[i] = Line(x, 4) ? (byte)255 : (byte)0;
+                pixels[i + 1] = Line(x, 4) && Line(y, 4) ? (byte)255 : (byte)0;
+                pixels[i + 2] = Line(y, 4) ? (byte)255 : (byte)0;
+                pixels[i + 3] = 255;
+            }
+        using var frame = new CpuFrameSource(size, size);
+        using var batch = DirtyBatch.Copy(pixels, size, new Rectangle[] { new(0, 0, size, size) });
+        frame.Remember(batch);
+        frame.Bind(gpu);
+        // A Retina framebuffer can contain twice as many pixels per axis as the input space.
+        var view = Viewport.Create(new(4, 4, 1, 1), size / 2, size / 2, ScaleMode.Fit, 0, 0, (size, size));
+        byte[] image = ReadPixels(gpu, frame, view);
+        // One column, one dot, one row respectively cover 4, 1, 4 out of 16 source texels.
+        for (int i = 0; i < image.Length; i += 4)
+            Assert.Equal(new byte[] { 64, 16, 64, 255 }, image.AsSpan(i, 4).ToArray());
+    }
+
+    [Theory]
+    [InlineData(4, 4)]
+    [InlineData(4, 1)]
+    [InlineData(1, 4)]
+    public void WarpPreservesFineYuvLinesOnEachReducedAxis(int reduceX, int reduceY)
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        int width = 4 * reduceX, height = 4 * reduceY;
+        canvas.Resize(gpu, width, height, height);
+        FillPlane(gpu, canvas.Y, width, height, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)128);
+        FillPlane(gpu, canvas.U, width, height, (x, _) => Line(x, reduceX) ? (byte)176 : (byte)112);
+        FillPlane(gpu, canvas.V, width, height, (_, y) => Line(y, reduceY) ? (byte)176 : (byte)112);
+        var view = Viewport.Create(new(4, 4, 1, 1), 16, 16, ScaleMode.Fit, 0, 0);
+        byte[] image = ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                double column = reduceX == 4 ? 0.25 : Line(x, 1) ? 1 : 0;
+                double row = reduceY == 4 ? 0.25 : Line(y, 1) ? 1 : 0;
+                double luma = 128 + 48 * row, cb = -16 + 64 * column, cr = -16 + 64 * row;
+                double[] channels = [luma + 1.8556 * cb, luma - 0.187324 * cb - 0.468124 * cr, luma + 1.5748 * cr];
+                for (int c = 0; c < channels.Length; c++)
+                {
+                    int expected = (int)Math.Clamp(Math.Round(channels[c]), 0, 255);
+                    Assert.InRange((int)image[(y * 4 + x) * 4 + c], expected - 1, expected + 1);
+                }
+            }
+    }
+
+    [Fact]
+    public void ActualSizeKeepsEachVideoTexelWhenPannedBeyondTheRfbWidth()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var canvas = new VideoCanvas();
+        canvas.Resize(gpu, 8, 4, 4);
+        static byte Luma(int x, int y) => (byte)(32 + y * 8 + x);
+        FillPlane(gpu, canvas.Y, 8, 4, Luma);
+        FillPlane(gpu, canvas.U, 8, 4, (_, _) => 128);
+        FillPlane(gpu, canvas.V, 8, 4, (_, _) => 128);
+        var view = Viewport.Create(new(4, 2, 1, 1), 4, 2, ScaleMode.Actual, 4, 2, (canvas.Width, canvas.Height));
+        byte[] output = ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+        for (int y = 0; y < 2; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                byte expected = Luma(4 + x, 2 + y);
+                Assert.Equal(new byte[] { expected, expected, expected, 255 }, output.AsSpan(4 * (y * 4 + x), 4).ToArray());
+            }
+    }
+
+    private static unsafe void FillPlane(FrameRenderer gpu, ID3D11ShaderResourceView plane, int width, int height,
+        Func<int, int, byte> sample)
+    {
+        var data = new byte[width * height];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++) data[y * width + x] = sample(x, y);
+        using var texture = plane.Resource;
+        fixed (byte* start = data)
+            gpu.Context.UpdateSubresource(texture, 0, null, (nint)start, (uint)width, 0);
+    }
+
+    [Fact]
+    public void WarpUploadsDirtyRectanglesScalesAndRestoresFromShadow()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using (var mt = gpu.Context.QueryInterface<ID3D11Multithread>())
+            Assert.True(mt.GetMultithreadProtected());
+        using var frame = new CpuFrameSource(4, 2);
+        frame.Bind(gpu);
+
+        // B G R A per texel. Poison untouched source pixels and overwrite the
+        // original buffer after copying, as the RFB reader does on its next read.
+        byte[] pixels = Enumerable.Repeat((byte)0xdd, 4 * 2 * 4).ToArray();
+        for (int y = 0; y < 2; y++)
+        {
+            new byte[] { 0, 0, 200, 255 }.CopyTo(pixels, y * 16);
+            new byte[] { 200, 0, 0, 255 }.CopyTo(pixels, y * 16 + 4);
+        }
+        new byte[] { 0, 120, 0, 255 }.CopyTo(pixels, 28);
+        Rectangle[] regions = [new(0, 0, 2, 2), new(3, 1, 1, 1)];
+        using var batch = DirtyBatch.Copy(pixels, 4, regions);
+        Array.Fill(pixels, (byte)0xff);
+        frame.Remember(batch);
+        Assert.Equal(20L, frame.Upload(gpu, regions));
+
+        var fit = Viewport.Create(new(8, 8, 1, 1), 4, 2, ScaleMode.Fit, 0, 0);
+        var image = ReadPixels(gpu, frame, fit);
+        void Pixel(int x, int y, int b, int g, int r) => Assert.Equal(
+            new byte[] { (byte)b, (byte)g, (byte)r, 255 }, image.AsSpan((y * 8 + x) * 4, 4).ToArray());
+        Pixel(0, 1, 0, 0, 0);
+        Pixel(0, 2, 0, 0, 200);
+        Pixel(1, 2, 50, 0, 150);
+        Pixel(2, 2, 150, 0, 50);
+        Pixel(7, 2, 0, 0, 0);
+        Pixel(7, 5, 0, 120, 0);
+        Pixel(7, 6, 0, 0, 0);
+
+        frame.Dispose();
+        using var replacement = new FrameRenderer(DriverType.Warp);
+        frame.Bind(replacement);
+        Assert.Equal(image, ReadPixels(replacement, frame, fit));
+        var actual = Viewport.Create(new(2, 2, 1, 1), 4, 2, ScaleMode.Actual, 1, 0);
+        Assert.Equal(new byte[] { 200, 0, 0, 255, 0, 0, 0, 255, 200, 0, 0, 255, 0, 0, 0, 255 },
+            ReadPixels(replacement, frame, actual));
+    }
+
+    [Fact]
+    public void CompositionChainResizesInPhysicalPixelsAndAppliesInverseDpi()
+    {
+        // Composition swap chains need an interactive desktop session; over ssh DXGI
+        // returns DXGI_ERROR_NOT_CURRENTLY_AVAILABLE.
+        if (Environment.GetEnvironmentVariable("ORCHARDSCREEN_DESKTOP_TESTS") != "1")
+            Assert.Skip("Set ORCHARDSCREEN_DESKTOP_TESTS=1 to run in an interactive desktop session.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var target = new CompositionTarget(gpu, new(80, 60, 1, 1));
+        Assert.False(target.Ready.SafeWaitHandle.IsInvalid);
+        Assert.Equal(1u, target.Chain.MaximumFrameLatency);
+        target.Resize(gpu, SurfaceSize.FromDips(80, 60, 2, 1.25f));
+        using var tex = target.Chain.GetBuffer<ID3D11Texture2D>(0);
+        Assert.Equal((160u, 75u), (tex.Description.Width, tex.Description.Height));
+        Assert.Equal(System.Numerics.Matrix3x2.CreateScale(0.5f, 0.8f), target.Chain.MatrixTransform);
+    }
+
+    private static byte[] ReadPixels(FrameRenderer gpu, CpuFrameSource frame, Viewport view) =>
+        ReadPixels(gpu, view, target => gpu.Draw(target, frame.View!, view));
+
+    internal static unsafe byte[] ReadPixels(FrameRenderer gpu, Viewport view, Action<ID3D11RenderTargetView> draw)
+    {
+        uint w = (uint)view.Surface.Width, h = (uint)view.Surface.Height;
+        var desc = new Texture2DDescription(Format.B8G8R8A8_UNorm, w, h, mipLevels: 1, bindFlags: BindFlags.RenderTarget);
+        using var texture = gpu.Device.CreateTexture2D(desc);
+        using var target = gpu.Device.CreateRenderTargetView(texture);
+        draw(target);
+        desc.BindFlags = BindFlags.None;
+        desc.Usage = ResourceUsage.Staging;
+        desc.CPUAccessFlags = CpuAccessFlags.Read;
+        using var staging = gpu.Device.CreateTexture2D(desc);
+        gpu.Context.CopyResource(staging, texture);
+        var mapped = gpu.Context.Map(staging, 0, MapMode.Read);
+        try
+        {
+            var result = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+                new ReadOnlySpan<byte>((byte*)mapped.DataPointer + y * mapped.RowPitch, (int)w * 4)
+                    .CopyTo(result.AsSpan(y * (int)w * 4));
+            return result;
+        }
+        finally { gpu.Context.Unmap(staging, 0); }
+    }
+}

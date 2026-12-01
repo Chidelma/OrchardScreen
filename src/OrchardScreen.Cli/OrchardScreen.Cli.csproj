@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>orchardscreen-cli</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/SessionMetricRow.cs" Link="Diagnostics/SessionMetricRow.cs" />
+    <InternalsVisibleTo Include="OrchardScreen.Client.Tests" />
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+  </ItemGroup>
+</Project>
