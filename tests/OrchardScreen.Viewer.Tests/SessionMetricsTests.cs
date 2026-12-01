@@ -33,6 +33,7 @@ public class SessionMetricsTests
         {
             metrics.Update(new(TimeSpan.FromSeconds(3), default, default, default, 777, 0, 0, 1));
             metrics.Update(new(TimeSpan.FromMilliseconds(43), default, default, default, 51, 0, 24, 1));
+            metrics.SetDecoderBackend("nvdec", null);
             metrics.Decoded(Tick(1), Tick(7));
             metrics.Decoded(Tick(2), Tick(9));
             metrics.Presented(null, new() { [0] = Tick(1) }, Tick(12));
@@ -47,6 +48,8 @@ public class SessionMetricsTests
         Assert.Equal((3840, 2160), (sample.InputWidth, sample.InputHeight));
         Assert.Equal((1920, 1080), (sample.LastHevcCanvasWidth, sample.LastHevcCanvasHeight));
         Assert.Equal(("hevc", 2, 2), (sample.Path, sample.DecodedStrips, sample.PresentedStrips));
+        Assert.Equal("nvdec", sample.DecoderBackend);
+        Assert.Null(sample.DecoderFallbackReason);
         Assert.Equal(1, sample.HevcPresentedFrames);
         Assert.Equal(7, sample.PacketToDecodedP95Ms!.Value, 3);
         Assert.Equal(12, sample.PacketToPresentP95Ms!.Value, 3);
@@ -85,6 +88,7 @@ public class SessionMetricsTests
         await using var session = new RfbSession(new("host", "user"));
         var errors = new List<string>();
         using var metrics = new SessionMetrics(session, dir.Path, errors.Add);
+        metrics.SetDecoderBackend("software", "CUDA device unavailable (-19)");
         MediaTransportStats controlOnly = default;
         var sample = metrics.TakeSample(controlOnly with { RtcpReceived = 3, RecoveryAttempts = 1, RefreshRequestsSent = 1 }, MediaState.Failed,
             MediaEndReason.FirstPictureTimeout, default(MediaStats) with
@@ -102,6 +106,8 @@ public class SessionMetricsTests
         Assert.Equal(0, sample.CompletedRecoveries);
         Assert.Equal(2, sample.AuthFailures);
         Assert.Equal(3, sample.VideoOverflows);
+        Assert.Equal("software", sample.DecoderBackend);
+        Assert.Equal("CUDA device unavailable (-19)", sample.DecoderFallbackReason);
         Assert.Equal(1, sample.AudioReceiveErrors);
         Assert.Equal(1, sample.AudioSocketReopens);
         Assert.Equal((int)System.Net.Sockets.SocketError.OperationAborted, sample.LastAudioSocketError);

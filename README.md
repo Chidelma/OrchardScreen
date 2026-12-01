@@ -12,7 +12,7 @@ macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/
 |---|---|
 | Standard RFB | TCP 5900, framebuffer updates, key and pointer events |
 | Apple extensions | macOS account authentication (SRP), AES-128 encrypted control channel, virtual displays, clipboard |
-| Apple media transport | HEVC 4:4:4 video and AAC-ELD audio over SRTP/UDP |
+| Apple media transport | HEVC 4:4:4 video and AAC-ELD audio over SRTP/UDP. Video uses NVIDIA NVDEC when available and falls back to software decoding. |
 
 OrchardScreen is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
 

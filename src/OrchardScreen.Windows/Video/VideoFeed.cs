@@ -14,6 +14,8 @@ internal sealed class VideoFeed : IDisposable
     private readonly MediaSession media;
     private readonly Action changed;
     private readonly SessionMetrics? metrics;
+    private readonly DecoderBackend backend;
+    private string? softwareFallback;
     private readonly Lock gate = new();
     private DecodedStripBuffer? strips;
     private readonly CancellationTokenSource stop = new();
@@ -21,12 +23,14 @@ internal sealed class VideoFeed : IDisposable
     private readonly Task worker;
     private bool disposed;
 
-    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, SessionMetrics? metrics = null)
+    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, SessionMetrics? metrics = null,
+        DecoderBackend backend = DecoderBackend.Auto)
     {
         this.initialSize = initialSize;
         this.media = media;
         this.changed = changed;
         this.metrics = metrics;
+        this.backend = backend;
         media.RequireInitialVideoCanvas();
         releaseTimer = new Timer(ReleasePartial);
         worker = Task.Run(Run);
@@ -76,10 +80,21 @@ internal sealed class VideoFeed : IDisposable
         }
     }
 
+    // The render thread can discover an incompatible device after the decoder has published frames.
+    // Only the decode worker may replace its codec context. The FIR supplies fresh references.
+    public void RequestSoftwareFallback(int generation, string reason)
+    {
+        Interlocked.CompareExchange(ref softwareFallback, reason, null);
+        media.RequestVideoRecovery(generation);
+    }
+
+    private void RecordBackend(HevcDecoder decoder) => metrics?.SetDecoderBackend(
+        decoder.Backend == DecoderBackend.Nvdec ? "nvdec" : "software", decoder.FallbackReason);
+
     private async Task Run()
     {
         HevcDecoder decoder;
-        try { decoder = new(); }
+        try { decoder = new(backend); }
         catch (Exception e)
         {
             media.Stop($"The HEVC decoder is unavailable: {e.Message}", MediaEndReason.DecoderUnavailable);
@@ -87,6 +102,7 @@ internal sealed class VideoFeed : IDisposable
         }
         using (decoder)
         {
+            RecordBackend(decoder);
             int decoderGeneration = 0;
             (int Width, int Height)? size = null;
             Action<VideoAccessUnit> acknowledge = media.AcknowledgePicture;
@@ -95,6 +111,18 @@ internal sealed class VideoFeed : IDisposable
                 await foreach (var unit in media.Video.ReadAllAsync(stop.Token))
                 {
                     if (unit.Generation != media.VideoGeneration) continue;
+                    if (Interlocked.Exchange(ref softwareFallback, null) is { } reason && decoder.Backend == DecoderBackend.Nvdec)
+                    {
+                        decoder.UseSoftware(reason);
+                        RecordBackend(decoder);
+                        // The renderer may have failed on an older batch after the worker decoded
+                        // a newer generation's IDR. A fresh software context still needs an anchor.
+                        if (!unit.Irap || unit.Strip != 0)
+                        {
+                            media.RequestVideoRecovery(unit.Generation);
+                            continue;
+                        }
+                    }
                     if (unit.Generation != decoderGeneration)
                     {
                         if (!unit.Irap) continue;
@@ -102,7 +130,10 @@ internal sealed class VideoFeed : IDisposable
                         decoderGeneration = unit.Generation;
                         size = null;
                     }
-                    if (DecodePicture(decoder, unit, acknowledge) is not { } decoded)
+                    var previousBackend = decoder.Backend;
+                    var picture = DecodePicture(decoder, unit, acknowledge);
+                    if (previousBackend != decoder.Backend) RecordBackend(decoder);
+                    if (picture is not { } decoded)
                     {
                         media.RequestVideoRecovery(unit.Generation);
                         continue;

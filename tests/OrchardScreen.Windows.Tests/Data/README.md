@@ -14,6 +14,13 @@ The resize test feeds a second stream with 96×32 strips, luma 64, 104, 144 and 
 $source = "nullsrc=s=96x32:r=1,format=yuv444p,geq=lum='64+N*40':cb=128:cr=128"
 ```
 
+The RTX 4060 driver accepts HEVC coded pictures from 144×144. The two NVDEC fixtures use the same four source colours and an SPS conformance window so the decoder still returns 64×16 and 96×32 visible strips. Use the matching source filter above with the coded size below, set `-x265-params 'qp=1:ctu=32:bframes=0:scenecut=0:info=0:log-level=error'`, and insert the listed bitstream filter before `-f hevc`.
+
+| File | Coded size | Bitstream filter |
+|---|---|---|
+| `strips444-crop64.h265` | 192×160 | `-bsf:v hevc_metadata=crop_right=128:crop_bottom=144` |
+| `strips444-crop96.h265` | 256×192 | `-bsf:v hevc_metadata=crop_right=160:crop_bottom=160` |
+
 ## AAC-ELD stereo fixture
 
 `eld-stereo.bin` contains 20 raw access units from an offline synthetic stereo WAV. Its left channel carries a 733 Hz sine and its right channel a 1151 Hz sine. The WAV contains 4 seconds of 48 kHz signed PCM16 with alternating tone levels. Encode it with macOS AudioToolbox:

@@ -80,6 +80,11 @@ internal static class MetricsReport
                 Line($"  Pointer coordinate space {last.InputWidth}x{last.InputHeight}");
             if (last.LastHevcCanvasWidth.HasValue && last.LastHevcCanvasHeight.HasValue)
                 Line($"  Last presented HEVC canvas {last.LastHevcCanvasWidth}x{last.LastHevcCanvasHeight}");
+            if (last.DecoderBackend is { } backend)
+            {
+                string fallback = last.DecoderFallbackReason is { } fallbackReason ? $" ({fallbackReason})" : "";
+                Line($"  HEVC decoder: {backend}{fallback}");
+            }
             Line($"  Last presented path across retained intervals: HEVC {hevcMs / 1000:F1}s, RFB {rfbMs / 1000:F1}s, no presentation yet {waitingMs / 1000:F1}s");
             if (rtt.Count > 0)
             {

@@ -79,7 +79,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<CursorShape>? CursorChanged;
     public event Action<UpdateStats>? UpdateMeasured;
     public MediaSession? Media => media;
-    internal bool MediaRequested => options.Media;
+    public bool MediaRequested => options.Media;
     public DisplayLayout? Layout => inputLayout;
     /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
     public double? GetTcpRoundTripTimeMs() =>

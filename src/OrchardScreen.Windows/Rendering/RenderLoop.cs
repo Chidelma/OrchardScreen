@@ -221,7 +221,7 @@ internal sealed class RenderLoop : IDisposable
             readyWait = 0;
         }
 
-        bool needsPresent = false, hasPermit = false;
+        bool needsPresent = false, hasPermit = false, holdLastPresent = false;
         WaitHandle[] work = [stop, changed];
         WaitHandle[]? display = null;
         try
@@ -302,7 +302,7 @@ internal sealed class RenderLoop : IDisposable
                     }
                     if (gpu is null)
                     {
-                        gpu = new FrameRenderer(DriverType.Hardware);
+                        gpu = new FrameRenderer(DriverType.Hardware, preferNvdecAdapter: session.MediaRequested);
                         if (log is not null)
                         {
                             using var device = gpu.Device.QueryInterface<IDXGIDevice>();
@@ -324,10 +324,12 @@ internal sealed class RenderLoop : IDisposable
                         consumedVideo = true;
                         try
                         {
-                            if (!VideoCanvas.Upload(gpu, decoded, ref canvas))
+                            if (!VideoCanvas.Upload(gpu, decoded, ref canvas,
+                                reason => frames.RequestSoftwareFallback(decoded.Generation, reason)))
                                 StopVideo("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
                             else
                             {
+                                holdLastPresent = false;
                                 foreach (var strip in decoded.Pictures)
                                 {
                                     toPresent?.Add(new(strip.Decoded, strip.Arrived));
@@ -336,9 +338,22 @@ internal sealed class RenderLoop : IDisposable
                                 }
                             }
                         }
+                        catch (VideoUploadException)
+                        {
+                            // The host copy also failed. A partially written texture must not reach
+                            // Present. The fallback has already requested a complete software generation.
+                            holdLastPresent = canvas is not null;
+                            stripArrivals?.Clear();
+                        }
                         finally { foreach (var strip in decoded.Pictures) strip.Picture.Dispose(); }
                     }
 
+                    if (holdLastPresent && selection.SelectVideoCanvas(frames is not null, complete: true) == VideoCanvasUse.Present)
+                    {
+                        needsPresent = false;
+                        continue;
+                    }
+                    holdLastPresent = false;
                     needsPresent = true;
                     if (!hasPermit)
                     {
@@ -388,16 +403,11 @@ internal sealed class RenderLoop : IDisposable
                     target?.Dispose();
                     target = null;
                     source?.Dispose();
-                    if (canvas is not null || consumedVideo)
-                    {
-                        // Unchanged strips are never resent, so the lost canvas cannot be rebuilt.
-                        canvas?.Dispose();
-                        canvas = null;
-                        stripArrivals?.Clear();
-                        StopVideo("The graphics device was reset.", MediaEndReason.GraphicsDeviceReset);
-                    }
+                    ReleaseVideoOnDeviceReset(ref canvas, consumedVideo, StopVideo);
+                    stripArrivals?.Clear();
                     gpu.Dispose();
                     gpu = null;
+                    holdLastPresent = false;
                     dirty.Clear();
                     readyWait = 0;
                     hasPermit = needsPresent = false;
@@ -422,6 +432,16 @@ internal sealed class RenderLoop : IDisposable
             canvas?.Dispose();
             gpu?.Dispose();
         }
+    }
+
+    internal static void ReleaseVideoOnDeviceReset(ref VideoCanvas? canvas, bool consumedVideo, Action<string, MediaEndReason> stopVideo)
+    {
+        if (canvas is null && !consumedVideo) return;
+        // Release CUDA registrations while the D3D device is still alive. The Mac sends
+        // only dirty strips, so the new graphics device needs a full replacement frame.
+        canvas?.Dispose();
+        canvas = null;
+        stopVideo("The graphics device was reset.", MediaEndReason.GraphicsDeviceReset);
     }
 
     private static bool IsDeviceLost(int hr) => (uint)hr is 0x887A0005 or 0x887A0006 or 0x887A0007 or 0x887A0020;

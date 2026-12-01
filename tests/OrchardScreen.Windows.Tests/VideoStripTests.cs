@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using FFmpeg.AutoGen;
 using System.Net.Sockets;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -20,7 +21,7 @@ public class VideoStripTests
     public void FeedAcknowledgesEachDecodedPictureBeforePresentation()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         var units = ReadStrips();
         var first = units[0];
         var second = units[1] with { Strip = first.Strip };
@@ -41,7 +42,7 @@ public class VideoStripTests
     public void ARecoveryGenerationReplacesTheVisibleStripsTogether()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         using var strips = new DecodedStripBuffer(64, 60);
         var units = ReadStrips();
         StripPicture Decode(VideoAccessUnit unit) =>
@@ -75,7 +76,7 @@ public class VideoStripTests
     public void PicturesWithOneTimestampReachTheRendererTogether()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         using var strips = new DecodedStripBuffer(64, 60);
         var units = ReadStrips();
         void Add(int index, uint timestamp) => strips.Add(0, VideoFeed.DecodePicture(
@@ -128,7 +129,7 @@ public class VideoStripTests
     public unsafe void RecoveryIdrUsesTheSessionsParameterSetsToRestartTheSharedDecoder()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         var units = ReadStrips();
         foreach (var unit in units) { using var picture = decoder.Decode(unit); Assert.NotNull(picture); }
         decoder.ResetReferences();
@@ -162,7 +163,7 @@ public class VideoStripTests
             var stats = media.TransportStats;
             if (stats.CompletedRecoveries == 1) restored.TrySetResult();
             else if (stats.PictureAcksSent == 4) first.TrySetResult();
-        });
+        }, backend: DecoderBackend.Software);
         media.Answered(Stopwatch.GetTimestamp());
 
         async Task Send(int strip, ushort seq, byte[] payload, bool marker = true) =>
@@ -221,18 +222,99 @@ public class VideoStripTests
     }
 
     [Fact(Timeout = 15000)]
-    public async Task ReofferKeepsTheOldCanvasUntilAllStripsOfTheNewSizeCanBePresented()
+    public async Task LateUploadFailureAfterTheNewIdrRestartsSoftwareOnAnotherBaseIdr()
     {
         RequireFFmpeg();
+        RequireCudaDevice();
         var ct = TestContext.Current.CancellationToken;
-        using var gpu = new FrameRenderer(DriverType.Warp);
         using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        byte[] offer = media.CreateOffer();
+        int start = 0x80 + Wire.U16(offer, 0x0a);
+        byte[] key = offer.AsSpan(start + 46, 46).ToArray();
+        using var feedback = new SrtpReceiver(offer.AsSpan(start, 46));
         using var peer = new UdpClient(AddressFamily.InterNetwork);
         using var published = new SemaphoreSlim(0);
         using var feed = new VideoFeed(media, (64, 60), () => published.Release());
+        using var gpu = new FrameRenderer(DriverType.Hardware, preferNvdecAdapter: true);
+        var nals = FixtureNals("strips444-crop64.h265");
+        var seq = new ushort[4];
+        media.Answered(Stopwatch.GetTimestamp(), 100);
+
+        async Task Send(int strip, byte[] payload, bool marker = true) =>
+            await peer.SendAsync(SrtpSender.Protect(key, seq[strip]++, 0, (uint)(100 + strip), payload, marker),
+                media.LocalVideoEndPoint, ct);
+        async Task WaitFeedback(Func<byte[], bool> expected)
+        {
+            while (true)
+            {
+                byte[] wire = (await peer.ReceiveAsync(ct)).Buffer;
+                if (feedback.UnprotectRtcp(wire) is { } packet && expected(packet)) return;
+            }
+        }
+        async Task<byte[]> ReadCanvas(int generation, bool hardware)
+        {
+            await published.WaitAsync(ct);
+            var batch = Assert.IsType<DecodedStripBatch>(feed.Take());
+            VideoCanvas? canvas = null;
+            try
+            {
+                Assert.Equal(generation, batch.Generation);
+                Assert.Equal(4, batch.Pictures.Count);
+                Assert.All(batch.Pictures, s => Assert.Equal(hardware, s.Picture.IsHardware));
+                Assert.True(VideoCanvas.Upload(gpu, batch, ref canvas));
+                var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
+                return RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas!, view));
+            }
+            finally
+            {
+                canvas?.Dispose();
+                foreach (var strip in batch.Pictures) strip.Picture.Dispose();
+            }
+        }
+
+        await Send(0, RtpParameters(nals), marker: false);
+        for (int i = 0; i < 4; i++) await Send(i, RtpSlice(nals, i, (byte)(10 + i)));
+        byte[] original = await ReadCanvas(0, hardware: true);
+        media.RequestVideoRecovery(0);
+        await WaitFeedback(p => p[1] == 192);
+        await Send(0, RtpSlice(nals, 0, 20));
+        await WaitFeedback(p => p[1] == 204 && Wire.U32(p, 8) == 5 && Wire.U32(p, 12) == 20);
+
+        // NVDEC owns generation one's references already. The render error names generation zero.
+        feed.RequestSoftwareFallback(0, "Delayed interop failure");
+        byte[] sets = RtpParameters(nals);
+        sets[3] = 21;
+        await Send(1, sets, marker: false);
+        await Send(1, RtpSlice(nals, 1, 21));
+        await WaitFeedback(p => p[1] == 192);
+        Assert.Equal(2, media.VideoGeneration);
+        Assert.Equal(5, media.TransportStats.PictureAcksSent);
+        Assert.Null(feed.Take());
+
+        // This base IDR omits its parameter sets. The receiver prepends the cached sets.
+        for (int i = 0; i < 4; i++) await Send(i, RtpSlice(nals, i, (byte)(30 + i)));
+        Assert.Equal(original, await ReadCanvas(2, hardware: false));
+        Assert.Equal(1, media.TransportStats.CompletedRecoveries);
+        Assert.Equal(MediaState.Active, media.State);
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReofferKeepsTheOldCanvasUntilAllStripsOfTheNewSizeCanBePresented(bool nvdec)
+    {
+        RequireFFmpeg();
+        var ct = TestContext.Current.CancellationToken;
+        if (nvdec) RequireCudaDevice();
+        using var gpu = new FrameRenderer(nvdec ? DriverType.Hardware : DriverType.Warp, preferNvdecAdapter: nvdec);
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        using var published = new SemaphoreSlim(0);
+        using var feed = new VideoFeed(media, (64, 60), () => published.Release(),
+            backend: nvdec ? DecoderBackend.Nvdec : DecoderBackend.Software);
         byte[] offer = media.CreateOffer();
         uint source = 100;
-        var nals = FixtureNals();
+        var nals = FixtureNals(nvdec ? "strips444-crop64.h265" : "strips444.h265");
         media.Answered(Stopwatch.GetTimestamp(), source);
         VideoCanvas? canvas = null;
 
@@ -276,7 +358,7 @@ public class VideoStripTests
 
             var layout = new DisplayLayout(48, 61, 96, 122, uint.MaxValue, 0, []);
             offer = Assert.IsType<byte[]>(media.BeginReoffer(layout));
-            nals = FixtureNals("strips444-96x32.h265");
+            nals = FixtureNals(nvdec ? "strips444-crop96.h265" : "strips444-96x32.h265");
             source = 200;
             media.Answered(Stopwatch.GetTimestamp(), source);
             using var feedback = new SrtpReceiver(Key(true));
@@ -291,8 +373,10 @@ public class VideoStripTests
             Assert.Null(feed.Take());
             Assert.Equal(original, Pixels());
 
+            var previousPlanes = new[] { canvas.Y, canvas.U, canvas.V };
             await Send(3);
             await Upload();
+            Assert.All(previousPlanes, plane => Assert.Equal(nint.Zero, plane.NativePointer));
             Assert.Equal((96, 122), (canvas.Width, canvas.Height));
             var next = Pixels();
             for (int y = 0; y < canvas.Height; y++)
@@ -310,10 +394,133 @@ public class VideoStripTests
     }
 
     [Fact]
+    public void NvdecAndSoftwareRenderIdentical444Pixels()
+    {
+        RequireFFmpeg();
+        RequireCudaDevice();
+        using var gpu = new FrameRenderer(DriverType.Hardware, preferNvdecAdapter: true);
+        byte[] Render(DecoderBackend backend)
+        {
+            using var decoder = new HevcDecoder(backend);
+            var batch = new DecodedStripBatch(0, 60, []);
+            VideoCanvas? canvas = null;
+            try
+            {
+                foreach (var unit in ReadStrips("strips444-crop64.h265"))
+                {
+                    var strip = VideoFeed.DecodePicture(decoder, unit, _ => { });
+                    batch.Pictures.Add(Assert.IsType<StripPicture>(strip));
+                }
+                Assert.Equal(backend, decoder.Backend);
+                Assert.True(VideoCanvas.Upload(gpu, batch, ref canvas));
+                Assert.NotNull(canvas);
+                var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
+                return RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+            }
+            finally
+            {
+                canvas?.Dispose();
+                foreach (var strip in batch.Pictures) strip.Picture.Dispose();
+            }
+        }
+
+        Assert.Equal(Render(DecoderBackend.Software), Render(DecoderBackend.Nvdec));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public unsafe void UploadSelectsTheCompatiblePathAndReleasesEveryCudaDeviceReference(bool compatible)
+    {
+        RequireFFmpeg();
+        RequireCudaDevice();
+        using var gpu = new FrameRenderer(compatible ? DriverType.Hardware : DriverType.Warp, preferNvdecAdapter: compatible);
+        var batch = new DecodedStripBatch(0, 60, []);
+        AVBufferRef* device = null;
+        VideoCanvas? canvas = null;
+        try
+        {
+            try
+            {
+                using var decoder = new HevcDecoder();
+                foreach (var unit in ReadStrips("strips444-crop64.h265"))
+                    batch.Pictures.Add(Assert.IsType<StripPicture>(VideoFeed.DecodePicture(decoder, unit, _ => { })));
+                Assert.Equal(DecoderBackend.Nvdec, decoder.Backend);
+                device = ffmpeg.av_buffer_ref(batch.Pictures[0].Picture.HardwareFrames->device_ref);
+                Assert.True(device != null);
+                Assert.True(VideoCanvas.Upload(gpu, batch, ref canvas, decoder.UseSoftware));
+                Assert.Equal(compatible ? DecoderBackend.Nvdec : DecoderBackend.Software, decoder.Backend);
+                Assert.Equal(compatible, decoder.FallbackReason is null);
+                Assert.NotNull(canvas);
+                var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
+                var pixels = RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas, view));
+                Assert.Equal((byte)16, pixels[0]);
+                Assert.Equal((byte)235, pixels[16 * 64 * 4]);
+                using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+                media.CreateOffer();
+                media.Answered(Stopwatch.GetTimestamp());
+                RenderLoop.ReleaseVideoOnDeviceReset(ref canvas, consumedVideo: true, media.Stop);
+                Assert.Null(canvas);
+                Assert.Equal(MediaEndReason.GraphicsDeviceReset, media.EndReason);
+            }
+            finally
+            {
+                canvas?.Dispose();
+                foreach (var strip in batch.Pictures) strip.Picture.Dispose();
+            }
+            Assert.Equal(1, ffmpeg.av_buffer_get_ref_count(device));
+        }
+        finally { ffmpeg.av_buffer_unref(&device); }
+    }
+
+    [Fact]
+    public void UnavailableCudaDeviceStartsSoftwareAndDecodesTheFirstIdr()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder(DecoderBackend.Auto, cudaDevice: "99999");
+        using var frame = decoder.Decode(ReadStrips()[0]);
+        Assert.NotNull(frame);
+        Assert.Equal(DecoderBackend.Software, decoder.Backend);
+        Assert.NotNull(decoder.FallbackReason);
+    }
+
+    [Fact]
+    public void NvdecFailureBetweenIdrsRecoversOnSoftware()
+    {
+        RequireFFmpeg();
+        RequireCudaDevice();
+        using var decoder = new HevcDecoder();
+        var units = ReadStrips("strips444-crop64.h265");
+        using var first = decoder.Decode(units[0]);
+        Assert.NotNull(first);
+        Assert.Equal(DecoderBackend.Nvdec, decoder.Backend);
+        Assert.Null(decoder.Decode(units[1] with { Data = [0x11, 0x22, 0x33] }));
+        Assert.Equal(DecoderBackend.Software, decoder.Backend);
+        Assert.NotNull(decoder.FallbackReason);
+
+        decoder.ResetReferences();
+        foreach (var unit in units)
+        {
+            using var frame = decoder.Decode(unit);
+            Assert.NotNull(frame);
+        }
+        Assert.Equal(DecoderBackend.Software, decoder.Backend);
+    }
+
+    private static unsafe void RequireCudaDevice()
+    {
+        FFmpegLibrary.Initialize();
+        AVBufferRef* device = null;
+        int result = ffmpeg.av_hwdevice_ctx_create(&device, AVHWDeviceType.AV_HWDEVICE_TYPE_CUDA, null, null, 0);
+        ffmpeg.av_buffer_unref(&device);
+        if (result < 0) Assert.Skip($"A CUDA device is required ({result}).");
+    }
+
+    [Fact]
     public unsafe void DecodeReturnsEachLossless444StripImmediately()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         foreach (var au in ReadStrips())
         {
             using var picture = decoder.Decode(au);
@@ -339,7 +546,7 @@ public class VideoStripTests
     public void WarpInterpolatesHevcWhenBackingPixelsOutnumberVideoPixels()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         using var gpu = new FrameRenderer(DriverType.Warp);
         using var canvas = new VideoCanvas();
         canvas.Resize(gpu, 64, 60, 16);
@@ -363,7 +570,7 @@ public class VideoStripTests
     public void WarpRendersClippedStripsInFullRangeBt709()
     {
         RequireFFmpeg();
-        using var decoder = new HevcDecoder();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
         using var gpu = new FrameRenderer(DriverType.Warp);
         using var canvas = new VideoCanvas();
         canvas.Resize(gpu, 64, 60, 16);
@@ -447,12 +654,12 @@ public class VideoStripTests
         return nals;
     }
 
-    private static List<VideoAccessUnit> ReadStrips()
+    private static List<VideoAccessUnit> ReadStrips(string file = "strips444.h265")
     {
         // This fixture has one slice per picture. Keep leading parameter sets in the first AU.
         var units = new List<VideoAccessUnit>();
         var accessUnit = new List<byte>();
-        foreach (var nal in FixtureNals())
+        foreach (var nal in FixtureNals(file))
         {
             accessUnit.AddRange(new byte[] { 0, 0, 0, 1 });
             accessUnit.AddRange(nal);

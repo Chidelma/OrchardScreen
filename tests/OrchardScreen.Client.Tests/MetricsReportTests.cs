@@ -70,17 +70,21 @@ public class MetricsReportTests
     }
 
     [Fact]
-    public void ReportsQueueOverflows()
+    public void ReportsQueueOverflowsAndDecoderBackend()
     {
         string path = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(path, """
-                {"schema":1,"sessionId":"11112233-4455-6677-8899-aabbccddeeff","utc":"2026-01-01T00:00:02Z","path":"hevc","recoveryAttempts":2,"completedRecoveries":2,"refreshRequestsSent":2,"videoOverflows":3}
-                """);
+            File.WriteAllLines(path, [
+                """{"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","utc":"2026-01-01T00:00:01Z","path":"hevc","decoderBackend":"nvdec"}""",
+                """{"schema":1,"sessionId":"11112233-4455-6677-8899-aabbccddeeff","utc":"2026-01-01T00:00:02Z","path":"hevc","recoveryAttempts":2,"completedRecoveries":2,"refreshRequestsSent":2,"videoOverflows":3,"decoderBackend":"software","decoderFallbackReason":"CUDA device unavailable (-19)"}""",
+            ]);
             using var output = new StringWriter();
             MetricsReport.Write(path, output);
-            Assert.Contains("HEVC recovery: 2/2 completed, 2 keyframe requests sent, 3 queue overflows", output.ToString());
+            string report = output.ToString();
+            Assert.Contains("HEVC decoder: nvdec" + Environment.NewLine, report);
+            Assert.Contains("HEVC decoder: software (CUDA device unavailable (-19))", report);
+            Assert.Contains("HEVC recovery: 2/2 completed, 2 keyframe requests sent, 3 queue overflows", report);
         }
         finally { File.Delete(path); }
     }

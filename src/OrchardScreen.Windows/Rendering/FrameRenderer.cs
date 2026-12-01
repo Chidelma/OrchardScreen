@@ -68,10 +68,15 @@ internal sealed class FrameRenderer : IDisposable
     private readonly ID3D11PixelShader?[] rgbShaders = new ID3D11PixelShader?[4], yuvShaders = new ID3D11PixelShader?[4];
     private readonly ID3D11SamplerState point, linear;
 
-    public FrameRenderer(DriverType driver)
+    public FrameRenderer(DriverType driver, bool preferNvdecAdapter = false)
     {
-        D3D11CreateDevice(null, driver, DeviceCreationFlags.BgraSupport, [FeatureLevel.Level_11_0],
-            out var device, out _, out var context).CheckError();
+        using var adapter = preferNvdecAdapter && driver == DriverType.Hardware ? CudaPlaneUpload.FindDecoderAdapter() : null;
+        var result = D3D11CreateDevice(adapter, adapter is null ? driver : DriverType.Unknown,
+            DeviceCreationFlags.BgraSupport, [FeatureLevel.Level_11_0], out var device, out _, out var context);
+        if (result.Failure && adapter is not null)
+            result = D3D11CreateDevice(null, driver, DeviceCreationFlags.BgraSupport, [FeatureLevel.Level_11_0],
+                out device, out _, out context);
+        result.CheckError();
         Device = device;
         Context = context;
         try

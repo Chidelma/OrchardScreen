@@ -27,6 +27,36 @@ FFmpeg 9.1 on the Windows test machine (i7-13700H, RTX 4060 Laptop with driver 5
 
 The Mac keeps sending for at least 45 seconds without any RTCP from the viewer. A CLI probe on Windows over Tailscale received every packet with no firewall change, running as `dotnet.exe`.
 
+## NVDEC decode and D3D11 upload
+
+A 3840×2160 capture produced 797 pictures of 3840×544. On the RTX 4060 Laptop, sending each batch of four pictures from the CUDA decoder directly to the canvas reduced P95 decode-and-upload time from 35.40 ms with software decoding to 7.24 ms. The three paths produced identical hashes of the final Y, U and V canvas planes at both resolutions.
+
+| Canvas | Strips | Decoder and upload | Wall time (s) | CPU time (s) | CPU (% of one core) | Four-strip batch P95 (ms) |
+|---|---:|---|---:|---:|---:|---:|
+| 1920×1080 | 2374 | Software, 8 slice threads + D3D11 upload | 5.410 | 1.641 | 29.3 | 15.29 |
+| 1920×1080 | 2374 | NVDEC + host transfer + D3D11 upload | 4.266 | 0.461 | 8.5 | 9.79 |
+| 1920×1080 | 2374 | NVDEC + CUDA–D3D11 copy | 1.700 | 0.125 | 7.5 | 4.39 |
+| 3840×2160 | 797 | Software, 8 slice threads + D3D11 upload | 5.545 | 1.477 | 25.1 | 35.40 |
+| 3840×2160 | 797 | NVDEC + host transfer + D3D11 upload | 4.822 | 0.555 | 10.9 | 31.51 |
+| 3840×2160 | 797 | NVDEC + CUDA–D3D11 copy | 1.131 | 0.070 | 6.1 | 7.24 |
+
+These are medians of four offline runs with rotating path order using the shipped FFmpeg build `n8.1.3-1004-g8524289d26`. Each run warmed the decoder, flushed it, then replayed the same in-memory access units in batches of up to four. Each path wrote three full-size R8 textures with the last strip clipped to the canvas. A D3D11 event query waited for each batch to finish. Interop mapped the planes once per batch and synchronized the CUDA stream before releasing its source frames. CPU time sums all process threads. CPU percentage is the median of each run’s CPU time divided by its wall time, with one fully occupied logical core at 100%. Setup, shader drawing, Present and network delivery were outside the timer.
+
+| Visible strip | CUDA frame pool | Bytes per row on each plane |
+|---|---|---:|
+| 1920×272 | 1920×272 | 2048 |
+| 3840×544 | 3840×544 | 4096 |
+| 64×16 (cropped fixture) | 192×160 | 512 |
+| 96×32 (cropped fixture) | 256×192 | 512 |
+
+The decoded `AVFrame` has format `cuda` and its `AVHWFramesContext.sw_format` is `yuv444p` for 8-bit HEVC RExt. On the real captures the distance between adjacent plane addresses equalled pitch × pool height. The uploader uses FFmpeg's plane addresses, pitches and visible frame dimensions. One single-threaded codec context decoded 1080p → 4K → 1080p across flushes, producing all 2374, 797 and 2374 pictures without a decode error. The original tiny test pictures were below this GPU's 144×144 coded minimum. The hardware fixtures use an SPS conformance window to preserve the small visible canvases while changing the coded size. [NVIDIA NVDEC capabilities](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvdec-video-decoder-api-prog-guide/index.html#nvdec-capabilities)
+
+The Windows viewer prefers NVDEC with one decoder thread and low delay. For a media-enabled session it selects the DXGI adapter that CUDA associates with device zero. The test machine exposed three adapters named RTX 4060, two of which rejected registration. The canvas owns the registrations and an FFmpeg device reference until it releases the textures. It unmaps and synchronizes each copy before the decoder's output frames can be freed.
+
+After reopening the live 3412×2132 Retina session with this build, the viewer presented the complete canvas with `decoderBackend=nvdec`. At 51 seconds the receiver had accepted 21,420 video packets with zero missing packets, authentication failures, queue overflows or recovery attempts.
+
+A CUDA initialization failure selects the software decoder immediately. A runtime decode error switches the session to software, replays an independent base picture when available, or requests a new base IDR. On an interop error the renderer tries a host transfer for the current batch, requests a refresh and continues subsequent decoding with software. A graphics-device reset releases the canvas and its registrations and follows the viewer's existing RFB recovery path.
+
 ## Queue overflow and recovery
 
 The receiver accepts 64 pending strip access units. If the next write fails, it counts one overflow, advances the decoder generation, drains the old queue and requests a base-strip IDR. The UDP publisher is the only writer. It drains synchronously before it can publish a new-generation unit. An old picture already taken by the decoder can finish, but its acknowledgement and canvas confirmation are generation-checked.
@@ -75,8 +105,8 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 |---|---|---|
 | Library | FFmpeg 8.1 LGPL shared build (`avcodec-62`, `avutil-60`, and `swresample-6`, which this build's `avcodec` imports), shipped as separate DLLs with the LGPL text and a source pointer | Covers software and NVDEC (measured the same as 9.1, except NVDEC's one-thread limit) |
 | .NET binding | FFmpeg.AutoGen 8.0.x (MIT, latest release 2026-03, no 9.x yet); check `avcodec_version()` at load | Avoids hand-written struct offsets; pins FFmpeg to major version 8 |
-| First backend | Software, slice threads, `AV_CODEC_FLAG_LOW_DELAY` | Works on every machine, no interop; ≈3 ms per 1080p frame here |
-| Second backend | NVDEC with one decoder thread, copying CUDA frames into D3D11 textures through CUDA–D3D11 interop | Hardware decode on NVIDIA. D3D11VA would be zero-copy but FFmpeg does not offer it for 4:4:4 |
+| Preferred decoder | NVDEC, one decoder thread, CUDA–D3D11 upload | Lowest measured CPU time and completed-batch P95 at both resolutions |
+| Software decoder | Up to eight slice threads, low delay | Starts on systems without usable CUDA and takes over after NVDEC or interop errors |
 | Not now | Vulkan Video (needs Vulkan–D3D11 shared memory), D3D11VA via our own DXVA code (needs our own slice parsing), Media Foundation | Cost exceeds the gain until measurements say otherwise |
 | Access units | Built from `NalUnit.Last` (the marker bit); no FFmpeg parser | A parser waits for the next picture to end the current one, which stalls a static screen |
 | Canvas | Resident full-screen texture sized to the backing size from `0x451`, three `R8` planes in software, filled per strip and clipped | Unsent strips keep their last content; padding rows never reach the screen |
@@ -89,7 +119,7 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 | First HEVC frame | Keep showing RFB until every visible strip has decoded. If the first canvas is incomplete five seconds after the answer, request a refresh when video packets have arrived, or return directly to RFB when none arrived | On a static desktop the last initial strip can be lost without a later packet revealing the gap |
 | Reordered fragments | Deliver contiguous RTP immediately. Buffer a sequence gap for up to 10 ms per SSRC within the SRTP replay window. If the base strip’s final FU and RTP marker arrive while its picture still lacks a fragment, send a FIR during that window (at most once per second) | A late fragment can still complete the picture in the current decoder generation. A confirmed gap can reuse the FIR already sent for that picture |
 | Lost reference | Keep the displayed canvas, request a base-strip IDR with an authenticated FIR on the video socket, and restart the shared decoding order. Acknowledge fresh decoded strips and publish the first replacement batch once all visible strips have decoded | Pictures may refer to other strips. Partial refreshes must stay off screen |
-| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation, decoder initialization or graphics-device failure | RFB remains available when video cannot deliver a complete picture |
+| Fallback | Return to the RFB framebuffer on the same TCP connection if a full refresh is still missing after three seconds, or on negotiation failure, unavailable software decoding or graphics-device loss | RFB remains available when video cannot deliver a complete picture |
 
 From the two drafts behind this document, these were not adopted: D3D11VA as the main path (FFmpeg 9.1 does not offer it for this stream), and suppressing audio with a below-floor bitrate (the Mac mutes its speaker during a media session regardless).
 
@@ -100,7 +130,7 @@ From the two drafts behind this document, these were not adopted: D3D11VA as the
 | 1 | `MediaSession` in the protocol library: offer built in code (no captured templates), UDP receive, SRTP, depacketizing, access units, stats | Unit tests; CLI live tests from the Mac and from Windows |
 | 2 | `HevcDecoder` (software) and the YUV canvas and shader in `OrchardScreen.Windows` | `OrchardScreen.Windows.Tests` offline: a synthetic 4:4:4 strip stream decodes, composes and renders to expected pixels |
 | 3 | Viewer integration, fallback to RFB, perf log fields (decode time, packet-to-present) | Live session from Windows; compare against the RFB path |
-| 4 | NVDEC backend | Same tests with the backend forced; pixel match against software |
+| 4 | NVDEC and CUDA–D3D11 upload with software fallback | RTX 4060 replay measurements, forced-backend pixel comparison, two-generation resize, hardware failure and resource-release tests |
 | 5 | Window matching, Retina 2× and media re-offer after `0x451` | Mac CLI resize and oversize probes, Windows two-generation FFmpeg/D3D11 pixel test |
 
 ## Packet loss on the 4K viewer
@@ -113,4 +143,3 @@ A 3840×2160, 60 Hz scroll test dropped one middle RTP fragment of the base stri
 |---|---|
 | The server may omit a visible strip after a keyframe request | Track recovery attempts and completed canvases during live use. The three-second deadline includes waiting for visible strip coverage |
 | The packaged `OrchardScreen.exe` may trigger a Windows firewall prompt for inbound UDP | Check at step 3 |
-| CPU load of software decode at 4K | Measure at step 3; NVDEC at step 4 |

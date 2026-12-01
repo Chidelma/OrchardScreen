@@ -20,6 +20,7 @@ internal sealed class SessionMetrics : IDisposable
     private int rfbPainted, hevcFrames;
     private (int Width, int Height)? lastHevcCanvas;
     private string path = "none";
+    private string? decoderBackend, decoderFallbackReason;
     private Samples decoded = new(), presented = new(), requested = new();
     private volatile bool closed;
 
@@ -42,6 +43,11 @@ internal sealed class SessionMetrics : IDisposable
             rfbBytes += update.Bytes;
             if (update.Latency >= TimeSpan.Zero) requested.Add(update.Latency.TotalMilliseconds);
         }
+    }
+
+    public void SetDecoderBackend(string backend, string? fallbackReason)
+    {
+        lock (recording) (decoderBackend, decoderFallbackReason) = (backend, fallbackReason);
     }
 
     public void Decoded(long arrived, long completed)
@@ -106,6 +112,7 @@ internal sealed class SessionMetrics : IDisposable
         double? Mbps(long bytes) => seconds > 0 ? bytes * 8.0 / (1e6 * seconds) : null;
 
         string display;
+        string? backend, fallback;
         (int Width, int Height)? canvas;
         Samples strips, submitted, latency;
         long bytes;
@@ -113,6 +120,7 @@ internal sealed class SessionMetrics : IDisposable
         lock (recording)
         {
             display = path;
+            (backend, fallback) = (decoderBackend, decoderFallbackReason);
             canvas = lastHevcCanvas;
             (strips, decoded) = (decoded, new());
             (submitted, presented) = (presented, new());
@@ -147,7 +155,8 @@ internal sealed class SessionMetrics : IDisposable
             LastHevcCanvasWidth: canvas?.Width, LastHevcCanvasHeight: canvas?.Height,
             InputWidth: input.Width, InputHeight: input.Height,
             AudioReceiveErrors: stats?.AudioReceiveErrors, AudioSocketReopens: stats?.AudioSocketReopens,
-            LastAudioSocketError: (int?)stats?.LastAudioSocketError, VideoOverflows: stats?.Overflows);
+            LastAudioSocketError: (int?)stats?.LastAudioSocketError, VideoOverflows: stats?.Overflows,
+            DecoderBackend: backend, DecoderFallbackReason: fallback);
         previous = now;
         previousBytes = videoBytes;
         return row;
