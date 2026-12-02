@@ -158,9 +158,9 @@ public sealed partial class ViewerWindow : Window
             error => Dispatch(() => ShowNotice($"Couldn't save the performance log: {error}", seconds: 4))) : null;
         SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, SettingsStore.MetricsFolder,
             error => Dispatch(() => ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4))) : null;
-        Remote.Attach(session, CreateLog, CreateMetrics);
+        var metrics = Remote.Attach(session, CreateLog, CreateMetrics);
         AttachDisplay(session, desktop);
-        audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)));
+        audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), metrics);
         clipboard.Attach(session);
         FocusRemote();
         var token = connection.Stopping;

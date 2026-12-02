@@ -16,6 +16,8 @@ internal sealed class RtpPacketOrder
     private readonly Dictionary<uint, Source> sources = [];
     private long nextDeadline = long.MaxValue;
 
+    internal long LatePackets { get; private set; }
+
     private sealed class Source(ulong first)
     {
         internal ulong Next = first;
@@ -39,7 +41,11 @@ internal sealed class RtpPacketOrder
             sources.Add(ssrc, source = new(index));
         }
         source.LastArrival = arrived;
-        if (index < source.Next) return null;
+        if (index < source.Next)
+        {
+            LatePackets++;
+            return null;
+        }
         if (index == source.Next)
         {
             output.Add(new(data, arrived));

@@ -6,15 +6,17 @@ using System.Threading.Channels;
 namespace OrchardScreen.Client;
 
 // The session serializes reoffers, key changes and shutdown with packet processing on lifecycle.
-// Socket error counters share the session's statsLock; always take lifecycle first when both are needed.
-internal sealed class AudioMediaReceiver(Socket? initialSocket, object lifecycle, Lock statsLock, Func<bool> isActive)
+// Receive counters share the session's statsLock; always take lifecycle first when both are needed.
+internal sealed class AudioMediaReceiver
 {
     // Closing a blocking UDP receive on macOS can leave it in recvmsg until its timeout.
     private static readonly int ReceiveTimeoutMs = (int)Math.Ceiling(RtpPacketOrder.WaitTicks * 1000.0 / Stopwatch.Frequency);
     // A slow output device must not block the UDP reader or accumulate stale audio.
-    private readonly Channel<AudioPacket> packets = Channel.CreateBounded<AudioPacket>(
-        new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
-    private Socket? socket = initialSocket;
+    private readonly Channel<AudioPacket> packets;
+    private readonly object lifecycle;
+    private readonly Lock statsLock;
+    private readonly Func<bool> isActive;
+    private Socket? socket;
     private SrtpReceiver? receiver, nextReceiver;
     private uint? currentSource;
     private bool sourceMayChange;
@@ -23,7 +25,23 @@ internal sealed class AudioMediaReceiver(Socket? initialSocket, object lifecycle
     private long packetCount;
     private long? lastReopenAttempt;
 
-    internal IPEndPoint? LocalEndPoint { get; } = (IPEndPoint?)initialSocket?.LocalEndPoint;
+    internal AudioMediaReceiver(Socket? initialSocket, object lifecycle, Lock statsLock, Func<bool> isActive)
+    {
+        this.lifecycle = lifecycle;
+        this.statsLock = statsLock;
+        this.isActive = isActive;
+        socket = initialSocket;
+        LocalEndPoint = (IPEndPoint?)socket?.LocalEndPoint;
+        packets = Channel.CreateBounded<AudioPacket>(
+            new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest },
+            _ => { lock (statsLock) QueueDrops++; });
+    }
+
+    internal IPEndPoint? LocalEndPoint { get; }
+    internal bool HasAudio { get; private set; }
+    internal long GapPackets { get; private set; }
+    internal long LatePackets => order.LatePackets;
+    internal long QueueDrops { get; private set; }
     internal ChannelReader<AudioPacket> Reader => packets.Reader;
     internal long PacketCount => Interlocked.Read(ref packetCount);
     internal int ReceiveErrors { get; private set; }
@@ -134,11 +152,16 @@ internal sealed class AudioMediaReceiver(Socket? initialSocket, object lifecycle
                         Interlocked.Increment(ref packetCount);
                         ProcessPacket(buffer.AsMemory(0, size), now, ready);
                     }
+                    long released = Stopwatch.GetTimestamp();
                     foreach (var ordered in ready)
                     {
                         var packet = ordered.Data.Span;
+                        ushort sequence = Wire.U16(packet, 2);
+                        if (ordered.FirstMissing is ulong missing)
+                            lock (statsLock) GapPackets += unchecked((ushort)(sequence - (ushort)missing));
                         if (SrtpReceiver.TryGetRtpPayload(packet, out var payload) && !payload.IsEmpty)
-                            packets.Writer.TryWrite(new(Wire.U32(packet, 8), Wire.U16(packet, 2), Wire.U32(packet, 4), payload.ToArray()));
+                            packets.Writer.TryWrite(new(Wire.U32(packet, 8), sequence, Wire.U32(packet, 4),
+                                payload.ToArray(), ordered.Arrived, released));
                     }
                     ready.Clear();
                 }
@@ -181,6 +204,10 @@ internal sealed class AudioMediaReceiver(Socket? initialSocket, object lifecycle
             sourceMayChange = false;
         }
         currentSource = source;
-        order.Add(source, index, packet, now, ready);
+        lock (statsLock)
+        {
+            HasAudio = true;
+            order.Add(source, index, packet, now, ready);
+        }
     }
 }

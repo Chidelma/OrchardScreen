@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -32,14 +34,31 @@ internal sealed class WasapiPlayback : IDisposable
         catch { device.Dispose(); throw; }
     }
 
-    public void Write(ReadOnlySpan<short> samples)
+    internal PcmPlaybackBuffer Buffer => buffer;
+    internal int DeviceLatencyMs => output.LatencyMilliseconds;
+    internal bool LowLatency => output.LowLatencyActive;
+    internal double? EndpointMs
+    {
+        get
+        {
+            if (!Volatile.Read(ref started)) return null;
+            try { return output.CurrentLatency.TotalMilliseconds; }
+            catch (COMException) { return null; } // The device can disappear between reads.
+        }
+    }
+
+    public long Write(ReadOnlySpan<short> samples)
     {
         if (Volatile.Read(ref renderError) is { } error)
             throw new InvalidOperationException("The Windows audio output stopped.", error);
         buffer.Write(samples);
-        if (started || samples.IsEmpty) return;
-        output.Play();
-        started = true;
+        long written = Stopwatch.GetTimestamp();
+        if (!started && !samples.IsEmpty)
+        {
+            output.Play();
+            Volatile.Write(ref started, true);
+        }
+        return written;
     }
 
     private void OnStopped(object? sender, StoppedEventArgs args) =>

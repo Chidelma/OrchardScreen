@@ -58,7 +58,45 @@ public class SessionMetricsTests
         Assert.Null(sample.ReceivedPackets);
         var raw = File.ReadAllText(Assert.Single(Directory.GetFiles(dir.Path)));
         Assert.DoesNotContain("private-", raw);
+        Assert.DoesNotContain("\"audio", raw);
         Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task AudioCountersPersistAndLatencySamplesBelongToOneInterval()
+    {
+        using var dir = new TemporaryDirectory();
+        await using var session = new RfbSession(new("host", "user"));
+        using var metrics = new SessionMetrics(session, dir.Path, Assert.Fail);
+        MediaStats stats = default(MediaStats) with { AudioGapPackets = 8, AudioLatePackets = 2, AudioQueueDrops = 3 };
+        SessionMetricRow Sample() => metrics.TakeSample(null, null, null, stats, final: false);
+        AudioPlaybackSnapshot? playback = null;
+        metrics.SetAudioPlaybackSource(() => playback);
+        metrics.AudioDecodeFailed(Tick(1), Tick(10));
+        var failed = Sample();
+        Assert.Equal(1, failed.AudioDecodeFailures);
+        Assert.Equal(9, failed.AudioReorderWaitP95Ms);
+        Assert.Null(failed.AudioPacketToQueueP95Ms);
+        Assert.Null(failed.AudioUnderruns);
+
+        metrics.AudioWritten(Tick(10), Tick(11), Tick(24));
+        metrics.AudioWritten(Tick(20), Tick(26), Tick(29));
+        playback = new(5, 10.5, 2, 31.5, [15, 25, 5], 4.25, 10, false, 7.5);
+        var row = Sample();
+        Assert.Equal((8L, 2L, 3L, 1L), (row.AudioGapPackets, row.AudioLatePackets, row.AudioQueueDrops, row.AudioDecodeFailures));
+        Assert.Equal((5L, 10.5, 2L, 31.5), (row.AudioUnderruns, row.AudioConcealedMs, row.AudioCatchUpCuts, row.AudioCutMs));
+        Assert.Equal((6d, 14d), (row.AudioReorderWaitP95Ms, row.AudioPacketToQueueP95Ms));
+        Assert.Equal((15d, 25d), (row.AudioBufferedMedianMs, row.AudioBufferedP95Ms));
+        Assert.Equal((4.25, 10, false, 7.5), (row.AudioEndpointMs, row.AudioDeviceLatencyMs, row.AudioLowLatency, row.AudioOverflowMs));
+
+        playback = playback with { QueueSamples = [], EndpointMs = 0 };
+        var idle = Sample();
+        Assert.Null(idle.AudioReorderWaitP95Ms);
+        Assert.Null(idle.AudioPacketToQueueP95Ms);
+        Assert.Null(idle.AudioBufferedMedianMs);
+        Assert.Null(idle.AudioBufferedP95Ms);
+        Assert.Equal(1, idle.AudioDecodeFailures);
+        Assert.Equal(0, idle.AudioEndpointMs);
     }
 
     [Fact]

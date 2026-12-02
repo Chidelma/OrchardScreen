@@ -46,6 +46,8 @@ internal static class MetricsReport
         private double hevcMs, rfbMs, waitingMs, rfbPeak, videoPeak;
         private double? peakHevcFps;
         private long paintedUpdates;
+        private readonly List<double> reorder = [], toQueue = [], buffered = [], bufferedP95 = [], endpoint = [], device = [];
+        private int lowLatencyRows, deviceModeRows;
 
         public void Add(SessionMetricRow row)
         {
@@ -55,6 +57,17 @@ internal static class MetricsReport
                 case "hevc": hevcMs += row.IntervalMs; break;
                 case "rfb": rfbMs += row.IntervalMs; break;
                 default: waitingMs += row.IntervalMs; break;
+            }
+            if (row.AudioReorderWaitP95Ms is double waitMs) reorder.Add(waitMs);
+            if (row.AudioPacketToQueueP95Ms is double writeMs) toQueue.Add(writeMs);
+            if (row.AudioBufferedMedianMs is double bufferedMs) buffered.Add(bufferedMs);
+            if (row.AudioBufferedP95Ms is double bufferedP95Ms) bufferedP95.Add(bufferedP95Ms);
+            if (row.AudioEndpointMs is double endpointMs) endpoint.Add(endpointMs);
+            if (row.AudioDeviceLatencyMs is int deviceMs) device.Add(deviceMs);
+            if (row.AudioLowLatency is bool lowLatency)
+            {
+                deviceModeRows++;
+                if (lowLatency) lowLatencyRows++;
             }
             if (row.TcpRttMs is double ms) rtt.Add(ms);
             if (!row.Final && row.IntervalMs > 0 && row.HevcPresentedFrames is int frames)
@@ -103,11 +116,46 @@ internal static class MetricsReport
                 Line($"  Peak HEVC presentation rate {fps:F2} frames/s across complete intervals");
             if (slowestPresent is { } slow)
                 Line($"  Highest HEVC interval p95, last packet to Present: {slow.PacketToPresentP95Ms:F2} ms at {slow.Utc:u}");
+            WriteAudio(output, last);
             if (paintedUpdates > 0)
                 Line($"  RFB: {paintedUpdates} painted updates, peak {rfbPeak:F2} Mbit/s");
             if (slowestUpdate is { } update)
                 Line($"  Highest RFB interval p95, request to first byte: {update.RfbRequestToFirstByteP95Ms:F2} ms at {update.Utc:u}");
             if (last.MediaEndReason is { } reason) Line($"  Media ended: {reason}");
+        }
+
+        private static double? Median(List<double> samples)
+        {
+            if (samples.Count == 0) return null;
+            samples.Sort();
+            return (samples[(samples.Count - 1) / 2] + samples[samples.Count / 2]) / 2;
+        }
+
+        private void WriteAudio(TextWriter output, SessionMetricRow last)
+        {
+            static string? Format<T>(T? value, string format) where T : struct =>
+                value.HasValue ? string.Format(CultureInfo.InvariantCulture, format, value.Value) : null;
+            static string? Detail(string? value, string? detail) =>
+                value is null ? detail : detail is null ? value : $"{value} ({detail})";
+            void Line(string title, params string?[] parts)
+            {
+                string values = string.Join(", ", parts.OfType<string>());
+                if (values.Length > 0) output.WriteLine($"  {title}: {values}");
+            }
+
+            Line("Audio losses", Format(last.AudioGapPackets, "{0} gap packets"), Format(last.AudioLatePackets, "{0} late"),
+                Format(last.AudioQueueDrops, "{0} queue drops"), Format(last.AudioDecodeFailures, "{0} decode failures"),
+                Format(last.AudioOverflowMs is > 0 ? last.AudioOverflowMs : null, "{0:F0} ms PCM overflow"));
+            Line("Audio playback",
+                Detail(Format(last.AudioUnderruns, "{0} underruns"), Format(last.AudioConcealedMs, "{0:F0} ms concealed")),
+                Detail(Format(last.AudioCatchUpCuts, "{0} catch-up cuts"), Format(last.AudioCutMs, "{0:F0} ms skipped")));
+            string? period = Format(Median(device), "stream latency {0:0.#} ms");
+            if (lowLatencyRows > deviceModeRows / 2)
+                period = period is null ? "low-latency" : $"{period}, low-latency";
+            Line("Audio latency, median of interval values", Format(Median(reorder), "reorder wait p95 {0:F1} ms"),
+                Format(Median(toQueue), "packet to queue p95 {0:F1} ms"), Format(Median(buffered), "buffered median {0:F1} ms"),
+                Format(Median(bufferedP95), "buffered p95 {0:F1} ms"),
+                Detail(Format(Median(endpoint), "endpoint {0:F1} ms"), period));
         }
     }
 }

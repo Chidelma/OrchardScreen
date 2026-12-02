@@ -25,6 +25,7 @@ public class MetricsReportTests
             Assert.Contains("HEVC recovery: 1/2 completed, 3 keyframe requests sent", report);
             Assert.DoesNotContain("frames/s", report); // Older sessions only recorded strip counts.
             Assert.DoesNotContain("HEVC canvas", report);
+            Assert.DoesNotContain("  Audio ", report);
             Assert.Contains("first byte: 32.00 ms", report);
             Assert.Contains("Skipped 1", report);
         }
@@ -65,6 +66,46 @@ public class MetricsReportTests
             using var output = new StringWriter();
             MetricsReport.Write(path, output);
             Assert.Contains($"Peak HEVC presentation rate {fps} frames/s", output.ToString());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AudioReportUsesFinalCountersAndMediansOfObservedIntervals()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllLines(path, [
+                """{"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","elapsedMs":3000,"audioGapPackets":8,"audioLatePackets":3,"audioQueueDrops":2,"audioDecodeFailures":1,"audioUnderruns":7,"audioConcealedMs":23.6,"audioCatchUpCuts":4,"audioCutMs":55.2,"audioOverflowMs":20,"final":true}""",
+                """{"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","elapsedMs":1000,"audioGapPackets":2,"audioUnderruns":1,"audioReorderWaitP95Ms":0,"audioPacketToQueueP95Ms":10,"audioBufferedMedianMs":20,"audioBufferedP95Ms":40,"audioEndpointMs":4,"audioDeviceLatencyMs":10,"audioLowLatency":true}""",
+                """{"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","elapsedMs":2000,"audioReorderWaitP95Ms":6,"audioPacketToQueueP95Ms":20,"audioEndpointMs":8}""",
+            ]);
+            using var output = new StringWriter();
+            MetricsReport.Write(path, output);
+            string[] lines = output.ToString().Split(Environment.NewLine);
+            Assert.Contains("  Audio losses: 8 gap packets, 3 late, 2 queue drops, 1 decode failures, 20 ms PCM overflow", lines);
+            Assert.Contains("  Audio playback: 7 underruns (24 ms concealed), 4 catch-up cuts (55 ms skipped)", lines);
+            Assert.Contains("  Audio latency, median of interval values: reorder wait p95 3.0 ms, packet to queue p95 15.0 ms, buffered median 20.0 ms, buffered p95 40.0 ms, endpoint 6.0 ms (stream latency 10 ms, low-latency)", lines);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AudioReportOmitsIndividualStagesWithoutObservations()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """
+                {"schema":1,"sessionId":"00112233-4455-6677-8899-aabbccddeeff","audioDecodeFailures":2,"audioReorderWaitP95Ms":0}
+                """);
+            using var output = new StringWriter();
+            MetricsReport.Write(path, output);
+            string[] lines = output.ToString().Split(Environment.NewLine);
+            Assert.Contains("  Audio losses: 2 decode failures", lines);
+            Assert.DoesNotContain(lines, line => line.StartsWith("  Audio playback"));
+            Assert.Contains("  Audio latency, median of interval values: reorder wait p95 0.0 ms", lines);
         }
         finally { File.Delete(path); }
     }

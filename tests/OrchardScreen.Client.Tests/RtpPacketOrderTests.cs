@@ -33,11 +33,15 @@ public class RtpPacketOrderTests
         Assert.Single(packets);
         order.AdvanceTime(20 + RtpPacketOrder.WaitTicks, packets);
         Assert.Equal([(10, false), (12, true), (13, false)], packets.Select(p => ((int)p.Data.Span[0], p.GapBefore)));
+        Assert.Equal(0, order.LatePackets);
         order.Add(5, 11, new byte[] { 11 }, 21 + RtpPacketOrder.WaitTicks, packets);
         order.Add(5, 14, new byte[] { 14 }, 22 + RtpPacketOrder.WaitTicks, packets);
         order.Add(5, 15, new byte[] { 15 }, 23 + RtpPacketOrder.WaitTicks, packets);
         Assert.Equal([10, 12, 13, 14, 15, 16], packets.Select(p => (int)p.Data.Span[0]));
         Assert.Single(packets, p => p.GapBefore);
+        Assert.Equal(1, order.LatePackets);
+        order.Clear();
+        Assert.Equal(1, order.LatePackets);
     }
 
     [Fact]

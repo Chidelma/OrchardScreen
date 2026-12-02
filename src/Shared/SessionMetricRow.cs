@@ -14,7 +14,13 @@ internal sealed record SessionMetricRow(int Schema, Guid SessionId, DateTimeOffs
     int? HevcPresentedFrames = null, int? LastHevcCanvasWidth = null, int? LastHevcCanvasHeight = null,
     int? InputWidth = null, int? InputHeight = null, int? AudioReceiveErrors = null,
     int? AudioSocketReopens = null, int? LastAudioSocketError = null, long? VideoOverflows = null,
-    string? DecoderBackend = null, string? DecoderFallbackReason = null);
+    string? DecoderBackend = null, string? DecoderFallbackReason = null,
+    long? AudioGapPackets = null, long? AudioLatePackets = null, long? AudioQueueDrops = null,
+    long? AudioDecodeFailures = null, long? AudioUnderruns = null, double? AudioConcealedMs = null,
+    long? AudioCatchUpCuts = null, double? AudioCutMs = null, double? AudioReorderWaitP95Ms = null,
+    double? AudioPacketToQueueP95Ms = null, double? AudioBufferedMedianMs = null, double? AudioBufferedP95Ms = null,
+    double? AudioEndpointMs = null, int? AudioDeviceLatencyMs = null, bool? AudioLowLatency = null,
+    double? AudioOverflowMs = null);
 
 [JsonSerializable(typeof(SessionMetricRow))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

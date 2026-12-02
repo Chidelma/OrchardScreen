@@ -7,6 +7,9 @@ using OrchardScreen.Diagnostics;
 
 namespace OrchardScreen.Viewer.Diagnostics;
 
+internal sealed record AudioPlaybackSnapshot(long Underruns, double ConcealedMs, long CatchUpCuts, double CutMs,
+    List<double> QueueSamples, double? EndpointMs, int? DeviceLatencyMs, bool? LowLatency, double OverflowMs = 0);
+
 internal sealed class SessionMetrics : IDisposable
 {
     private static readonly Guid? BuildId = Assembly.GetEntryAssembly()?.ManifestModule.ModuleVersionId;
@@ -22,6 +25,9 @@ internal sealed class SessionMetrics : IDisposable
     private string path = "none";
     private string? decoderBackend, decoderFallbackReason;
     private Samples decoded = new(), presented = new(), requested = new();
+    private Samples audioReorder = new(), audioToQueue = new();
+    private long? audioDecodeFailures;
+    private Func<AudioPlaybackSnapshot?>? samplePlayback;
     private volatile bool closed;
 
     public SessionMetrics(RfbSession session, string directory, Action<string> reportError)
@@ -48,6 +54,32 @@ internal sealed class SessionMetrics : IDisposable
     public void SetDecoderBackend(string backend, string? fallbackReason)
     {
         lock (recording) (decoderBackend, decoderFallbackReason) = (backend, fallbackReason);
+    }
+
+    public void SetAudioPlaybackSource(Func<AudioPlaybackSnapshot?> takeSnapshot)
+    {
+        lock (recording) samplePlayback = takeSnapshot;
+    }
+
+    public void AudioWritten(long arrived, long released, long written)
+    {
+        if (closed) return;
+        lock (recording)
+        {
+            audioDecodeFailures ??= 0;
+            audioReorder.Add(Stopwatch.GetElapsedTime(arrived, released).TotalMilliseconds);
+            audioToQueue.Add(Stopwatch.GetElapsedTime(arrived, written).TotalMilliseconds);
+        }
+    }
+
+    public void AudioDecodeFailed(long arrived, long released)
+    {
+        if (closed) return;
+        lock (recording)
+        {
+            audioDecodeFailures = (audioDecodeFailures ?? 0) + 1;
+            audioReorder.Add(Stopwatch.GetElapsedTime(arrived, released).TotalMilliseconds);
+        }
     }
 
     public void Decoded(long arrived, long completed)
@@ -114,11 +146,17 @@ internal sealed class SessionMetrics : IDisposable
         string display;
         string? backend, fallback;
         (int Width, int Height)? canvas;
-        Samples strips, submitted, latency;
+        Samples strips, submitted, latency, reorder, toQueue;
+        long? decodeFailures;
+        Func<AudioPlaybackSnapshot?>? takePlayback;
         long bytes;
         int painted, frames;
         lock (recording)
         {
+            (reorder, audioReorder) = (audioReorder, new());
+            (toQueue, audioToQueue) = (audioToQueue, new());
+            decodeFailures = audioDecodeFailures;
+            takePlayback = samplePlayback;
             display = path;
             (backend, fallback) = (decoderBackend, decoderFallbackReason);
             canvas = lastHevcCanvas;
@@ -129,6 +167,8 @@ internal sealed class SessionMetrics : IDisposable
             (frames, hevcFrames) = (hevcFrames, 0);
             (bytes, rfbBytes) = (rfbBytes, 0);
         }
+        var playback = takePlayback?.Invoke();
+        var buffered = playback is null ? null : new Samples(playback.QueueSamples);
         var framebuffer = session.Framebuffer;
         var input = session.InputSize;
         var row = new SessionMetricRow(
@@ -156,7 +196,14 @@ internal sealed class SessionMetrics : IDisposable
             InputWidth: input.Width, InputHeight: input.Height,
             AudioReceiveErrors: stats?.AudioReceiveErrors, AudioSocketReopens: stats?.AudioSocketReopens,
             LastAudioSocketError: (int?)stats?.LastAudioSocketError, VideoOverflows: stats?.Overflows,
-            DecoderBackend: backend, DecoderFallbackReason: fallback);
+            DecoderBackend: backend, DecoderFallbackReason: fallback,
+            AudioGapPackets: stats?.AudioGapPackets, AudioLatePackets: stats?.AudioLatePackets, AudioQueueDrops: stats?.AudioQueueDrops,
+            AudioDecodeFailures: decodeFailures, AudioUnderruns: playback?.Underruns, AudioConcealedMs: playback?.ConcealedMs,
+            AudioCatchUpCuts: playback?.CatchUpCuts, AudioCutMs: playback?.CutMs, AudioReorderWaitP95Ms: reorder.Percentile(95),
+            AudioPacketToQueueP95Ms: toQueue.Percentile(95), AudioBufferedMedianMs: buffered?.Percentile(50),
+            AudioBufferedP95Ms: buffered?.Percentile(95), AudioEndpointMs: playback?.EndpointMs,
+            AudioDeviceLatencyMs: playback?.DeviceLatencyMs, AudioLowLatency: playback?.LowLatency,
+            AudioOverflowMs: playback?.OverflowMs);
         previous = now;
         previousBytes = videoBytes;
         return row;

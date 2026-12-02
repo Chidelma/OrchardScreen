@@ -13,6 +13,9 @@ public readonly record struct MediaStats(
     long AccessUnits, long Incomplete, long Abandoned, long Orphans, long Malformed,
     long SkippedPictures, long LateUnits, long Overflows)
 {
+    public long? AudioGapPackets { get; init; }
+    public long? AudioLatePackets { get; init; }
+    public long? AudioQueueDrops { get; init; }
     public int AudioReceiveErrors { get; init; }
     public int AudioSocketReopens { get; init; }
     public SocketError? LastAudioSocketError { get; init; }
@@ -89,6 +92,9 @@ public sealed class MediaSession : IDisposable
             {
                 AudioReceiveErrors = audio.ReceiveErrors, AudioSocketReopens = audio.SocketReopens,
                 LastAudioSocketError = audio.LastSocketError,
+                AudioGapPackets = audio.HasAudio ? audio.GapPackets : null,
+                AudioLatePackets = audio.HasAudio ? audio.LatePackets : null,
+                AudioQueueDrops = audio.HasAudio ? audio.QueueDrops : null,
             };
         }
     }

@@ -330,6 +330,57 @@ public class MediaSessionTests
         await media.Audio.Completion.WaitAsync(ct);
     }
 
+    [Theory(Timeout = 5000)]
+    [InlineData(10)]
+    [InlineData(65534)]
+    public async Task AudioCountsMissingSequencesAtReleaseAndAuthenticLateArrivals(int first)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var key = media.CreateOffer()[0x52..0x80];
+        media.Answered(Stopwatch.GetTimestamp());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        async Task Send(int index) =>
+            await peer.SendAsync(SrtpSender.Protect(key, (ushort)index, (uint)index >> 16, 42, [1], payloadType: 101),
+                media.LocalAudioEndPoint, ct);
+
+        Assert.Null(media.Stats.AudioGapPackets);
+        await Send(first);
+        var immediate = await media.Audio.ReadAsync(ct);
+        Assert.InRange(immediate.Released - immediate.Arrived, 0, RtpPacketOrder.WaitTicks - 1);
+        await Send(first + 4);
+        var delayed = await media.Audio.ReadAsync(ct); // The timeout releases it across three missing sequences.
+        Assert.Equal((ushort)(first + 4), delayed.Sequence);
+        Assert.True(delayed.Released - delayed.Arrived >= RtpPacketOrder.WaitTicks);
+        await Send(first + 1);
+        await Send(first + 1); // SRTP rejects the replay before ordering.
+        await Send(first + 5);
+        Assert.Equal((ushort)(first + 5), (await media.Audio.ReadAsync(ct)).Sequence);
+        var stats = media.Stats;
+        Assert.Equal(3, stats.AudioGapPackets);
+        Assert.Equal(1, stats.AudioLatePackets);
+        Assert.Equal(0, stats.AudioQueueDrops);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task SlowAudioReaderDropsOldestPacketsWithoutRecordingNetworkLoss()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var key = media.CreateOffer()[0x52..0x80];
+        media.Answered(Stopwatch.GetTimestamp());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        for (ushort i = 1; i <= 11; i++)
+            await peer.SendAsync(SrtpSender.Protect(key, i, 0, 42, [1], payloadType: 101), media.LocalAudioEndPoint, ct);
+        while (media.Stats.AudioQueueDrops is not >= 3) await Task.Delay(1, ct);
+        for (ushort i = 4; i <= 11; i++)
+            Assert.Equal(i, (await media.Audio.ReadAsync(ct)).Sequence);
+        var stats = media.Stats;
+        Assert.Equal(3, stats.AudioQueueDrops);
+        Assert.Equal(0, stats.AudioGapPackets);
+        Assert.Equal(0, stats.AudioLatePackets);
+    }
+
     [Fact(Timeout = 5000)]
     public async Task AudioResumesOnTheSamePortWithTheSameSrtpStateAfterLosingItsSocket()
     {

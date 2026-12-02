@@ -18,9 +18,9 @@ internal struct Moments
 }
 
 // Nearest rank. Only the timer reads percentiles, after detaching the interval from the producers.
-internal sealed class Samples
+internal sealed class Samples(List<double> values)
 {
-    private readonly List<double> values = [];
+    public Samples() : this([]) { }
     private bool sorted;
     public int Count => values.Count;
 

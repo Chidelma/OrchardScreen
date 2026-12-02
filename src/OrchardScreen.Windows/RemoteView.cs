@@ -134,7 +134,7 @@ public sealed partial class RemoteView : UserControl
 
     public void Attach(RfbSession session) => Attach(session, () => null, () => null);
 
-    internal void Attach(RfbSession session, Func<PerfLog?> createLog, Func<SessionMetrics?> createMetrics)
+    internal SessionMetrics? Attach(RfbSession session, Func<PerfLog?> createLog, Func<SessionMetrics?> createMetrics)
     {
         ArgumentNullException.ThrowIfNull(session);
         Detach();
@@ -144,6 +144,7 @@ public sealed partial class RemoteView : UserControl
             perfLog = createLog();
             metrics = createMetrics();
             AttachScreen(session);
+            return metrics;
         }
         catch
         {
