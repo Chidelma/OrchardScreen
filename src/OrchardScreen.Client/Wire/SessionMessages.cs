@@ -372,10 +372,9 @@ public sealed partial class RfbSession
         else if (pollAfter && Volatile.Read(ref resync) == 0 && media is not { State: MediaState.Active or MediaState.Negotiating } &&
             (Probe.Poll || !Framebuffer.IsComplete))
             await RequestUpdate(incremental: Framebuffer.IsComplete && !Probe.Full, ct);
-        long delivering = Stopwatch.GetTimestamp();
-        if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly(), arrived));
+        if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly()));
         UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),
-            Stopwatch.GetElapsedTime(0, decode), Stopwatch.GetElapsedTime(delivering), io.Received - start, painted, copied, count));
+            Stopwatch.GetElapsedTime(0, decode), io.Received - start, painted, copied, count));
     }
 
     private async ValueTask<long> PaintRaw(Rectangle area, CancellationToken ct)

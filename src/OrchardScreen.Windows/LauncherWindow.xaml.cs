@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls;
@@ -7,7 +9,9 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Sessions;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
 namespace OrchardScreen.Windows;
@@ -28,9 +32,12 @@ public sealed partial class LauncherWindow : Window
         NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        // A fixed-size dialog: the page is laid out for this width, and the list scrolls when it grows.
+        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsResizable = presenter.IsMaximizable = false;
         PlaceAtCentre(width: 520, height: 680);
         LoadSettings();
         ShowRecent();
+        ShowStarPrompt();
         Activated += FocusFirstStep;
         Closed += async (_, _) => await connection.DisposeAsync();
     }
@@ -51,7 +58,7 @@ public sealed partial class LauncherWindow : Window
         ResolutionBox.SelectedIndex = Math.Max(0, Array.IndexOf(Resolutions, settings.Resolution));
         VideoSwitch.IsOn = settings.Video;
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
-        MetricsSwitch.IsOn = settings.SessionMetrics;
+        MetricsSwitch.IsOn = settings.SaveMetrics;
         ResolutionBox.SelectionChanged += (_, _) =>
         {
             if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
@@ -61,15 +68,75 @@ public sealed partial class LauncherWindow : Window
         {
             Depth = DepthBox.SelectedIndex == 1 ? PixelDepth.Bits16 : PixelDepth.Bits32
         });
-        MetricsSwitch.Toggled += (_, _) => Save(s => s with { SessionMetrics = MetricsSwitch.IsOn });
+        MetricsSwitch.Toggled += (_, _) => Save(s => s with { SaveMetrics = MetricsSwitch.IsOn });
     }
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));
 
+    // The launcher is created once per run, so each launch counts as one show.
+    private void ShowStarPrompt()
+    {
+        VersionText.Text = $"OrchardScreen {typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion}";
+        if (!SettingsStore.Load().StarPromptDue) return;
+        Save(s => s with { StarPromptShows = s.StarPromptShows + 1 });
+        StarPrompt.Visibility = Visibility.Visible;
+        StarPrompt.IsOpen = true;
+    }
+
+    // Used by the prompt and by About, so starring from either ends the prompt.
+    private void OnStar(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo("https://github.com/shenxianovo/OrchardScreen") { UseShellExecute = true });
+        Save(s => s with { StarPromptClosed = true });
+        StarPrompt.IsOpen = false;
+    }
+
+    // Hidden for a connection or an error (a programmatic close), it can show again at the next launch.
+    private void OnStarPromptClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        StarPrompt.Visibility = Visibility.Collapsed;
+        if (args.Reason == InfoBarCloseReason.CloseButton) Save(s => s with { StarPromptClosed = true });
+    }
+
     private void OnOpenMetrics(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(SettingsStore.MetricsFolder);
-        Process.Start(new ProcessStartInfo(SettingsStore.MetricsFolder) { UseShellExecute = true });
+        Directory.CreateDirectory(SettingsStore.MetricsDirectory);
+        Process.Start(new ProcessStartInfo(SettingsStore.MetricsDirectory) { UseShellExecute = true });
+    }
+
+    // Reads up to the 64 MiB metrics budget, so the summary is built off the UI thread.
+    private async void OnCopySummary(object sender, RoutedEventArgs e)
+    {
+        CopySummaryButton.IsEnabled = false;
+        string result;
+        try
+        {
+            string? summary = await Task.Run(() => MetricsReader.LatestSummary(SettingsStore.MetricsDirectory));
+            result = summary is null ? "No recorded sessions" : CopyText(summary) ? "Copied" : "Couldn't copy. Try again";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            result = "Couldn't read metrics";
+        }
+        CopySummaryButton.Content = result;
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        CopySummaryButton.Content = "Copy last session summary";
+        CopySummaryButton.IsEnabled = true;
+    }
+
+    // Windows refuses clipboard writes from a window that is not in the foreground.
+    private static bool CopyText(string text)
+    {
+        var package = new DataPackage();
+        package.SetText(text);
+        try
+        {
+            if (!global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(package, null)) return false;
+            // Keeps the text available after OrchardScreen exits.
+            global::Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+            return true;
+        }
+        catch (COMException) { return false; }
     }
 
     private void OnShowSettings(object sender, RoutedEventArgs e) => ShowSettings(true);
@@ -303,6 +370,7 @@ public sealed partial class LauncherWindow : Window
                     }
                     ShowRecent();
                     ((App)Application.Current).OpenViewer(accepted, host, settings, desktop, placement);
+                    Save(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now)));
                     // The hidden launcher keeps no typed password.
                     ClearForm();
                 });
@@ -325,6 +393,7 @@ public sealed partial class LauncherWindow : Window
 
     private void ShowError(string message)
     {
+        StarPrompt.IsOpen = false;
         Error.Message = message;
         Error.Visibility = Visibility.Visible;
         Error.IsOpen = true;
@@ -336,6 +405,7 @@ public sealed partial class LauncherWindow : Window
     private void SetBusy(bool busy, string? name = null)
     {
         Busy.IsActive = busy;
+        if (busy) StarPrompt.IsOpen = false;
         if (busy) ConnectingText.Text = $"Connecting to {name}…";
         Connecting.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled =

@@ -15,6 +15,10 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
 
     public uint Sequence => GetClipboardSequenceNumber();
 
+    // A listed format without data is usually one its owner has not rendered yet. Returning null
+    // leaves this copy unread, so the next focus change reads it again.
+    private sealed class NotRendered : Exception;
+
     public async Task<WindowsSnapshot?> ReadAsync()
     {
         if (!OpenClipboard(hwnd)) return null;
@@ -37,6 +41,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
             // Delayed rendering during GetClipboardData can increment the sequence.
             sequence = Sequence;
         }
+        catch (NotRendered) { return null; }
         finally { CloseClipboard(); }
         if (dib != null) image = await ClipboardImages.DibToPngAsync(dib);
         return new(sequence, text, image, pngSize > ClipboardFormats.PngLimit ? pngSize : 0);
@@ -44,10 +49,10 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
 
     private static unsafe string? ReadText()
     {
-        nint handle = GetClipboardData(UnicodeText);
+        nint handle = Data(UnicodeText);
         if (handle == 0) return null;
         nint address = GlobalLock(handle);
-        if (address == 0) return null;
+        if (address == 0) throw new NotRendered();
         try
         {
             var chars = new ReadOnlySpan<char>((void*)address, checked((int)(GlobalSize(handle) / 2)));
@@ -59,11 +64,11 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
 
     private static byte[]? ReadBytes(uint format, int limit, out long size)
     {
-        nint handle = GetClipboardData(format);
+        nint handle = Data(format);
         size = handle == 0 ? 0 : (long)GlobalSize(handle);
         if (size == 0 || size > limit) return null;
         nint address = GlobalLock(handle);
-        if (address == 0) return null;
+        if (address == 0) throw new NotRendered();
         try
         {
             var data = new byte[(int)size];
@@ -71,6 +76,13 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
             return data;
         }
         finally { GlobalUnlock(handle); }
+    }
+
+    /// <summary>The format's data, or 0 when the clipboard does not list it.</summary>
+    private static nint Data(uint format)
+    {
+        nint handle = GetClipboardData(format);
+        return handle != 0 || !IsClipboardFormatAvailable(format) ? handle : throw new NotRendered();
     }
 
     public uint? TryWrite(WindowsContent content)
@@ -140,6 +152,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
     [DllImport("user32")] private static extern bool CloseClipboard();
     [DllImport("user32")] private static extern bool EmptyClipboard();
     [DllImport("user32")] private static extern nint GetClipboardData(uint format);
+    [DllImport("user32")] private static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32", SetLastError = true)] private static extern nint SetClipboardData(uint format, nint handle);
     [DllImport("kernel32", SetLastError = true)] private static extern nint GlobalAlloc(uint flags, nuint size);
     [DllImport("kernel32", SetLastError = true)] private static extern nint GlobalLock(nint handle);

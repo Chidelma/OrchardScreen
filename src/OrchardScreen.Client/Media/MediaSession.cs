@@ -21,6 +21,9 @@ public readonly record struct MediaStats(
     public SocketError? LastAudioSocketError { get; init; }
 }
 
+public readonly record struct MediaSnapshot(MediaState State, MediaEndReason? EndReason, MediaStats Stats,
+    MediaTransportStats Transport, bool ReofferPending);
+
 public sealed class MediaSession : IDisposable
 {
     private const int VideoReceiveTimeoutMs = 5;
@@ -55,8 +58,8 @@ public sealed class MediaSession : IDisposable
 
     public MediaState State => state;
     public bool ReofferPending => reofferPending;
-    public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
     public MediaEndReason? EndReason { get { lock (lifecycle) return endReason; } }
+    public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
     /// <summary>Raised on the control reader, a media receive thread, or the thread that calls Stop or Dispose.
     /// Disposing a live session also ends in Failed.</summary>
     public event Action<MediaState>? StateChanged;
@@ -66,36 +69,30 @@ public sealed class MediaSession : IDisposable
     /// the receiver discards the backlog and restarts on a new generation's base-strip IDR.</summary>
     public ChannelReader<VideoAccessUnit> Video => video.Reader;
     public ChannelReader<AudioPacket> Audio => audio.Reader;
-    /// <summary>Authenticated video RTCP datagrams received from the Mac and feedback datagrams sent to it.</summary>
-    public (long Received, long Sent) Rtcp => (Interlocked.Read(ref rtcpReceived), Interlocked.Read(ref rtcpSent));
-    public MediaTransportStats TransportStats
+    /// <summary>State, end reason and counters read together, for diagnostics.</summary>
+    public MediaSnapshot Snapshot
     {
         get
         {
             lock (statsLock)
             {
                 var totals = reports?.Totals() ?? default;
-                return new(reports?.ReceivedBytes ?? 0, totals.Received, totals.Expected, reports?.ReorderedPackets ?? 0,
-                    totals.MaxJitterMs, reports?.LastPacketTimestamp, Interlocked.Read(ref rtcpReceived),
+                var transport = new MediaTransportStats(reports?.ReceivedBytes ?? 0, totals.Received, totals.Expected,
+                    reports?.ReorderedPackets ?? 0, totals.MaxJitterMs, reports?.LastPacketTimestamp, rtcpReceived,
                     rtcpSent, pictureAcksSent, reportedRateKbps, reportedQueueMs, lastRateSampleTimestamp,
                     pictures.RecoveryAttempts, pictures.CompletedRecoveries, refreshRequestsSent);
+                var stats = new MediaStats(videoPackets, audio.PacketCount, authFailures, pictures.AccessUnits,
+                    pictures.Assembler.Incomplete, pictures.Depacketizer.Abandoned, pictures.Depacketizer.Orphans,
+                    pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows)
+                {
+                    AudioReceiveErrors = audio.ReceiveErrors, AudioSocketReopens = audio.SocketReopens,
+                    LastAudioSocketError = audio.LastSocketError,
+                    AudioGapPackets = audio.HasAudio ? audio.GapPackets : null,
+                    AudioLatePackets = audio.HasAudio ? audio.LatePackets : null,
+                    AudioQueueDrops = audio.HasAudio ? audio.QueueDrops : null,
+                };
+                return new(state, endReason, stats, transport, reofferPending);
             }
-        }
-    }
-    public MediaStats Stats
-    {
-        get
-        {
-            lock (statsLock) return new(videoPackets, audio.PacketCount, authFailures,
-                pictures.AccessUnits, pictures.Assembler.Incomplete, pictures.Depacketizer.Abandoned, pictures.Depacketizer.Orphans,
-                pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows)
-            {
-                AudioReceiveErrors = audio.ReceiveErrors, AudioSocketReopens = audio.SocketReopens,
-                LastAudioSocketError = audio.LastSocketError,
-                AudioGapPackets = audio.HasAudio ? audio.GapPackets : null,
-                AudioLatePackets = audio.HasAudio ? audio.LatePackets : null,
-                AudioQueueDrops = audio.HasAudio ? audio.QueueDrops : null,
-            };
         }
     }
 
@@ -326,11 +323,7 @@ public sealed class MediaSession : IDisposable
                     {
                         var control = receiver!.UnprotectRtcp(packet.Span);
                         rejected = control is null;
-                        if (control is not null)
-                        {
-                            reports!.Compound(control, now);
-                            Interlocked.Increment(ref rtcpReceived);
-                        }
+                        if (control is not null) reports!.Compound(control, now);
                     }
                     else
                     {
@@ -353,6 +346,7 @@ public sealed class MediaSession : IDisposable
                 {
                     ReadOnlyMemory<byte> hevc = default;
                     if (size >= 0) videoPackets++;
+                    if (rtcp && !retired && !rejected) rtcpReceived++;
                     if (rejected) authFailures++;
                     if (!plain.IsEmpty)
                     {
@@ -446,7 +440,7 @@ public sealed class MediaSession : IDisposable
                 videoSocket!.SendTo(packet, SocketFlags.None, feedbackPeer);
             }
             catch (SocketException) { return; } // Feedback is best effort over UDP.
-            Interlocked.Increment(ref rtcpSent);
+            rtcpSent++;
             if (pictureGeneration.HasValue) pictureAcksSent++;
             if (refresh.HasValue)
             {
@@ -503,11 +497,12 @@ public sealed class MediaSession : IDisposable
         {
             ended = !disposed && state is MediaState.Negotiating or MediaState.Active;
             if (ended)
-            {
-                endReason = MediaEndReason.Disposed;
-                state = MediaState.Failed;
-                reofferPending = false;
-            }
+                lock (statsLock)
+                {
+                    endReason = MediaEndReason.Disposed;
+                    state = MediaState.Failed;
+                    reofferPending = false;
+                }
             disposed = true;
             Monitor.PulseAll(lifecycle);
             CloseSockets();

@@ -56,7 +56,7 @@ public class MediaSessionTests
         var key = VideoKey(offer);
         using var receiver = new SrtpReceiver(offer.AsSpan(0x80 + Wire.U16(offer, 0x0a), 46));
         using var mac = new UdpClient(AddressFamily.InterNetwork);
-        Assert.Equal(default, media.TransportStats);
+        Assert.Equal(default, media.Snapshot.Transport);
         media.Answered(Stopwatch.GetTimestamp());
         // Two pictures share a frame timestamp; their DONs wrap between strips.
         for (ushort i = 0; i < 4; i++)
@@ -110,7 +110,7 @@ public class MediaSessionTests
         Assert.Equal([65535u, 0u], acks);
         media.Dispose();
         media.AcknowledgePicture(second);
-        var stats = media.TransportStats;
+        var stats = media.Snapshot.Transport;
         Assert.Equal(2, stats.PictureAcksSent);
         Assert.True(stats.RtcpSent >= 5);
         Assert.Equal(lastRate, stats.ReportedRateKbps);
@@ -159,11 +159,11 @@ public class MediaSessionTests
         Assert.InRange(next.ArrivedTimestamp, start, Stopwatch.GetTimestamp());
         Assert.Equal(Convert.FromHexString("0000000140010000000142010000000144010000000128010102"), idr.Data);
         Assert.Equal(Convert.FromHexString("00000001020111"), next.Data);
-        while (media.Stats.AudioPackets == 0) await Task.Delay(1, ct);
+        while (media.Snapshot.Stats.AudioPackets == 0) await Task.Delay(1, ct);
         media.Dispose();
         await media.Video.Completion.WaitAsync(ct);
-        Assert.Equal(new MediaStats(7, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0), media.Stats);
-        var stats = media.TransportStats;
+        Assert.Equal(new MediaStats(7, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0), media.Snapshot.Stats);
+        var stats = media.Snapshot.Transport;
         Assert.Equal(4, stats.ReceivedPackets);
         Assert.Equal(4, stats.ExpectedPackets);
         Assert.Equal(0, stats.MissingPackets);
@@ -208,7 +208,7 @@ public class MediaSessionTests
         media.OfferSent(Stopwatch.GetTimestamp());
         await Audio(first, 33, 11);
         Assert.Equal((ushort)11, (await media.Audio.ReadAsync(ct)).Sequence);
-        long firstBytes = media.TransportStats.VideoRtpBytes;
+        long firstBytes = media.Snapshot.Transport.VideoRtpBytes;
         media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 70);
         media.Answered(Stopwatch.GetTimestamp(), videoBaseSsrc: 20); // unsolicited duplicate
         Assert.False(media.ReofferPending);
@@ -230,11 +230,11 @@ public class MediaSessionTests
             Assert.Equal((1, (int)strip), (next.Generation, next.Strip));
         }
         media.AcknowledgePicture(old);
-        Assert.Equal(0, media.TransportStats.PictureAcksSent);
-        Assert.Equal(0, media.TransportStats.RecoveryAttempts);
-        Assert.True(media.TransportStats.VideoRtpBytes > firstBytes);
+        Assert.Equal(0, media.Snapshot.Transport.PictureAcksSent);
+        Assert.Equal(0, media.Snapshot.Transport.RecoveryAttempts);
+        Assert.True(media.Snapshot.Transport.VideoRtpBytes > firstBytes);
         media.AcknowledgePicture(idr);
-        Assert.Equal(1, media.TransportStats.PictureAcksSent);
+        Assert.Equal(1, media.Snapshot.Transport.PictureAcksSent);
         using var feedback = new SrtpReceiver(second.AsSpan(0x80 + Wire.U16(second, 0x0a), 46));
         bool receivedReport = false, receivedAck = false;
         while (!receivedReport || !receivedAck)
@@ -344,7 +344,7 @@ public class MediaSessionTests
             await peer.SendAsync(SrtpSender.Protect(key, (ushort)index, (uint)index >> 16, 42, [1], payloadType: 101),
                 media.LocalAudioEndPoint, ct);
 
-        Assert.Null(media.Stats.AudioGapPackets);
+        Assert.Null(media.Snapshot.Stats.AudioGapPackets);
         await Send(first);
         var immediate = await media.Audio.ReadAsync(ct);
         Assert.InRange(immediate.Released - immediate.Arrived, 0, RtpPacketOrder.WaitTicks - 1);
@@ -356,7 +356,7 @@ public class MediaSessionTests
         await Send(first + 1); // SRTP rejects the replay before ordering.
         await Send(first + 5);
         Assert.Equal((ushort)(first + 5), (await media.Audio.ReadAsync(ct)).Sequence);
-        var stats = media.Stats;
+        var stats = media.Snapshot.Stats;
         Assert.Equal(3, stats.AudioGapPackets);
         Assert.Equal(1, stats.AudioLatePackets);
         Assert.Equal(0, stats.AudioQueueDrops);
@@ -372,10 +372,10 @@ public class MediaSessionTests
         using var peer = new UdpClient(AddressFamily.InterNetwork);
         for (ushort i = 1; i <= 11; i++)
             await peer.SendAsync(SrtpSender.Protect(key, i, 0, 42, [1], payloadType: 101), media.LocalAudioEndPoint, ct);
-        while (media.Stats.AudioQueueDrops is not >= 3) await Task.Delay(1, ct);
+        while (media.Snapshot.Stats.AudioQueueDrops is not >= 3) await Task.Delay(1, ct);
         for (ushort i = 4; i <= 11; i++)
             Assert.Equal(i, (await media.Audio.ReadAsync(ct)).Sequence);
-        var stats = media.Stats;
+        var stats = media.Snapshot.Stats;
         Assert.Equal(3, stats.AudioQueueDrops);
         Assert.Equal(0, stats.AudioGapPackets);
         Assert.Equal(0, stats.AudioLatePackets);
@@ -412,8 +412,8 @@ public class MediaSessionTests
         await peer.SendAsync(SrtpSender.Protect(key, 1, 1, 42, [93], true, 1440, 101), endpoint, ct);
         Assert.Equal((ushort)1, (await media.Audio.ReadAsync(ct)).Sequence);
         Assert.Equal(MediaState.Active, media.State);
-        Assert.Equal(1, media.Stats.AudioReceiveErrors);
-        Assert.Equal(1, media.Stats.AudioSocketReopens);
+        Assert.Equal(1, media.Snapshot.Stats.AudioReceiveErrors);
+        Assert.Equal(1, media.Snapshot.Stats.AudioSocketReopens);
     }
 
     [Fact(Timeout = 5000)]
@@ -458,13 +458,13 @@ public class MediaSessionTests
         Assert.Equal(MediaState.Active, await overflow.Task.WaitAsync(ct));
         Assert.Equal(1, media.VideoGeneration);
         Assert.False(media.Video.TryRead(out _));
-        Assert.Equal(1, media.Stats.Overflows);
-        Assert.Equal(1, media.TransportStats.RecoveryAttempts);
+        Assert.Equal(1, media.Snapshot.Stats.Overflows);
+        Assert.Equal(1, media.Snapshot.Transport.RecoveryAttempts);
         while (feedback.UnprotectRtcp((await peer.ReceiveAsync(ct)).Buffer)?[1] != 192) { }
         media.AcknowledgePicture(inFlight);
         media.ConfirmVideoCanvas(inFlight.Generation);
-        Assert.Equal(0, media.TransportStats.PictureAcksSent);
-        Assert.Equal(0, media.TransportStats.CompletedRecoveries);
+        Assert.Equal(0, media.Snapshot.Transport.PictureAcksSent);
+        Assert.Equal(0, media.Snapshot.Transport.CompletedRecoveries);
         await Send(66);
         if (!peerRefreshes)
         {
@@ -483,8 +483,8 @@ public class MediaSessionTests
         var following = await media.Video.ReadAsync(ct);
         Assert.Equal((68, 1, false), ((int)following.Don, following.Generation, following.Irap));
         Assert.Equal(MediaState.Active, media.State);
-        Assert.Equal(1, media.Stats.Overflows);
-        Assert.Equal(1, media.TransportStats.CompletedRecoveries);
+        Assert.Equal(1, media.Snapshot.Stats.Overflows);
+        Assert.Equal(1, media.Snapshot.Transport.CompletedRecoveries);
     }
 
     [Fact(Timeout = 5000)]
@@ -521,15 +521,15 @@ public class MediaSessionTests
         media.AcknowledgePicture(original);
         media.ConfirmVideoCanvas(original.Generation);
         media.RequestVideoRecovery(original.Generation);
-        Assert.Equal(0, media.TransportStats.PictureAcksSent);
-        Assert.Equal(0, media.TransportStats.CompletedRecoveries);
+        Assert.Equal(0, media.Snapshot.Transport.PictureAcksSent);
+        Assert.Equal(0, media.Snapshot.Transport.CompletedRecoveries);
         media.AcknowledgePicture(refreshed);
         media.ConfirmVideoCanvas(refreshed.Generation);
         media.ConfirmVideoCanvas(refreshed.Generation);
-        Assert.Equal(1, media.TransportStats.RecoveryAttempts);
-        Assert.Equal(1, media.TransportStats.CompletedRecoveries);
-        Assert.Equal(1, media.TransportStats.RefreshRequestsSent);
-        Assert.Equal(1, media.TransportStats.PictureAcksSent);
+        Assert.Equal(1, media.Snapshot.Transport.RecoveryAttempts);
+        Assert.Equal(1, media.Snapshot.Transport.CompletedRecoveries);
+        Assert.Equal(1, media.Snapshot.Transport.RefreshRequestsSent);
+        Assert.Equal(1, media.Snapshot.Transport.PictureAcksSent);
         await Send(8, [0x02, 1, 0, 13, 7]);
         var following = await media.Video.ReadAsync(ct);
         Assert.Equal(13, following.Don);
@@ -555,8 +555,8 @@ public class MediaSessionTests
         await sender.SendAsync(SrtpSender.Protect(key, 1, 0, 100, [0x62, 1, 0x94, 0, 8, 1]), media.LocalVideoEndPoint, ct);
         await sender.SendAsync(SrtpSender.Protect(key, 3, 0, 100, [0x62, 1, 0x54, 0, 8, 2], true), media.LocalVideoEndPoint, ct);
         Assert.Equal(MediaState.Active, await lost.Task.WaitAsync(ct));
-        Assert.Equal(1, media.Stats.Abandoned);
-        Assert.Equal(1, media.TransportStats.MissingPackets);
+        Assert.Equal(1, media.Snapshot.Stats.Abandoned);
+        Assert.Equal(1, media.Snapshot.Transport.MissingPackets);
         while (feedback.UnprotectRtcp((await sender.ReceiveAsync(ct)).Buffer)?[1] != 192) { }
 
         // The peer received the FIR but sends no replacement picture.

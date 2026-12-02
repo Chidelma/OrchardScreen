@@ -13,7 +13,7 @@ internal sealed class VideoFeed : IDisposable
     private readonly (int Width, int Height) initialSize;
     private readonly MediaSession media;
     private readonly Action changed;
-    private readonly SessionMetrics? metrics;
+    private readonly MetricsRecorder? metrics;
     private readonly DecoderBackend backend;
     private string? softwareFallback;
     private readonly Lock gate = new();
@@ -23,7 +23,7 @@ internal sealed class VideoFeed : IDisposable
     private readonly Task worker;
     private bool disposed;
 
-    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, SessionMetrics? metrics = null,
+    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, MetricsRecorder? metrics = null,
         DecoderBackend backend = DecoderBackend.Auto)
     {
         this.initialSize = initialSize;
@@ -88,7 +88,7 @@ internal sealed class VideoFeed : IDisposable
         media.RequestVideoRecovery(generation);
     }
 
-    private void RecordBackend(HevcDecoder decoder) => metrics?.SetDecoderBackend(
+    private void RecordBackend(HevcDecoder decoder) => metrics?.SetVideoDecoder(
         decoder.Backend == DecoderBackend.Nvdec ? "nvdec" : "software", decoder.FallbackReason);
 
     private async Task Run()
@@ -166,7 +166,7 @@ internal sealed class VideoFeed : IDisposable
                         update = strips.Add(unit.Generation, decoded);
                         if (strips.ReleaseAt is { } due && due != previousDue) ScheduleRelease(due);
                     }
-                    metrics?.Decoded(decoded.Arrived, decoded.Decoded);
+                    metrics?.RecordStripDecoded(decoded.Arrived, decoded.Decoded);
                     if (update == StripUpdate.FirstCanvas) media.ConfirmVideoCanvas(unit.Generation);
                     if (update != StripUpdate.Buffered) changed();
                 }

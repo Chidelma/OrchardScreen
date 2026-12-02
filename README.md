@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/OrchardScreen.Windows/Assets/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
+  <img src="docs/images/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
 </p>
 
 <h1 align="center">OrchardScreen</h1>
@@ -48,7 +48,7 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
-Launcher **Settings** (apply to new connections): **Mac desktop size** (`Match window`, 1080p, 1080p Retina 2×, 4K), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (on; local JSON under `%LOCALAPPDATA%\OrchardScreen\metrics\`, summarized with `orchardscreen-cli metrics`). Audio plays on the default Windows multimedia device.
+Launcher **Settings** (apply to new connections): **Mac desktop size** (`Match window`, 1080p, 1080p Retina 2×, 4K), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
 
 ## Development
 

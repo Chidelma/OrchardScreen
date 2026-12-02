@@ -41,9 +41,9 @@ public sealed partial class ViewerWindow : Window
     private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer, resizeTimer;
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
-    private SessionAudio? audio;
     private WindowResolution resolution;
     private RfbSession? displaySession;
+    private bool closed;
     private Action? detachDisplayEvents;
     private bool signInNeeded, keyboardReleased, active, placingWindow;
 
@@ -125,7 +125,11 @@ public sealed partial class ViewerWindow : Window
 
         Remote.LocalCommand += OnLocalCommand;
         Remote.GotFocus += (_, _) => SetKeyboardReleased(false);
-        Closed += async (_, _) => await StopAsync();
+        Closed += async (_, _) =>
+        {
+            closed = true;
+            await StopAsync();
+        };
     }
 
     private DispatcherQueueTimer Timer(int milliseconds, Action tick)
@@ -153,19 +157,25 @@ public sealed partial class ViewerWindow : Window
         {
             if (connection.Current == session) update();
         });
-        PerfLog? CreateLog() => settings.PerfLog ? new PerfLog(Path.Combine(SettingsStore.Folder, "perf.log"),
-            session.Framebuffer.Width, session.Framebuffer.Height,
-            MonitorRefresh.ForWindow(NativeWindow.Handle(this)),
-            error => Dispatch(() => ShowNotice($"Couldn't save the performance log: {error}", seconds: 4))) : null;
-        SessionMetrics? CreateMetrics() => settings.SessionMetrics ? new SessionMetrics(session, SettingsStore.MetricsFolder,
-            error => Dispatch(() => ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4))) : null;
-        var metrics = Remote.Attach(session, CreateLog, CreateMetrics);
+        var scope = connection.Scope!;
+        scope.Detach = () =>
+        {
+            DetachDisplay();
+            clipboard.Detach();
+            Remote.Detach();
+        };
+        // The final row is written after the session has ended, so its errors are not tied to the current session.
+        scope.Metrics = settings.SaveMetrics ? new MetricsRecorder(session, SettingsStore.MetricsDirectory,
+            error => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!closed) ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4);
+            })) : null;
+        Remote.Attach(session, scope.Metrics);
         AttachDisplay(session, desktop);
-        audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), metrics);
+        scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics);
         clipboard.Attach(session);
         FocusRemote();
-        var token = connection.Stopping;
-        _ = Task.Run(async () =>
+        scope.StartReader(async token =>
         {
             try
             {
@@ -257,39 +267,21 @@ public sealed partial class ViewerWindow : Window
         try
         {
             using var listener = clipboard;
-            audio?.Stop();
             AppWindow.Changed -= OnAppWindowChanged;
             Remote.ViewportChanged -= ScheduleResize;
-            DetachDisplay();
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
-            // Detach drains key and button releases while the connection can still send them.
-            Remote.Detach();
-            await DetachAudioAsync();
+            await connection.DisposeAsync();
         }
-        finally
-        {
-            try { await connection.DisposeAsync(); }
-            finally { ((App)Application.Current).ViewerClosed(this); }
-        }
-    }
-
-    private ValueTask DetachAudioAsync()
-    {
-        var previous = audio;
-        audio = null;
-        return previous?.DisposeAsync() ?? ValueTask.CompletedTask;
+        finally { ((App)Application.Current).ViewerClosed(this); }
     }
 
     private void ShowEnded(string detail, bool signIn)
     {
-        DetachDisplay();
+        _ = connection.EndSession();
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();
-        clipboard.Detach();
-        audio?.Stop();
-        Remote.Detach();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
         EndedDetail.Text = detail;
         SetReconnecting(false);
@@ -321,8 +313,6 @@ public sealed partial class ViewerWindow : Window
         SetReconnecting(true);
         try
         {
-            await DetachAudioAsync();
-            if (connection.Stopping.IsCancellationRequested) return;
             var settings = SettingsStore.Load();
             bool match = MatchItem.IsChecked;
             var desktop = match ? WindowDesktop() ?? resolution.Current : resolution.Current;
@@ -336,14 +326,14 @@ public sealed partial class ViewerWindow : Window
         }
         catch (Exception error)
         {
-            if (connection.Current is null) return;
+            if (connection.Stopping.IsCancellationRequested) return;
             if (error is AuthenticationException) ShowEnded("Your saved password wasn't accepted. Sign in again to update it.", signIn: true);
             else ShowEnded(Errors.Describe(error, host), signIn: false);
         }
         finally
         {
             // Also after Cancel, which ends the attempt without an error.
-            if (connection.Current is not null && EndedOverlay.Visibility == Visibility.Visible) SetReconnecting(false);
+            if (!connection.Stopping.IsCancellationRequested && EndedOverlay.Visibility == Visibility.Visible) SetReconnecting(false);
         }
     }
 

@@ -55,13 +55,14 @@ internal static class MediaProbe
             MediaSession media;
             try { media = await ready; }
             catch (TimeoutException) { throw new IOException("Media negotiation did not complete within 10 seconds."); }
-            if (media.State == MediaState.Unavailable)
+            var state = media.State;
+            if (state == MediaState.Unavailable)
             {
                 Console.WriteLine("The media announcement carries no ports; another viewer may hold the Mac's media session.");
                 await ReportResumed("the announcement");
                 return;
             }
-            if (media.State == MediaState.Failed)
+            if (state == MediaState.Failed)
                 throw new IOException("Media negotiation failed.");
 
             using var pictures = dump is null ? null : File.Create(dump + ".h265");
@@ -90,8 +91,9 @@ internal static class MediaProbe
             finally
             {
                 media.Dispose();
-                Console.WriteLine(media.Stats);
-                Console.WriteLine($"RTCP received={media.Rtcp.Received} sent={media.Rtcp.Sent}");
+                var snapshot = media.Snapshot;
+                Console.WriteLine(snapshot.Stats);
+                Console.WriteLine($"RTCP received={snapshot.Transport.RtcpReceived} sent={snapshot.Transport.RtcpSent}");
                 foreach (var (strip, count) in strips)
                     Console.WriteLine($"  Strip {strip}: {count.Pictures} pictures, {count.Bytes} B");
             }

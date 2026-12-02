@@ -62,6 +62,6 @@ body:
     attributes:
       label: Connection metrics (optional)
       description: >-
-        Excerpt from %LOCALAPPDATA%\OrchardScreen\metrics\ or `orchardscreen-cli metrics`
-        (numeric timing and state only — no screen contents or credentials).
+        Turn on Settings → Save connection metrics, reproduce the problem, then click
+        Copy last session summary and paste it here. Metrics hold numeric timing and state only.
       render: text

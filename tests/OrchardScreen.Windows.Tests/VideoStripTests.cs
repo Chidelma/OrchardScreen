@@ -160,7 +160,7 @@ public class VideoStripTests
         var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var feed = new VideoFeed(media, (64, 60), () =>
         {
-            var stats = media.TransportStats;
+            var stats = media.Snapshot.Transport;
             if (stats.CompletedRecoveries == 1) restored.TrySetResult();
             else if (stats.PictureAcksSent == 4) first.TrySetResult();
         }, backend: DecoderBackend.Software);
@@ -212,7 +212,7 @@ public class VideoStripTests
         await Send(3, 1, Slice(3, 23));
         await restored.Task.WaitAsync(ct);
         Assert.Equal([Samples[0], Samples[2], Samples[1], Samples[3]], Pixels());
-        var result = media.TransportStats;
+        var result = media.Snapshot.Transport;
         Assert.Equal(1, result.RecoveryAttempts);
         Assert.Equal(1, result.CompletedRecoveries);
         Assert.Equal(1, result.ReorderedPackets);
@@ -288,13 +288,13 @@ public class VideoStripTests
         await Send(1, RtpSlice(nals, 1, 21));
         await WaitFeedback(p => p[1] == 192);
         Assert.Equal(2, media.VideoGeneration);
-        Assert.Equal(5, media.TransportStats.PictureAcksSent);
+        Assert.Equal(5, media.Snapshot.Transport.PictureAcksSent);
         Assert.Null(feed.Take());
 
         // This base IDR omits its parameter sets. The receiver prepends the cached sets.
         for (int i = 0; i < 4; i++) await Send(i, RtpSlice(nals, i, (byte)(30 + i)));
         Assert.Equal(original, await ReadCanvas(2, hardware: false));
-        Assert.Equal(1, media.TransportStats.CompletedRecoveries);
+        Assert.Equal(1, media.Snapshot.Transport.CompletedRecoveries);
         Assert.Equal(MediaState.Active, media.State);
     }
 

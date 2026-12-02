@@ -15,15 +15,17 @@ internal sealed class WasapiPlayback : IDisposable
     private Exception? renderError;
     private bool started;
 
-    public WasapiPlayback(int sampleRate, int channels)
+    public WasapiPlayback(int sampleRate, int channels, bool recordQueueDepth)
     {
-        buffer = new(sampleRate, channels);
+        buffer = new(sampleRate, channels, recordQueueDepth);
         using var endpoints = new MMDeviceEnumerator();
         device = endpoints.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
         try
         {
+            // IAudioClient3 runs at the engine's minimum period when the stream needs no resampling;
+            // otherwise the stream falls back to the 20 ms buffer. Passing true would make Init throw instead.
             output = new WasapiPlayerBuilder().WithDevice(device).WithSharedMode()
-                .WithEventSync().WithLatency(20).Build();
+                .WithEventSync().WithLatency(20).WithLowLatency().Build();
             try
             {
                 output.Init(buffer);
@@ -37,6 +39,7 @@ internal sealed class WasapiPlayback : IDisposable
     internal PcmPlaybackBuffer Buffer => buffer;
     internal int DeviceLatencyMs => output.LatencyMilliseconds;
     internal bool LowLatency => output.LowLatencyActive;
+    internal string? LowLatencyUnavailableReason => output.LowLatencyUnavailableReason;
     internal double? EndpointMs
     {
         get

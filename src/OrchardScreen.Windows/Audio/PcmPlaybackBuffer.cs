@@ -24,16 +24,19 @@ internal sealed class PcmPlaybackBuffer : IWaveProvider
     private int concealed; // frames since the underrun, saturating at concealFrames
     private int faded; // frames of the current fade-in, saturating at fadeFrames
     private long underruns, concealedFrames, catchUpCuts, cutFrames, overflowFrames;
-    // About 10 s of device reads. Without a sampler (metrics off or closed) recording stops here.
+    // About 10 s of device reads between samples. Without metrics the depth is not recorded.
     internal const int MaxQueueSamples = 1024;
-    private List<double> queueMs = [];
+    private double[] queueMs, spareQueueMs;
+    private int sampleCount;
 
     public WaveFormat WaveFormat { get; }
 
-    public PcmPlaybackBuffer(int sampleRate, int channels)
+    public PcmPlaybackBuffer(int sampleRate, int channels, bool recordQueueDepth = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
+        queueMs = recordQueueDepth ? new double[MaxQueueSamples] : [];
+        spareQueueMs = recordQueueDepth ? new double[MaxQueueSamples] : [];
         WaveFormat = new(sampleRate, 16, channels);
         packetSamples = checked(Math.Max(1, sampleRate / 100) * channels); // 10 ms AAC-ELD packet
         ring = new short[checked(Math.Max(1, sampleRate / 10) * channels)];
@@ -75,12 +78,16 @@ internal sealed class PcmPlaybackBuffer : IWaveProvider
     /// <summary>Milliseconds of PCM queued at each device read since the previous call, up to <see cref="MaxQueueSamples"/>.</summary>
     internal List<double> TakeQueueSamples()
     {
+        // SessionAudio serializes samplers. Copy on the sampler after returning the spare to WASAPI.
+        int count;
+        double[] taken;
         lock (gate)
         {
-            var taken = queueMs;
-            queueMs = [];
-            return taken;
+            (spareQueueMs, queueMs) = (queueMs, spareQueueMs);
+            taken = spareQueueMs;
+            (count, sampleCount) = (sampleCount, 0);
         }
+        return [.. taken.AsSpan(0, count)];
     }
 
     public int Read(Span<byte> buffer)
@@ -92,7 +99,7 @@ internal sealed class PcmPlaybackBuffer : IWaveProvider
         int channels = WaveFormat.Channels;
         lock (gate)
         {
-            if (queueMs.Count < MaxQueueSamples) queueMs.Add(queued / channels * 1000.0 / WaveFormat.SampleRate);
+            if (sampleCount < queueMs.Length) queueMs[sampleCount++] = queued / channels * 1000.0 / WaveFormat.SampleRate;
             int previousStart = (write - queued + ring.Length) % ring.Length;
             int start = previousStart;
             // Leave one packet after this device callback. A second packet of headroom

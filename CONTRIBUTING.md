@@ -26,4 +26,6 @@ For live CLI probes against a Mac, pass the password via `ORCHARDSCREEN_PASSWORD
 
 ## Bug reports
 
-Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml) and include OrchardScreen version, Windows build and GPU, Mac chip and macOS version, network path (LAN / Tailscale / etc.), and relevant local metrics from `%LOCALAPPDATA%\OrchardScreen\metrics\` when applicable (numeric timing and state only — no screenshots or credentials).
+Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml) and include OrchardScreen version, Windows build and GPU, Mac chip and macOS version, network path (LAN / Tailscale / etc.), and, for performance or audio problems, a connection metrics summary: turn on **Settings → Save connection metrics**, reproduce, then click **Copy last session summary**. Metrics hold numeric timing and state only, never screen contents or credentials.
+
+To read raw metrics files, run `dotnet run --project src/OrchardScreen.Cli -- metrics [directory | file.jsonl] [--session <id-prefix>] [--last N] [--timeline]`. The CLI is a development tool and is not part of the release ZIP.

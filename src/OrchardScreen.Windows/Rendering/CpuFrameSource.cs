@@ -34,9 +34,8 @@ internal sealed class CpuFrameSource(int width, int height) : IDisposable
         View = gpu.Device.CreateShaderResourceView(texture);
     }
 
-    public unsafe long Upload(FrameRenderer gpu, ReadOnlySpan<Rectangle> regions)
+    public unsafe void Upload(FrameRenderer gpu, ReadOnlySpan<Rectangle> regions)
     {
-        long bytes = 0;
         fixed (byte* data = shadow)
             foreach (var r in regions)
             {
@@ -44,9 +43,7 @@ internal sealed class CpuFrameSource(int width, int height) : IDisposable
                 var box = new Box(r.X, r.Y, 0, r.X + r.Width, r.Y + r.Height, 1);
                 byte* origin = data + ((long)r.Y * width + r.X) * 4;
                 gpu.Context.UpdateSubresource(texture!, 0, box, (nint)origin, (uint)width * 4, 0);
-                bytes += (long)r.Width * r.Height * 4;
             }
-        return bytes;
     }
 
     public void Dispose()

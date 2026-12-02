@@ -94,6 +94,23 @@ public class MediaNegotiationTests
         }
     }
 
+    [Fact]
+    public async Task AFailedReadReleasesTheSessionSoReplyWaitsEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Media(Announcement());
+        await fixture.Next(); // media offer
+        await fixture.Media(Answer);
+        var media = fixture.Session.Media!;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pending = fixture.Session.ReadMessageAsync(cancel.Token);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(MediaEndReason.Disposed, media.EndReason);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => fixture.Session.ReadMessageAsync(ct));
+    }
+
     private static readonly byte[] Answer = [0, 2, 0, 2, .. new byte[14]];
 
     /// <summary>A media announcement with two free loopback ports.</summary>

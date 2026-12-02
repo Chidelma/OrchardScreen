@@ -18,10 +18,9 @@ public enum ScrollUnit { Lines, Pixels }
 
 /// <summary>One FramebufferUpdate. Latency runs from the moment the request it answers was written to the
 /// arrival of the record holding the update's first byte. Busy runs from that arrival until every rectangle is
-/// read and decoded; Decode is the part of Busy spent inflating, painting and copying. Deliver is the time
-/// FrameUpdated handlers took. Bytes count the decrypted message. Pixels are painted from encoded data;
+/// read and decoded; Decode is the part of Busy spent inflating, painting and copying. Bytes count the decrypted message. Pixels are painted from encoded data;
 /// Copied are moved by CopyRect.</summary>
-public readonly record struct UpdateStats(TimeSpan Latency, TimeSpan Busy, TimeSpan Decode, TimeSpan Deliver,
+public readonly record struct UpdateStats(TimeSpan Latency, TimeSpan Busy, TimeSpan Decode,
     long Bytes, long Pixels, long Copied, int Rectangles);
 
 /// <summary>Live-test knobs for the development CLI. Poll=false stops asking for updates after the first,
@@ -308,6 +307,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         }
         catch
         {
+            // Ends pending clipboard fetches and later calls, which wait on replies this reader would deliver.
             await DisposeAsync();
             throw;
         }

@@ -26,7 +26,7 @@
 
     <TitleBar x:Name="AppTitleBar" Title="OrchardScreen" BackRequested="OnBack">
       <TitleBar.IconSource>
-        <BitmapIconSource UriSource="ms-appx:///Assets/OrchardScreen-512.png" ShowAsMonochrome="False" />
+        <BitmapIconSource UriSource="ms-appx:///Assets/TitleBarIcon.png" ShowAsMonochrome="False" />
       </TitleBar.IconSource>
       <TitleBar.RightHeader>
         <Button x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Margin="0,0,4,0"
@@ -174,10 +174,25 @@
               <TextBlock Text="Save connection metrics" />
               <TextBlock Text="Records one sample per second on this PC for troubleshooting."
                          Style="{StaticResource Description}" />
-              <HyperlinkButton Content="Open metrics folder" Padding="0" Margin="0,4,0,0" Click="OnOpenMetrics" />
+              <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
+                <HyperlinkButton Content="Open metrics folder" Padding="0" Click="OnOpenMetrics" />
+                <HyperlinkButton x:Name="CopySummaryButton" Content="Copy last session summary" Padding="0" Click="OnCopySummary" />
+              </StackPanel>
             </StackPanel>
             <ToggleSwitch x:Name="MetricsSwitch" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="Save connection metrics" />
           </Grid>
+        </Border>
+
+        <TextBlock Text="About" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource Card}">
+          <StackPanel Spacing="2">
+            <TextBlock x:Name="VersionText" />
+            <TextBlock Text="Open-source client for macOS Screen Sharing. MIT license." Style="{StaticResource Description}" />
+            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
+              <HyperlinkButton Content="Star on GitHub" Padding="0" Click="OnStar" />
+              <HyperlinkButton Content="Report an issue" Padding="0" NavigateUri="https://github.com/shenxianovo/OrchardScreen/issues/new/choose" />
+            </StackPanel>
+          </StackPanel>
         </Border>
       </StackPanel>
     </ScrollViewer>
@@ -196,6 +211,13 @@
         </Grid>
       </Border>
       <InfoBar x:Name="Error" Severity="Error" IsClosable="True" Visibility="Collapsed" Closed="OnErrorClosed" />
+      <!-- Shown at launch once the PC has connected on enough days; at the bottom so the Recent cards don't move. -->
+      <InfoBar x:Name="StarPrompt" IsIconVisible="False" IsClosable="True" Visibility="Collapsed"
+               Message="Finding OrchardScreen useful? A star on GitHub helps others find it." Closed="OnStarPromptClosed">
+        <InfoBar.ActionButton>
+          <Button Content="Star on GitHub" Click="OnStar" />
+        </InfoBar.ActionButton>
+      </InfoBar>
     </StackPanel>
   </Grid>
 </Window>

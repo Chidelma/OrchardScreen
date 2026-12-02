@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
 
 namespace OrchardScreen.Viewer.Input;
 
@@ -40,8 +38,6 @@ internal sealed class WheelAccumulator
 internal enum InputKind { Key, Move, Pointer, Wheel, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
-    public long Enqueued { get; init; }
-    public WheelGesture? Gesture { get; init; }
     public bool RefreshDragPosition { get; init; }
     public WheelDelta Scroll { get; init; }
 
@@ -49,12 +45,12 @@ internal readonly record struct InputMessage(InputKind Kind, int X, int Y, Point
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
         new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
     public static InputMessage Wheel(int x, int y, PointerButtons held, WheelDelta scroll,
-        WheelGesture? gesture = null, bool refreshDragPosition = false) =>
-        new(InputKind.Wheel, x, y, held, 0, false) { Scroll = scroll, Gesture = gesture, RefreshDragPosition = refreshDragPosition };
+        bool refreshDragPosition = false) =>
+        new(InputKind.Wheel, x, y, held, 0, false) { Scroll = scroll, RefreshDragPosition = refreshDragPosition };
 }
 
 // All transitions share one FIFO. Only consecutive pointer moves can collapse.
-internal sealed class InputQueue(bool measure = false)
+internal sealed class InputQueue
 {
     private readonly LinkedList<InputMessage> pending = [];
     private readonly SemaphoreSlim available = new(0);
@@ -63,7 +59,6 @@ internal sealed class InputQueue(bool measure = false)
     {
         lock (pending)
         {
-            if (measure) message = message with { Enqueued = Stopwatch.GetTimestamp() };
             if (message.Kind == InputKind.Move && pending.Last is { Value.Kind: InputKind.Move } last)
                 last.Value = message;
             else

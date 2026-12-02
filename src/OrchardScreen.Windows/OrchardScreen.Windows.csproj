@@ -31,7 +31,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Remove="Assets/*.svg;Assets/*.ico" />
-    <Content Update="Assets/OrchardScreen-512.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Update="Assets/TitleBarIcon.*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../third_party/ffmpeg/avcodec-*.dll;../../third_party/ffmpeg/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- WinUI's unpackaged build puts the compiled pages and resource index in bin only. -->

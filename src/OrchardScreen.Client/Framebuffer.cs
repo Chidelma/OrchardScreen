@@ -4,8 +4,7 @@ using System.Runtime.InteropServices;
 namespace OrchardScreen.Client;
 
 public readonly record struct Rectangle(int X, int Y, int Width, int Height);
-/// <summary>Arrived is the Stopwatch timestamp at which the update began arriving (see UpdateStats.Latency).</summary>
-public sealed record FrameUpdate(Framebuffer Framebuffer, IReadOnlyList<Rectangle> Regions, long Arrived);
+public sealed record FrameUpdate(Framebuffer Framebuffer, IReadOnlyList<Rectangle> Regions);
 public sealed record CursorShape(uint Id, Rectangle Geometry, ReadOnlyMemory<byte> Bgra);
 public sealed record DisplayInfo(uint Id, Rectangle GlobalBounds, Rectangle ScaledBounds, uint Flags);
 public sealed record DisplayLayout(int LogicalWidth, int LogicalHeight, int Width, int Height,

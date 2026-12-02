@@ -31,6 +31,14 @@ public class PcmPlaybackBufferTests
     }
 
     [Fact]
+    public void DisabledMetricsDoNotCollectQueueDepth()
+    {
+        var buffer = new PcmPlaybackBuffer(48000, 2, recordQueueDepth: false);
+        Read(buffer, Frames);
+        Assert.Empty(buffer.TakeQueueSamples());
+    }
+
+    [Fact]
     public void FirstAudioFadesInWithoutCountingAnUnderrun()
     {
         var buffer = new PcmPlaybackBuffer(48000, 2);
@@ -195,7 +203,7 @@ public class PcmPlaybackBufferTests
     [Fact]
     public void QueueSamplesReportTheDepthAtEachDeviceRead()
     {
-        var buffer = new PcmPlaybackBuffer(48000, 2);
+        var buffer = new PcmPlaybackBuffer(48000, 2, recordQueueDepth: true);
         buffer.Write(Packet(1));
         buffer.Write(Packet(2));
         Read(buffer, Frames);
@@ -207,7 +215,7 @@ public class PcmPlaybackBufferTests
     [Fact]
     public void QueueSamplesStopGrowingWithoutASampler()
     {
-        var buffer = new PcmPlaybackBuffer(48000, 2);
+        var buffer = new PcmPlaybackBuffer(48000, 2, recordQueueDepth: true);
         for (int i = 0; i < PcmPlaybackBuffer.MaxQueueSamples + 10; i++) Read(buffer, Frames);
         Assert.Equal(PcmPlaybackBuffer.MaxQueueSamples, buffer.TakeQueueSamples().Count);
         Read(buffer, Frames);

@@ -6,6 +6,13 @@ namespace OrchardScreen.Windows.Tests;
 
 public class ResolutionSettingsTests
 {
+    [Fact]
+    public void SavingMetricsRequiresOptIn()
+    {
+        Assert.False(new Settings().SaveMetrics);
+        Assert.False(JsonSerializer.Deserialize("{}", SettingsJson.Default.Settings)!.SaveMetrics);
+    }
+
     private static readonly SavedHost Host = new("mac", 5901, "user", DateTimeOffset.UnixEpoch);
 
     [Fact]

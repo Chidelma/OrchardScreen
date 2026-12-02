@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/OrchardScreen.Windows/Assets/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
+  <img src="docs/images/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
 </p>
 
 <h1 align="center">OrchardScreen</h1>
@@ -50,7 +50,7 @@
 | **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
 | **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
 
-启动器 **Settings**（对后续新连接生效）：**Mac desktop size**（`Match window`、1080p、1080p Retina 2×、4K）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认开，本地 JSON 保存在 `%LOCALAPPDATA%\OrchardScreen\metrics\`，可用 `orchardscreen-cli metrics` 汇总）。系统音频输出至 Windows 默认播放设备。
+启动器 **Settings**（对后续新连接生效）：**Mac desktop size**（`Match window`、1080p、1080p Retina 2×、4K）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。系统音频输出至 Windows 默认播放设备。
 
 ## 开发与构建
 

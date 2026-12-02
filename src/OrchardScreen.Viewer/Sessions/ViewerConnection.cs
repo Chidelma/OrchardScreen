@@ -7,13 +7,15 @@ internal sealed class ViewerConnection : IAsyncDisposable
 {
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? attempt;
-    public RfbSession? Current { get; private set; }
+    internal SessionScope? Scope { get; private set; }
+    public RfbSession? Current => Scope?.Session;
+    private Task ending = Task.CompletedTask;
     public CancellationToken Stopping { get; }
     public bool IsConnecting => attempt is not null;
 
     public ViewerConnection(RfbSession? session = null)
     {
-        Current = session;
+        Scope = session is null ? null : new(session);
         Stopping = lifetime.Token;
     }
 
@@ -45,29 +47,55 @@ internal sealed class ViewerConnection : IAsyncDisposable
         finally
         {
             attempt = null;
-            if (!accepted) await next.DisposeAsync();
+            if (!accepted)
+            {
+                if (Current == next) await EndSession();
+                else await next.DisposeAsync();
+            }
         }
     }
 
     public async Task ReconnectAsync(RfbSession next, Func<CancellationToken, Task> connect, Action<RfbSession> start)
     {
-        var previous = Current;
-        bool connected = await ConnectAsync(next, connect, session =>
+        // The handshake timeout starts once the old session has finished closing.
+        try { await FinishEnding(); }
+        catch
         {
+            await next.DisposeAsync();
+            throw;
+        }
+        await ConnectAsync(next, connect, session =>
+        {
+            Scope = new(session);
             start(session);
-            Stopping.ThrowIfCancellationRequested();
-            Current = session;
         });
-        if (connected && previous is not null) await previous.DisposeAsync();
+    }
+
+    internal Task EndSession()
+    {
+        if (Scope is { } scope)
+        {
+            Scope = null;
+            ending = scope.CloseAsync();
+        }
+        return ending;
+    }
+
+    // A failed close is reported to one caller; later reconnects do not repeat it.
+    private async Task FinishEnding()
+    {
+        var closing = EndSession();
+        try { await closing; }
+        finally { if (ending == closing) ending = Task.CompletedTask; }
     }
 
     public ValueTask DisposeAsync()
     {
-        if (Stopping.IsCancellationRequested) return ValueTask.CompletedTask;
-        var previous = Current;
-        Current = null;
-        lifetime.Cancel();
-        lifetime.Dispose();
-        return previous?.DisposeAsync() ?? ValueTask.CompletedTask;
+        if (!Stopping.IsCancellationRequested)
+        {
+            lifetime.Cancel();
+            lifetime.Dispose();
+        }
+        return new(FinishEnding());
     }
 }

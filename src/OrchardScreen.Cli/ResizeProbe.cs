@@ -156,10 +156,11 @@ internal static class ResizeProbe
             void Changed(MediaState state)
             {
                 if (Volatile.Read(ref teardown) != 0) return;
-                Log($"Media {state} generation={media.VideoGeneration} end={media.EndReason}");
+                var reason = media.EndReason;
+                Log($"Media {state} generation={media.VideoGeneration} end={reason}");
                 if (state == MediaState.Active) Interlocked.Increment(ref answered);
                 if (state is MediaState.Unavailable or MediaState.Failed)
-                    failure.TrySetResult($"Media {state}: {media.EndReason}");
+                    failure.TrySetResult($"Media {state}: {reason}");
             }
             media.StateChanged += mediaChanged = Changed;
             Changed(media.State);
@@ -211,7 +212,7 @@ internal static class ResizeProbe
         finally
         {
             Volatile.Write(ref teardown, 1);
-            if (session.Media is { } ending) Log($"Media at end of observation: {ending.State} {ending.Stats}");
+            if (session.Media?.Snapshot is { } ending) Log($"Media at end of observation: {ending.State} {ending.Stats}");
             await observing.CancelAsync();
             try { await reader; }
             catch (OperationCanceledException) when (observing.IsCancellationRequested) { }

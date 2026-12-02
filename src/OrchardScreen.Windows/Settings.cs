@@ -8,12 +8,24 @@ namespace OrchardScreen.Windows;
 
 public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x }
 
-/// <summary>Viewer preferences shared by every Mac.</summary>
+/// <summary>Viewer preferences shared by every Mac, and the local usage that decides when to ask for a GitHub star.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
-    ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true, bool PerfLog = false,
-    PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SessionMetrics = true,
-    DesktopResolution Resolution = DesktopResolution.MatchWindow)
+    ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true,
+    PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SaveMetrics = false,
+    DesktopResolution Resolution = DesktopResolution.MatchWindow,
+    int DaysWithConnection = 0, DateOnly? LastConnectionDay = null, int StarPromptShows = 0, bool StarPromptClosed = false)
 {
+    // Days, not connections: trying settings on the first day can reach ten connections in minutes.
+    internal const int StarPromptDays = 5;
+    // Someone who never clicks the prompt stops seeing it after this many launches.
+    internal const int StarPromptMaxShows = 3;
+
+    internal bool StarPromptDue =>
+        !StarPromptClosed && DaysWithConnection >= StarPromptDays && StarPromptShows < StarPromptMaxShows;
+
+    internal Settings WithConnection(DateOnly today) => LastConnectionDay == today ? this
+        : this with { DaysWithConnection = DaysWithConnection + 1, LastConnectionDay = today };
+
     internal DesktopSize InitialSize(DesktopSize? window) => Resolution switch
     {
         DesktopResolution.MatchWindow when window is { } size => size,
@@ -37,7 +49,7 @@ public static class SettingsStore
     internal static readonly string Folder = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrchardScreen");
     private static readonly string Path = System.IO.Path.Combine(Folder, "settings.json");
-    internal static readonly string MetricsFolder = System.IO.Path.Combine(Folder, "metrics");
+    internal static readonly string MetricsDirectory = System.IO.Path.Combine(Folder, "metrics");
 
     public static Settings Load()
     {

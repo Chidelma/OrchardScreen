@@ -4,7 +4,7 @@
     <AssemblyName>orchardscreen-cli</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Shared/SessionMetricRow.cs" Link="Diagnostics/SessionMetricRow.cs" />
+    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
     <InternalsVisibleTo Include="OrchardScreen.Client.Tests" />
     <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
   </ItemGroup>

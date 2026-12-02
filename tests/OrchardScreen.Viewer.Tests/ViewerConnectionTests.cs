@@ -76,7 +76,8 @@ public class ViewerConnectionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             connection.ReconnectAsync(next, _ => Task.CompletedTask, _ => throw new InvalidOperationException("Attach failed.")));
 
-        Assert.Same(first, connection.Current);
+        Assert.Null(connection.Current);
+        await AssertDisposed(first);
         await AssertDisposed(next);
     }
 

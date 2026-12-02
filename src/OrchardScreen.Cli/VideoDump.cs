@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Diagnostics;
 
 namespace OrchardScreen.Cli;
 
@@ -50,8 +51,8 @@ internal static class VideoDump
     {
         using var input = new MemoryStream(File.ReadAllBytes(path), writable: false);
         const int runs = 7;
-        var elapsed = new double[runs];
-        var allocations = new long[runs];
+        var elapsed = new Samples();
+        var allocations = new Samples();
         ReplayStats stats = default;
         string digest = "";
         for (int pass = -1; pass < runs; pass++)
@@ -65,14 +66,12 @@ internal static class VideoDump
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             digest = Convert.ToHexStringLower(hash.GetHashAndReset());
             if (pass < 0) continue;
-            elapsed[pass] = milliseconds;
-            allocations[pass] = allocated;
+            elapsed.Add(milliseconds);
+            allocations.Add(allocated);
         }
-        Array.Sort(elapsed);
-        Array.Sort(allocations);
         Console.WriteLine($"{stats.Pictures} access units, {stats.Bytes} bytes; {stats.Losses}\nSHA-256 {digest}");
         Console.WriteLine(FormattableString.Invariant(
-            $"Median of {runs} in-memory replays: {elapsed[runs / 2]:F3} ms, {allocations[runs / 2]} managed bytes"));
+            $"Median of {runs} in-memory replays: {elapsed.Percentile(50):F3} ms, {allocations.Percentile(50)} managed bytes"));
     }
 
     private static ReplayStats Depacketize(Stream input, Action<VideoAccessUnit> pictureReady, Action<NalUnit>? countUnit = null)

@@ -1,6 +1,5 @@
 using System.IO;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Input;
 
 namespace OrchardScreen.Windows.Input;
@@ -10,14 +9,12 @@ internal sealed class InputSender : IDisposable
 {
     private readonly RfbSession session;
     private readonly Task worker;
-    private readonly PerfCounters? perf;
     public InputQueue Queue { get; }
 
-    public InputSender(RfbSession session, PerfCounters? perf)
+    public InputSender(RfbSession session)
     {
         this.session = session;
-        this.perf = perf;
-        Queue = new(measure: perf is not null);
+        Queue = new();
         worker = Task.Run(Send);
     }
 
@@ -40,7 +37,6 @@ internal sealed class InputSender : IDisposable
                         await SendPointer(m, session.InputSize).ConfigureAwait(false);
                     }
                 }
-                perf?.Written(m);
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException)
