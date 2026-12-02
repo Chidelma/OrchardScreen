@@ -197,241 +197,272 @@ internal sealed class RenderLoop : IDisposable
         notifyBinding();
     }
 
+    private readonly record struct FrameSnapshot(
+        List<DirtyBatch> Batches, FrameSourceSelection Sources, VideoFeed? Feed, VideoFeed? Ended,
+        SurfaceSize Surface, int Width, int Height, (int Width, int Height) Input,
+        ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions);
+
+    private FrameSnapshot? TakeFrame()
+    {
+        lock (inbox)
+        {
+            if (closed) return null;
+            var frame = new FrameSnapshot(pending, sources, feed, endedFeed,
+                surface, width, height, inputSize, mode, panX, panY, layout, dimensions);
+            pending = [];
+            endedFeed = null;
+            ResetPending();
+            return frame;
+        }
+    }
+
     private void Run()
     {
-        FrameRenderer? gpu = null;
-        CompositionTarget? target = null;
-        CpuFrameSource? source = null;
-        VideoCanvas? canvas = null;
-        int sourceDimensions = -1, sourceLayout = -1;
-        // The shadow can collect batches across several Ready wakes before one Present.
-        List<BatchTiming>? toPresent = perf is null ? null : [];
-        // A newer upload to the same strip replaces it before presentation.
-        Dictionary<int, long>? stripArrivals = metrics is null ? null : [];
-        var dirty = new List<Rectangle>();
-        long readyWait = 0;
-        // A changed wake or timeout only interrupts this wait. Charge blocked time (excluding
-        // uploads/drawing between wakes) once, when Ready grants the slot.
-        void RecordReadyWait(long start, bool granted)
-        {
-            if (perf is null) return;
-            readyWait += Stopwatch.GetTimestamp() - start;
-            if (!granted) return;
-            perf.Ready(readyWait);
-            readyWait = 0;
-        }
-
-        bool needsPresent = false, hasPermit = false, holdLastPresent = false;
-        WaitHandle[] work = [stop, changed];
-        WaitHandle[]? display = null;
+        using var graphics = new GraphicsState(this);
         try
         {
-            while (true)
-            {
-                List<DirtyBatch>? batches = null;
-                bool consumedVideo = false;
-                try
-                {
-                    // Keep consuming patches while the compositor is busy or occluded.
-                    // Once DXGI grants a presentation slot, take the newest complete batch.
-                    if (needsPresent && !hasPermit)
-                    {
-                        long waitStart = perf is null ? 0 : Stopwatch.GetTimestamp();
-                        int signal = WaitHandle.WaitAny(display!, 500);
-                        RecordReadyWait(waitStart, signal == 1);
-                        if (signal == 0) break;
-                        if (signal == WaitHandle.WaitTimeout)
-                        {
-                            gpu!.Device.DeviceRemovedReason.CheckError();
-                            continue;
-                        }
-                        hasPermit = signal == 1;
-                    }
-                    else if (!needsPresent && WaitHandle.WaitAny(work) == 0) break;
-
-                    SurfaceSize size;
-                    int frameWidth, frameHeight, generation, sizeGeneration;
-                    (int Width, int Height) input;
-                    ScaleMode scale;
-                    double scrollX, scrollY;
-                    VideoFeed? frames, ended;
-                    FrameSourceSelection selection;
-                    lock (inbox)
-                    {
-                        if (closed) break;
-                        batches = pending;
-                        pending = [];
-                        ResetPending();
-                        (size, frameWidth, frameHeight) = (surface, width, height);
-                        input = inputSize;
-                        (scale, scrollX, scrollY) = (mode, panX, panY);
-                        (generation, sizeGeneration) = (layout, dimensions);
-                        (ended, endedFeed, frames) = (endedFeed, null, feed);
-                        selection = sources;
-                    }
-                    ended?.Dispose();
-                    bool dimensionsChanged = sourceDimensions != sizeGeneration;
-                    if (canvas is not null &&
-                        selection.SelectVideoCanvas(frames is not null, canvas.Complete) == VideoCanvasUse.Discard)
-                    {
-                        canvas.Dispose();
-                        canvas = null;
-                        stripArrivals?.Clear();
-                    }
-                    if (dimensionsChanged)
-                    {
-                        source?.Dispose();
-                        source = new(frameWidth, frameHeight);
-                        dirty.Clear();
-                        toPresent?.Clear();
-                        sourceDimensions = sizeGeneration;
-                    }
-                    foreach (var batch in batches)
-                    {
-                        source!.Remember(batch);
-                        foreach (var patch in batch.Patches) dirty.Add(patch.Area);
-                        toPresent?.Add(batch.Timing);
-                    }
-                    if (size.Width <= 0 || size.Height <= 0 || frameWidth <= 0 || frameHeight <= 0)
-                    {
-                        PublishView(default);
-                        source!.Dispose(); // retain shadow while the panel has no drawable area
-                        dirty.Clear();
-                        needsPresent = false;
-                        continue;
-                    }
-                    if (gpu is null)
-                    {
-                        gpu = new FrameRenderer(DriverType.Hardware, preferNvdecAdapter: session.MediaRequested);
-                        if (log is not null)
-                        {
-                            using var device = gpu.Device.QueryInterface<IDXGIDevice>();
-                            using var adapter = device.GetAdapter();
-                            log.Adapter = adapter.Description.Description;
-                        }
-                    }
-
-                    if (target is null)
-                    {
-                        target = new CompositionTarget(gpu, size);
-                        display = [stop, target.Ready, changed];
-                        Publish(target.Chain.NativePointer);
-                    }
-                    else target.Resize(gpu, size);
-
-                    if (frames?.Take() is { } decoded)
-                    {
-                        consumedVideo = true;
-                        try
-                        {
-                            if (!VideoCanvas.Upload(gpu, decoded, ref canvas,
-                                reason => frames.RequestSoftwareFallback(decoded.Generation, reason)))
-                                StopVideo("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
-                            else
-                            {
-                                holdLastPresent = false;
-                                foreach (var strip in decoded.Pictures)
-                                {
-                                    toPresent?.Add(new(strip.Decoded, strip.Arrived));
-                                    if (stripArrivals is not null && strip.Strip * (long)strip.Picture.Height < decoded.CanvasHeight)
-                                        stripArrivals[strip.Strip] = strip.Arrived;
-                                }
-                            }
-                        }
-                        catch (VideoUploadException)
-                        {
-                            // The host copy also failed. A partially written texture must not reach
-                            // Present. The fallback has already requested a complete software generation.
-                            holdLastPresent = canvas is not null;
-                            stripArrivals?.Clear();
-                        }
-                        finally { foreach (var strip in decoded.Pictures) strip.Picture.Dispose(); }
-                    }
-
-                    if (holdLastPresent && selection.SelectVideoCanvas(frames is not null, complete: true) == VideoCanvasUse.Present)
-                    {
-                        needsPresent = false;
-                        continue;
-                    }
-                    holdLastPresent = false;
-                    needsPresent = true;
-                    if (!hasPermit)
-                    {
-                        long waitStart = perf is null ? 0 : Stopwatch.GetTimestamp();
-                        hasPermit = target.Ready.WaitOne(0);
-                        RecordReadyWait(waitStart, hasPermit);
-                    }
-                    if (!hasPermit) continue;
-                    lock (inbox)
-                    {
-                        if (generation != layout || closed) continue;
-                    }
-                    if (source!.View is null || sourceLayout != generation)
-                    {
-                        source.Bind(gpu);
-                        perf?.Uploaded((long)frameWidth * frameHeight * 4);
-                        sourceLayout = generation;
-                        dirty.Clear();
-                    }
-                    else if (dirty.Count > 0)
-                    {
-                        DirtyRegion.Coalesce(dirty);
-                        long uploaded = source.Upload(gpu, CollectionsMarshal.AsSpan(dirty));
-                        perf?.Uploaded(uploaded);
-                        dirty.Clear();
-                    }
-                    var presentedCanvas = selection.SelectVideoCanvas(frames is not null, canvas is { Complete: true }) == VideoCanvasUse.Present
-                        ? canvas : null;
-                    (int Width, int Height)? videoSize = presentedCanvas is null ? null : (presentedCanvas.Width, presentedCanvas.Height);
-                    var view = Viewport.Create(size, input.Width, input.Height, scale, scrollX, scrollY,
-                        videoSize ?? (frameWidth, frameHeight));
-                    if (presentedCanvas is not null) gpu.DrawYuv(target.Target, presentedCanvas, view);
-                    else gpu.Draw(target.Target, source.View!, view);
-                    long presentStart = perf is null && metrics is null ? 0 : Stopwatch.GetTimestamp();
-                    target.Chain.Present(1, PresentFlags.None).CheckError();
-                    PublishView(view);
-                    metrics?.Presented(videoSize, stripArrivals, presentStart);
-                    if (presentedCanvas is not null) stripArrivals?.Clear();
-                    perf?.Presented(toPresent!, presentStart, Stopwatch.GetTimestamp());
-                    toPresent?.Clear();
-                    hasPermit = needsPresent = false;
-                }
-                catch (SharpGenException ex) when (gpu is not null &&
-                    (IsDeviceLost(ex.ResultCode.Code) || gpu.Device.DeviceRemovedReason.Failure))
-                {
-                    Publish(0);
-                    target?.Dispose();
-                    target = null;
-                    source?.Dispose();
-                    ReleaseVideoOnDeviceReset(ref canvas, consumedVideo, StopVideo);
-                    stripArrivals?.Clear();
-                    gpu.Dispose();
-                    gpu = null;
-                    holdLastPresent = false;
-                    dirty.Clear();
-                    readyWait = 0;
-                    hasPermit = needsPresent = false;
-                    changed.Set();
-                }
-                finally
-                {
-                    if (batches is not null) foreach (var batch in batches) batch.Dispose();
-                }
-            }
+            while (graphics.RenderNextFrame()) { }
         }
         catch (Exception ex)
         {
             lock (inbox) closed = true;
             reportFailure(ex);
         }
-        finally
+    }
+
+    // Lives on the render thread. The CPU shadow and pending timings can span multiple DXGI wakes.
+    private sealed class GraphicsState(RenderLoop owner) : IDisposable
+    {
+        private FrameRenderer? gpu;
+        private CompositionTarget? target;
+        private CpuFrameSource? source;
+        private VideoCanvas? canvas;
+        private int sourceDimensions = -1, sourceLayout = -1;
+        private readonly List<Rectangle> dirty = [];
+        private readonly List<BatchTiming>? toPresent = owner.perf is null ? null : [];
+        // A newer upload to the same strip replaces it before presentation.
+        private readonly Dictionary<int, long>? stripArrivals = owner.metrics is null ? null : [];
+        private readonly WaitHandle[] work = [owner.stop, owner.changed];
+        private WaitHandle[]? display;
+        private bool needsPresent, hasPermit, holdLastPresent;
+        private long readyWait;
+
+        public bool RenderNextFrame()
         {
-            Publish(0);
-            target?.Dispose();
-            source?.Dispose();
-            canvas?.Dispose();
-            gpu?.Dispose();
+            FrameSnapshot? snapshot = null;
+            bool consumedVideo = false;
+            try
+            {
+                if (!WaitForWork()) return false;
+                snapshot = owner.TakeFrame();
+                if (snapshot is not { } frame) return false;
+                frame.Ended?.Dispose();
+                RememberPatches(frame);
+                if (frame.Surface.Width <= 0 || frame.Surface.Height <= 0 || frame.Width <= 0 || frame.Height <= 0)
+                {
+                    owner.PublishView(default);
+                    source!.Dispose(); // retain shadow while the panel has no drawable area
+                    dirty.Clear();
+                    needsPresent = false;
+                    return true;
+                }
+
+                PrepareTarget(frame.Surface);
+                if (frame.Feed?.Take() is { } decoded)
+                {
+                    consumedVideo = true;
+                    UploadVideo(frame.Feed, decoded);
+                }
+                PresentIfReady(frame);
+            }
+            catch (SharpGenException ex) when (gpu is not null &&
+                (IsDeviceLost(ex.ResultCode.Code) || gpu.Device.DeviceRemovedReason.Failure))
+            {
+                ReleaseDevice(reset: true, consumedVideo);
+                holdLastPresent = hasPermit = needsPresent = false;
+                dirty.Clear();
+                readyWait = 0;
+                owner.changed.Set();
+            }
+            finally
+            {
+                if (snapshot is { } frame) foreach (var batch in frame.Batches) batch.Dispose();
+            }
+            return true;
         }
+
+        private bool WaitForWork()
+        {
+            if (!needsPresent) return WaitHandle.WaitAny(work) != 0;
+            if (hasPermit) return true;
+            // Keep consuming patches while DXGI is busy. A timeout only checks device health.
+            int signal;
+            do
+            {
+                long start = owner.perf is null ? 0 : Stopwatch.GetTimestamp();
+                signal = WaitHandle.WaitAny(display!, 500);
+                RecordReadyWait(start, signal == 1);
+                if (signal == WaitHandle.WaitTimeout) gpu!.Device.DeviceRemovedReason.CheckError();
+            } while (signal == WaitHandle.WaitTimeout);
+            hasPermit = signal == 1;
+            return signal != 0;
+        }
+
+        private void RecordReadyWait(long start, bool granted)
+        {
+            if (owner.perf is null) return;
+            readyWait += Stopwatch.GetTimestamp() - start;
+            if (!granted) return;
+            owner.perf.Ready(readyWait);
+            readyWait = 0;
+        }
+
+        private void RememberPatches(FrameSnapshot frame)
+        {
+            if (canvas is not null &&
+                frame.Sources.SelectVideoCanvas(frame.Feed is not null, canvas.Complete) == VideoCanvasUse.Discard)
+            {
+                canvas.Dispose();
+                canvas = null;
+                stripArrivals?.Clear();
+            }
+            if (sourceDimensions != frame.Dimensions)
+            {
+                source?.Dispose();
+                source = new(frame.Width, frame.Height);
+                dirty.Clear();
+                toPresent?.Clear();
+                sourceDimensions = frame.Dimensions;
+            }
+            foreach (var batch in frame.Batches)
+            {
+                source!.Remember(batch);
+                foreach (var patch in batch.Patches) dirty.Add(patch.Area);
+                toPresent?.Add(batch.Timing);
+            }
+        }
+
+        private void PrepareTarget(SurfaceSize size)
+        {
+            if (gpu is null)
+            {
+                gpu = new FrameRenderer(DriverType.Hardware, preferNvdecAdapter: owner.session.MediaRequested);
+                if (owner.log is not null)
+                {
+                    using var device = gpu.Device.QueryInterface<IDXGIDevice>();
+                    using var adapter = device.GetAdapter();
+                    owner.log.Adapter = adapter.Description.Description;
+                }
+            }
+            if (target is null)
+            {
+                target = new CompositionTarget(gpu, size);
+                display = [owner.stop, target.Ready, owner.changed];
+                owner.Publish(target.Chain.NativePointer);
+            }
+            else target.Resize(gpu, size);
+        }
+
+        private void UploadVideo(VideoFeed frames, DecodedStripBatch decoded)
+        {
+            try
+            {
+                if (!VideoCanvas.Upload(gpu!, decoded, ref canvas,
+                    reason => frames.RequestSoftwareFallback(decoded.Generation, reason)))
+                {
+                    owner.StopVideo("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
+                    return;
+                }
+                holdLastPresent = false;
+                foreach (var strip in decoded.Pictures)
+                {
+                    toPresent?.Add(new(strip.Decoded, strip.Arrived));
+                    if (stripArrivals is not null && strip.Strip * (long)strip.Picture.Height < decoded.CanvasHeight)
+                        stripArrivals[strip.Strip] = strip.Arrived;
+                }
+            }
+            catch (VideoUploadException)
+            {
+                // The host copy also failed. Hold the old presentation until the software generation arrives.
+                holdLastPresent = canvas is not null;
+                stripArrivals?.Clear();
+            }
+            finally { foreach (var strip in decoded.Pictures) strip.Picture.Dispose(); }
+        }
+
+        private void PresentIfReady(FrameSnapshot frame)
+        {
+            if (holdLastPresent && frame.Sources.SelectVideoCanvas(frame.Feed is not null, complete: true) == VideoCanvasUse.Present)
+            {
+                needsPresent = false;
+                return;
+            }
+            holdLastPresent = false;
+            needsPresent = true;
+            if (!hasPermit)
+            {
+                long start = owner.perf is null ? 0 : Stopwatch.GetTimestamp();
+                hasPermit = target!.Ready.WaitOne(0);
+                RecordReadyWait(start, hasPermit);
+            }
+            if (!hasPermit) return;
+            lock (owner.inbox)
+            {
+                if (frame.Layout != owner.layout || owner.closed) return;
+            }
+
+            UploadPatches(frame);
+            var presentedCanvas = frame.Sources.SelectVideoCanvas(frame.Feed is not null, canvas is { Complete: true }) == VideoCanvasUse.Present
+                ? canvas : null;
+            (int Width, int Height)? videoSize = presentedCanvas is null ? null : (presentedCanvas.Width, presentedCanvas.Height);
+            var view = Viewport.Create(frame.Surface, frame.Input.Width, frame.Input.Height, frame.Scale, frame.PanX, frame.PanY,
+                videoSize ?? (frame.Width, frame.Height));
+            if (presentedCanvas is not null) gpu!.DrawYuv(target!.Target, presentedCanvas, view);
+            else gpu!.Draw(target!.Target, source!.View!, view);
+
+            long startPresent = owner.perf is null && owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
+            target.Chain.Present(1, PresentFlags.None).CheckError();
+            owner.PublishView(view);
+            owner.metrics?.Presented(videoSize, stripArrivals, startPresent);
+            if (presentedCanvas is not null) stripArrivals?.Clear();
+            owner.perf?.Presented(toPresent!, startPresent, Stopwatch.GetTimestamp());
+            toPresent?.Clear();
+            hasPermit = needsPresent = false;
+        }
+
+        private void UploadPatches(FrameSnapshot frame)
+        {
+            if (source!.View is null || sourceLayout != frame.Layout)
+            {
+                source.Bind(gpu!);
+                owner.perf?.Uploaded((long)frame.Width * frame.Height * 4);
+                sourceLayout = frame.Layout;
+                dirty.Clear();
+            }
+            else if (dirty.Count > 0)
+            {
+                DirtyRegion.Coalesce(dirty);
+                long uploaded = source.Upload(gpu!, CollectionsMarshal.AsSpan(dirty));
+                owner.perf?.Uploaded(uploaded);
+                dirty.Clear();
+            }
+        }
+
+        private void ReleaseDevice(bool reset, bool consumedVideo)
+        {
+            owner.Publish(0);
+            target?.Dispose();
+            target = null;
+            display = null;
+            source?.Dispose();
+            if (reset) ReleaseVideoOnDeviceReset(ref canvas, consumedVideo, owner.StopVideo);
+            else canvas?.Dispose();
+            stripArrivals?.Clear();
+            gpu?.Dispose();
+            gpu = null;
+        }
+
+        public void Dispose() => ReleaseDevice(reset: false, consumedVideo: false);
     }
 
     internal static void ReleaseVideoOnDeviceReset(ref VideoCanvas? canvas, bool consumedVideo, Action<string, MediaEndReason> stopVideo)
