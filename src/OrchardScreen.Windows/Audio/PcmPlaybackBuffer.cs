@@ -37,11 +37,11 @@ internal sealed class PcmPlaybackBuffer : IWaveProvider
         }
     }
 
-    public int Read(byte[] buffer, int offset, int count)
+    public int Read(Span<byte> buffer)
     {
-        if (count % WaveFormat.BlockAlign != 0)
-            throw new ArgumentException("WASAPI must request whole PCM frames.", nameof(count));
-        var destination = MemoryMarshal.Cast<byte, short>(buffer.AsSpan(offset, count));
+        if (buffer.Length % WaveFormat.BlockAlign != 0)
+            throw new ArgumentException("WASAPI must request whole PCM frames.", nameof(buffer));
+        var destination = MemoryMarshal.Cast<byte, short>(buffer);
         if (destination.IsEmpty) return 0;
         lock (gate)
         {
@@ -63,7 +63,7 @@ internal sealed class PcmPlaybackBuffer : IWaveProvider
             queued -= available;
             destination[available..].Clear();
         }
-        return count;
+        return buffer.Length;
     }
 
     // Crossfade the old and new play positions over 2 ms to avoid an abrupt waveform step.

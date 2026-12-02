@@ -9,7 +9,7 @@ internal sealed class WasapiPlayback : IDisposable
 {
     private readonly PcmPlaybackBuffer buffer;
     private readonly MMDevice device;
-    private readonly WasapiOut output;
+    private readonly WasapiPlayer output;
     private Exception? renderError;
     private bool started;
 
@@ -20,7 +20,8 @@ internal sealed class WasapiPlayback : IDisposable
         device = endpoints.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
         try
         {
-            output = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: 20);
+            output = new WasapiPlayerBuilder().WithDevice(device).WithSharedMode()
+                .WithEventSync().WithLatency(20).Build();
             try
             {
                 output.Init(buffer);
