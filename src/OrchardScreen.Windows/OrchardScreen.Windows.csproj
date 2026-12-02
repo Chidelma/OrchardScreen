@@ -7,6 +7,7 @@
     <WindowsPackageType>None</WindowsPackageType>
     <!-- Ship the Windows App Runtime beside the exe, so it runs without installing the runtime. -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SatelliteResourceLanguages>en-US;zh-CN</SatelliteResourceLanguages>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -19,7 +20,7 @@
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
   </ItemGroup>
   <ItemGroup>
@@ -37,6 +38,17 @@
       <_WinUIResource Include="@(GeneratedXamlDest);$(ProjectPriFullPath)" />
       <ResolvedFileToPublish Include="@(_WinUIResource)" CopyToPublishDirectory="PreserveNewest"
                              RelativePath="$([MSBuild]::MakeRelative('$(TargetDir)', '%(_WinUIResource.FullPath)'))" />
+    </ItemGroup>
+  </Target>
+  <!-- App SDK self-contained targets copy native MUI files independently of managed satellites. -->
+  <Target Name="FilterPublishedMuiLanguages" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_PublishLanguage Include="$(SatelliteResourceLanguages)" />
+      <_PublishLanguage Update="@(_PublishLanguage)" Language="%(_PublishLanguage.Identity)" />
+      <_ExcludedMui Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Extension)' == '.mui'"
+                    Language="$([System.IO.Path]::GetDirectoryName('%(ResolvedFileToPublish.RelativePath)'))" />
+      <_ExcludedMui Remove="@(_PublishLanguage)" MatchOnMetadata="Language" MatchOnMetadataOptions="CaseInsensitive" />
+      <ResolvedFileToPublish Remove="@(_ExcludedMui)" />
     </ItemGroup>
   </Target>
 </Project>
