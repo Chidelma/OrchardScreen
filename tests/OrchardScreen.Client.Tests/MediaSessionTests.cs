@@ -334,7 +334,8 @@ public class MediaSessionTests
     public async Task AudioResumesOnTheSamePortWithTheSameSrtpStateAfterLosingItsSocket()
     {
         var ct = TestContext.Current.CancellationToken;
-        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        using var socket = AudioMediaReceiver.Bind(new(IPAddress.Loopback, 0));
+        using var media = new MediaSession(socket, 0);
         var offer = media.CreateOffer();
         var key = offer[0x52..(0x52 + SrtpReceiver.BlobLength)];
         var endpoint = media.LocalAudioEndPoint;
@@ -345,9 +346,7 @@ public class MediaSessionTests
         Assert.Equal(ushort.MaxValue, (await media.Audio.ReadAsync(ct)).Sequence);
 
         // Invalidate only the actual UDP socket while the authenticated session stays connected.
-        var field = typeof(MediaSession).GetField("audioSocket",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        ((Socket)field.GetValue(media)!).Dispose();
+        socket.Dispose();
         byte[] next = SrtpSender.Protect(key, 0, 1, 42, [92], true, 960, 101);
         var received = media.Audio.ReadAsync(ct).AsTask();
         while (!received.IsCompleted)
