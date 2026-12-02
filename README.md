@@ -4,6 +4,20 @@ An open-source, native Windows client for macOS Screen Sharing.
 
 Turn on Screen Sharing on the Mac, then connect from Windows by IP address or hostname (a Tailscale address works). Nothing gets installed on the Mac, and there are no accounts or relay servers. The goal is to make Windows-to-Mac feel like Mac-to-Mac: low-latency video, audio, keyboard and mouse control, automatic two-way clipboard sync, and virtual displays.
 
+## Download
+
+1. On the Mac, turn on **Screen Sharing** (System Settings → General → Sharing).
+2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), unzip it anywhere and run `OrchardScreen.exe`. Nothing is installed, and you don't need .NET or the Windows App SDK.
+3. Enter the Mac's address and your macOS account name and password.
+
+| Requirement | Details |
+|---|---|
+| Windows | Windows 10 version 2004 or later, or Windows 11; x64 |
+| GPU | Optional. An NVIDIA GPU decodes video with NVDEC, and other systems decode in software |
+| Mac | Screen Sharing turned on, reachable over the network |
+
+The build isn't code-signed yet, so Windows SmartScreen warns the first time it runs. Choose **More info → Run anyway**. Check the ZIP against `SHA256SUMS.txt` from the same release.
+
 ## Protocol
 
 macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143)) and adds Apple's own extensions:
@@ -24,7 +38,7 @@ The viewer sends mouse wheel and touchpad input using the Mac’s native two-axi
 |---|---|
 | Protocol, session | C# / .NET, no UI dependency |
 | UI | WinUI 3 |
-| Video | FFmpeg (LGPL build) decoding, Direct3D 11 rendering |
+| Video | FFmpeg decoding (a minimal LGPL build), Direct3D 11 rendering |
 | Audio | FFmpeg AAC-ELD decoding and shared-mode WASAPI playback through NAudio |
 
 ## Roadmap
@@ -33,9 +47,9 @@ The viewer sends mouse wheel and touchpad input using the Mac’s native two-axi
 |---|---|---|
 | M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
 | M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | Done |
-| M3 Media | HEVC video and audio over SRTP/UDP | HEVC video and Mac system audio available |
+| M3 Media | HEVC video and audio over SRTP/UDP | Done |
 | M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Done |
-| M5 Release | Portable ZIP on GitHub Releases, then MSIX | |
+| M5 Release | Portable ZIP on GitHub Releases, then MSIX | Portable ZIP |
 
 ## Layout
 
@@ -48,7 +62,7 @@ The viewer sends mouse wheel and touchpad input using the Mac’s native two-axi
 
 Production projects are under `src/`. Their tests are under `tests/`. The client tests also exercise the CLI's relay and metrics report.
 
-`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1`, then `dotnet build src/OrchardScreen.Windows` to build the viewer and `dotnet test --project tests/OrchardScreen.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
+`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1` to download the pinned FFmpeg DLLs (`scripts/build-ffmpeg.sh` rebuilds them from source), then `dotnet build src/OrchardScreen.Windows` to build the viewer and `dotnet test --project tests/OrchardScreen.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
 
 ## Connection metrics
 
@@ -71,4 +85,4 @@ Run `orchardscreen-cli metrics` on Windows to summarize retained sessions, or pa
 
 ## License
 
-[MIT](LICENSE). Third-party codecs keep their own licenses.
+[MIT](LICENSE). The release ZIP lists every bundled component and its license in `THIRD-PARTY-NOTICES.txt`. FFmpeg is distributed under the LGPL 2.1 or later. Its exact source is published with the FFmpeg release that the build uses.

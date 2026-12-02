@@ -1,0 +1,58 @@
+<Project>
+  <!-- NativeAOT doesn't accept ILLink's external link-attributes descriptors. Apply the two
+       attributes to a private compiler input. Only SharpGen's reverse COM callback reflection
+       fallback triggers them. Revisit if OrchardScreen introduces a CallbackBase subclass. -->
+  <UsingTask TaskName="AnnotateSharpGenCallbacks" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$([System.IO.Path]::GetDirectoryName('$(ILLinkTasksAssembly)'))/Mono.Cecil.dll" />
+      <Using Namespace="Mono.Cecil" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        using (var module = ModuleDefinition.ReadModule(Source))
+        {
+            var type = module.GetType("SharpGen.Runtime.TypeDataStorage");
+            var attributeType = new TypeReference("System.Diagnostics.CodeAnalysis",
+                "UnconditionalSuppressMessageAttribute", module, module.TypeSystem.CoreLibrary);
+            var ctor = new MethodReference(".ctor", module.TypeSystem.Void, attributeType) { HasThis = true };
+            ctor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+            ctor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
+            void Suppress(string signature, string warning)
+            {
+                var method = type.Methods.Single(m => m.FullName == signature);
+                var attribute = new CustomAttribute(ctor);
+                attribute.ConstructorArguments.Add(new CustomAttributeArgument(module.TypeSystem.String, "Trimming"));
+                attribute.ConstructorArguments.Add(new CustomAttributeArgument(module.TypeSystem.String, warning));
+                method.CustomAttributes.Add(attribute);
+            }
+
+            Suppress("System.Boolean SharpGen.Runtime.TypeDataStorage::GetTargetVtbl(System.Reflection.TypeInfo,System.Void*&)", "IL2067");
+            Suppress("System.IntPtr SharpGen.Runtime.TypeDataStorage::RegisterFromReflection(System.Reflection.TypeInfo,System.IntPtr[])", "IL2072");
+            module.Write(Destination);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- NuGet DLL timestamps need not increase when the resolved package changes. -->
+  <Target Name="AnnotateSharpGenCompilerInput" BeforeTargets="ComputeIlcCompileInputs"
+          DependsOnTargets="_ComputeIlcCompileInputs">
+    <ItemGroup>
+      <_SharpGenOriginal Include="@(IlcReference)" Condition="'%(IlcReference.Filename)' == 'SharpGen.Runtime'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_SharpGenAnnotated>$(IntermediateOutputPath)sharpgen/SharpGen.Runtime.dll</_SharpGenAnnotated>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)sharpgen" />
+    <AnnotateSharpGenCallbacks Source="@(_SharpGenOriginal)" Destination="$(_SharpGenAnnotated)" />
+    <ItemGroup>
+      <IlcReference Remove="@(_SharpGenOriginal)" />
+      <IlcReference Include="$(_SharpGenAnnotated)" />
+      <IlcArg Include="--nosinglewarnassembly:SharpGen.Runtime" />
+    </ItemGroup>
+  </Target>
+</Project>

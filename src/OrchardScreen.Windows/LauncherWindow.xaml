@@ -26,7 +26,7 @@
 
     <TitleBar x:Name="AppTitleBar" Title="OrchardScreen" BackRequested="OnBack">
       <TitleBar.IconSource>
-        <FontIconSource Glyph="&#xE7F4;" />
+        <BitmapIconSource UriSource="ms-appx:///Assets/OrchardScreen-512.png" ShowAsMonochrome="False" />
       </TitleBar.IconSource>
       <TitleBar.RightHeader>
         <Button x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Margin="0,0,4,0"

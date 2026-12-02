@@ -103,7 +103,7 @@ On macOS arm64 with .NET 11, a 60,028-packet capture produced 9,667 pictures and
 
 | Area | Decision | Reason |
 |---|---|---|
-| Library | FFmpeg 8.1 LGPL shared build (`avcodec-62`, `avutil-60`, and `swresample-6`, which this build's `avcodec` imports), shipped as separate DLLs with the LGPL text and a source pointer | Covers software and NVDEC (measured the same as 9.1, except NVDEC's one-thread limit) |
+| Library | FFmpeg 8.1.4 built by `scripts/build-ffmpeg.sh` as `avcodec-62` and `avutil-60`, with the AAC and HEVC decoders and HEVC NVDEC. The DLLs ship under LGPL 2.1 or later with the build recipe and third-party notices, including statically linked winpthreads. The FFmpeg release carries the exact FFmpeg and nv-codec-headers sources | Covers software decoding and NVDEC (measured the same as 9.1, except NVDEC's one-thread limit). Building only what the viewer calls keeps the DLLs small |
 | .NET binding | FFmpeg.AutoGen 8.0.x (MIT, latest release 2026-03, no 9.x yet); check `avcodec_version()` at load | Avoids hand-written struct offsets; pins FFmpeg to major version 8 |
 | Preferred decoder | NVDEC, one decoder thread, CUDA–D3D11 upload | Lowest measured CPU time and completed-batch P95 at both resolutions |
 | Software decoder | Up to eight slice threads, low delay | Starts on systems without usable CUDA and takes over after NVDEC or interop errors |

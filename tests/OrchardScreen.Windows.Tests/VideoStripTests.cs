@@ -676,8 +676,9 @@ public class VideoStripTests
     private static void RequireFFmpeg()
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows and the FFmpeg DLLs.");
-        foreach (string dll in new[] { "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll" })
+        // On Windows a missing DLL is a setup error, not a reason to skip: skipped decoder tests would pass CI silently.
+        foreach (string dll in new[] { "avcodec-62.dll", "avutil-60.dll" })
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, dll)))
-                Assert.Skip($"Missing {dll}. Run scripts/fetch-ffmpeg.ps1 before building the tests.");
+                Assert.Fail($"Missing {dll}. Run scripts/fetch-ffmpeg.ps1 before building the tests.");
     }
 }

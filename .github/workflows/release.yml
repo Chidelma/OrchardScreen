@@ -1,0 +1,36 @@
+name: Portable release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.100'
+      - name: Fetch FFmpeg
+        run: ./scripts/fetch-ffmpeg.ps1
+      - name: Package the portable GUI
+        run: ./scripts/package-release.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1)) -Output out/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrchardScreen-${{ github.ref_name }}-win-x64-symbols
+          path: out/release/OrchardScreen.pdb
+          if-no-files-found: error
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag --verify-tag --draft --title "OrchardScreen $tag" --notes-file .github/release-notes.md "out/release/OrchardScreen-$tag-win-x64.zip" out/release/SHA256SUMS.txt

@@ -11,6 +11,7 @@
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationIcon>Assets/OrchardScreen.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>OrchardScreen</AssemblyName>
     <RootNamespace>OrchardScreen.Windows</RootNamespace>
@@ -29,7 +30,9 @@
     <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="../../third_party/ffmpeg/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Remove="Assets/*.svg;Assets/*.ico" />
+    <Content Update="Assets/OrchardScreen-512.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../third_party/ffmpeg/avcodec-*.dll;../../third_party/ffmpeg/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- WinUI's unpackaged build puts the compiled pages and resource index in bin only. -->
   <Target Name="PublishWinUIResources" AfterTargets="ComputeResolvedFilesToPublishList"
@@ -51,4 +54,5 @@
       <ResolvedFileToPublish Remove="@(_ExcludedMui)" />
     </ItemGroup>
   </Target>
+  <Import Project="SharpGen.NativeAot.targets" Condition="'$(PublishAot)' == 'true'" />
 </Project>

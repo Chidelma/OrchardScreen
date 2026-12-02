@@ -42,6 +42,9 @@
     </Grid.Resources>
 
     <TitleBar x:Name="ViewerTitleBar" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+      <TitleBar.IconSource>
+        <BitmapIconSource UriSource="ms-appx:///Assets/OrchardScreen-512.png" ShowAsMonochrome="False" />
+      </TitleBar.IconSource>
       <TitleBar.RightHeader>
         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,4,0">
           <Button Style="{StaticResource SubtleButtonStyle}" Height="32"

@@ -55,6 +55,7 @@ public sealed partial class ViewerWindow : Window
         resolution = new(desktop);
         this.host = host;
         InitializeComponent();
+        NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(ViewerTitleBar);
         Title = ViewerTitleBar.Title = FullScreenTitle.Text = host.DisplayName;

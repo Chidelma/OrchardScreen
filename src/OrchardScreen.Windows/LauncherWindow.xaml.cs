@@ -25,6 +25,7 @@ public sealed partial class LauncherWindow : Window
     public LauncherWindow()
     {
         InitializeComponent();
+        NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         PlaceAtCentre(width: 520, height: 680);
