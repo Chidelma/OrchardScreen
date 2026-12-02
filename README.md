@@ -1,88 +1,73 @@
-# OrchardScreen
+<p align="center">
+  <img src="src/OrchardScreen.Windows/Assets/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
+</p>
 
-An open-source, native Windows client for macOS Screen Sharing.
+<h1 align="center">OrchardScreen</h1>
 
-Turn on Screen Sharing on the Mac, then connect from Windows by IP address or hostname (a Tailscale address works). Nothing gets installed on the Mac, and there are no accounts or relay servers. The goal is to make Windows-to-Mac feel like Mac-to-Mac: low-latency video, audio, keyboard and mouse control, automatic two-way clipboard sync, and virtual displays.
+<p align="center">Open-source, native Windows client for macOS Screen Sharing.</p>
+
+<p align="center">
+  <a href="https://github.com/shenxianovo/OrchardScreen/releases"><img src="https://img.shields.io/github/v/release/shenxianovo/OrchardScreen?include_prereleases&filter=v*&style=flat-square" alt="Release"></a>
+  <a href="https://github.com/shenxianovo/OrchardScreen/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/shenxianovo/OrchardScreen/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/shenxianovo/OrchardScreen?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64">
+</p>
+
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
+
+---
+
+Turn on **Screen Sharing** on your Mac and connect from Windows over LAN or Tailscale. Nothing gets installed on the Mac, there are no third-party accounts or relay servers, and headless Macs work without an HDMI dummy plug.
+
+Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or software decode), AAC-ELD system audio, dynamic Retina virtual displays, native two-axis smooth scrolling, and automatic text/image clipboard sync — packaged as a ~27 MB portable WinUI 3 ZIP.
+
+<!-- Add screenshot or demo GIF here -->
 
 ## Download
 
-1. On the Mac, turn on **Screen Sharing** (System Settings → General → Sharing).
-2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), unzip it anywhere and run `OrchardScreen.exe`. Nothing is installed, and you don't need .NET or the Windows App SDK.
-3. Enter the Mac's address and your macOS account name and password.
+1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
+2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), extract it, and run `OrchardScreen.exe`.
+3. Connect by IP, `.local` hostname, or Tailscale name using your macOS login name and password (saved in Windows Credential Manager).
 
 | Requirement | Details |
 |---|---|
-| Windows | Windows 10 version 2004 or later, or Windows 11; x64 |
-| GPU | Optional. An NVIDIA GPU decodes video with NVDEC, and other systems decode in software |
-| Mac | Screen Sharing turned on, reachable over the network |
+| Windows | Windows 10 2004+ or Windows 11, x64. NVIDIA GPUs use NVDEC; AMD/Intel decode in software |
+| Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
+| Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB |
 
-The build isn't code-signed yet, so Windows SmartScreen warns the first time it runs. Choose **More info → Run anyway**. Check the ZIP against `SHA256SUMS.txt` from the same release.
+Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
 
-## Protocol
+## Usage
 
-macOS Screen Sharing is built on RFB ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143)) and adds Apple's own extensions:
-
-| Layer | Contents |
+| Control | Behavior |
 |---|---|
-| Standard RFB | TCP 5900, framebuffer updates, key and pointer events |
-| Apple extensions | macOS account authentication (SRP), AES-128 encrypted control channel, virtual displays, clipboard |
-| Apple media transport | HEVC 4:4:4 video and AAC-ELD audio over SRTP/UDP. Video uses NVIDIA NVDEC when available and falls back to software decoding. |
+| `Ctrl+Alt+Shift+F` | Toggle full screen (hover at top center to show the bar) |
+| `Ctrl+Alt+Shift+M` | Session menu (scaling, clipboard sync, modifier keys) |
+| `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
+| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling) |
+| **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
+| **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
-OrchardScreen is written from protocol facts in the reverse-engineered [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md) document. It does not copy or translate code from AGPL implementations such as iShareScreen or MacCanvas.
+Launcher **Settings** (apply to new connections): **Mac desktop size** (`Match window`, 1080p, 1080p Retina 2×, 4K), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (on; local JSON under `%LOCALAPPDATA%\OrchardScreen\metrics\`, summarized with `orchardscreen-cli metrics`). Audio plays on the default Windows multimedia device.
 
-The viewer sends mouse wheel and touchpad input using the Mac’s native two-axis scroll message. See [Remote scrolling](docs/scroll-input.md).
+## Development
 
-## Stack
+Requires **.NET 11 SDK**.
 
-| Part | Choice |
-|---|---|
-| Protocol, session | C# / .NET, no UI dependency |
-| UI | WinUI 3 |
-| Video | FFmpeg decoding (a minimal LGPL build), Direct3D 11 rendering |
-| Audio | FFmpeg AAC-ELD decoding and shared-mode WASAPI playback through NAudio |
+```sh
+dotnet test
+```
 
-## Roadmap
+On Windows x64 (`scripts/build-ffmpeg.sh` rebuilds the pinned minimal LGPL FFmpeg DLLs):
 
-| Milestone | Delivers | Status |
-|---|---|---|
-| M1 Protocol prototype | Authenticate, encrypted control channel, first frame saved to PNG from a CLI | Done |
-| M2 Windows viewer | WinUI window, framebuffer rendering, keyboard and mouse | Done |
-| M3 Media | HEVC video and audio over SRTP/UDP | Done |
-| M4 Native experience | Automatic clipboard sync (text and images), dynamic resolution | Done |
-| M5 Release | Portable ZIP on GitHub Releases, then MSIX | Portable ZIP |
+```powershell
+./scripts/fetch-ffmpeg.ps1
+dotnet build src/OrchardScreen.Windows
+dotnet test --project tests/OrchardScreen.Windows.Tests
+```
 
-## Layout
-
-| Project | Responsibility |
-|---|---|
-| `OrchardScreen.Client` | Connects to the Mac and exposes the RFB session, framebuffer, clipboard and media stream. Media packet processing and recovery live in `Media/`. |
-| `OrchardScreen.Viewer` | Owns viewer sessions, input, clipboard synchronization rules, frame selection and diagnostics. Runs on any supported .NET platform. |
-| `OrchardScreen.Windows` | Hosts the WinUI windows. `Video/` decodes HEVC with FFmpeg and `Rendering/` presents frames through Direct3D. Builds `OrchardScreen.exe`. |
-| `OrchardScreen.Cli` | Builds `orchardscreen-cli` for connection probes, capture replay and metrics reports. |
-
-Production projects are under `src/`. Their tests are under `tests/`. The client tests also exercise the CLI's relay and metrics report.
-
-`dotnet test` at the root covers the protocol library, CLI and portable viewer logic on any OS. On Windows, run `scripts/fetch-ffmpeg.ps1` to download the pinned FFmpeg DLLs (`scripts/build-ffmpeg.sh` rebuilds them from source), then `dotnet build src/OrchardScreen.Windows` to build the viewer and `dotnet test --project tests/OrchardScreen.Windows.Tests` to exercise the native decoder and renderer. See the [contributor instructions](AGENTS.md).
-
-## Connection metrics
-
-Connection options are under **Settings** (the gear in the launcher's title bar) and apply to future connections.
-
-| Setting | Default | Effect |
-|---|---|---|
-| **Mac desktop size** | Match window | Follows the viewer size and DPI. Fixed presets are 1920 × 1080 (Full HD), 1920 × 1080 (Retina 2×, 3840 × 2160 backing), and 3840 × 2160 (4K). |
-| **HEVC video** | On | Turn it off to compare the RFB framebuffer on the same Mac. |
-| **Standard picture colors** | Full color | Full color or 16-bit for framebuffer updates, including after a media fallback. |
-| **Save connection metrics** | On | Saves one local sample per second while connected. **Open folder** shows where. |
-
-When the Mac accepts a media connection, the viewer plays Mac system audio on the default Windows multimedia output. Set its volume in the Windows volume mixer.
-
-In the viewer, **Match window** changes the Mac desktop after the window settles. At Windows scaling of 150% or higher it requests a Retina desktop with two backing pixels per point on each axis. Turn it off to keep the current Mac resolution. The Mac restarts its media streams when the desktop changes, so audio pauses briefly and the last complete video frame stays visible until the replacement is ready.
-
-**Fit to window** shows the whole desktop. **Actual size** displays one video or framebuffer pixel per physical Windows pixel; its scrollbars reach the rest of a larger desktop.
-
-Run `orchardscreen-cli metrics` on Windows to summarize retained sessions, or pass an exported metrics directory or session file. See [Connection metrics](docs/connection-metrics.md) for the sample fields and their units.
+Protocol & internals ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md)): [Media negotiation](docs/media-negotiation.md) · [Video pipeline](docs/video-pipeline.md) · [Remote scrolling](docs/scroll-input.md) · [Connection metrics](docs/connection-metrics.md) · [Contributing](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). The release ZIP lists every bundled component and its license in `THIRD-PARTY-NOTICES.txt`. FFmpeg is distributed under the LGPL 2.1 or later. Its exact source is published with the FFmpeg release that the build uses.
+[MIT](LICENSE). Bundled component notices are listed in `THIRD-PARTY-NOTICES.txt` inside the release ZIP. Microsoft Windows App SDK components follow Microsoft Software License Terms (`licenses/Microsoft.WindowsAppSDK.WinUI-LICENSE.txt`); FFmpeg is LGPL 2.1+ with exact sources attached to the corresponding `ffmpeg-*` release.

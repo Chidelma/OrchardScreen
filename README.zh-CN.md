@@ -1,0 +1,75 @@
+<p align="center">
+  <img src="src/OrchardScreen.Windows/Assets/OrchardScreen-512.png" width="88" height="88" alt="OrchardScreen">
+</p>
+
+<h1 align="center">OrchardScreen</h1>
+
+<p align="center">开源的 Windows 原生 macOS 屏幕共享客户端。</p>
+
+<p align="center">
+  <a href="https://github.com/shenxianovo/OrchardScreen/releases"><img src="https://img.shields.io/github/v/release/shenxianovo/OrchardScreen?include_prereleases&filter=v*&style=flat-square" alt="Release"></a>
+  <a href="https://github.com/shenxianovo/OrchardScreen/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/shenxianovo/OrchardScreen/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/shenxianovo/OrchardScreen?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64">
+</p>
+
+<p align="center"><a href="README.md">English</a> | 简体中文</p>
+
+---
+
+在 Mac 上开启系统自带的**屏幕共享**，在 Windows 上通过局域网或 Tailscale 直接连接。Mac 端零安装，无需第三方账号或中转服务器，无头（未接显示器）Mac 也无需插 HDMI 欺骗器。
+
+支持 Apple 高性能模式——HEVC 4:4:4 视频（NVIDIA NVDEC 硬解或其他显卡软解）、AAC-ELD 系统音频、动态 Retina 虚拟屏、原生双轴平滑滚动、文字与图片自动双向剪贴板——打包为约 27 MB 的绿色便携 WinUI 3 ZIP。
+
+<!-- 截图或演示动图准备好后放在这里 -->
+
+## 下载与运行
+
+1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
+2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases) 下载 `OrchardScreen-v<version>-win-x64.zip`，解压后运行 `OrchardScreen.exe`。
+3. 输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
+
+| 要求 | 说明 |
+|---|---|
+| Windows | Windows 10 2004+ 或 Windows 11，x64。NVIDIA 显卡使用 NVDEC 硬解，AMD/Intel 显卡走 CPU 软解 |
+| Mac | 开启「屏幕共享」。高性能模式需 Apple Silicon + macOS 14+；旧设备或旧系统自动回退到标准 RFB |
+| 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB |
+
+当前预览版未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
+
+## 使用说明
+
+*(客户端界面目前为英文，下表保留对应选项名方便对照。)*
+
+| 操作 / 选项 | 说明 |
+|---|---|
+| `Ctrl+Alt+Shift+F` | 切换全屏（全屏时鼠标移至顶部中央呼出悬浮条） |
+| `Ctrl+Alt+Shift+M` | 打开会话菜单（缩放、剪贴板同步、修饰键映射） |
+| `Ctrl+Alt+Shift+G` | 释放或恢复键盘捕获，以便使用 `Alt+Tab` 等本地快捷键 |
+| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina） |
+| **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
+| **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
+
+启动器 **Settings**（对后续新连接生效）：**Mac desktop size**（`Match window`、1080p、1080p Retina 2×、4K）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认开，本地 JSON 保存在 `%LOCALAPPDATA%\OrchardScreen\metrics\`，可用 `orchardscreen-cli metrics` 汇总）。系统音频输出至 Windows 默认播放设备。
+
+## 开发与构建
+
+需安装 **.NET 11 SDK**。
+
+```sh
+dotnet test
+```
+
+Windows x64 构建客户端与原生测试（`scripts/build-ffmpeg.sh` 可从源码重新编译内置的精简 LGPL FFmpeg）：
+
+```powershell
+./scripts/fetch-ffmpeg.ps1
+dotnet build src/OrchardScreen.Windows
+dotnet test --project tests/OrchardScreen.Windows.Tests
+```
+
+协议与技术文档（[RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md)）：[Media negotiation](docs/media-negotiation.md) · [Video pipeline](docs/video-pipeline.md) · [Remote scrolling](docs/scroll-input.md) · [Connection metrics](docs/connection-metrics.md) · [Contributing](CONTRIBUTING.md)。
+
+## 许可证
+
+采用 [MIT](LICENSE) 许可证。发布压缩包内的 `THIRD-PARTY-NOTICES.txt` 列出了所有内置组件及其许可；Microsoft Windows App SDK 受包内 `licenses/Microsoft.WindowsAppSDK.WinUI-LICENSE.txt` 条款约束；FFmpeg 按 LGPL 2.1+ 分发，精确源码附在对应 `ffmpeg-*` Release 中。

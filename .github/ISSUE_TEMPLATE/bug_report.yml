@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a crash, connection failure, or rendering/input issue
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to ...
+        2. Resize / scroll / ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: OrchardScreen version
+      placeholder: v0.1.0 (or commit SHA)
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and GPU
+      placeholder: Windows 11 24H2, NVIDIA RTX 4060 / Intel / AMD
+    validations:
+      required: true
+
+  - type: input
+    id: mac
+    attributes:
+      label: Mac model and macOS version
+      placeholder: Mac mini (M4), macOS 15 / 26, headless
+    validations:
+      required: true
+
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - LAN (Ethernet / Wi-Fi)
+        - Tailscale
+        - WireGuard / ZeroTier / other VPN
+        - SSH / TCP-only tunnel
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Connection metrics (optional)
+      description: >-
+        Excerpt from %LOCALAPPDATA%\OrchardScreen\metrics\ or `orchardscreen-cli metrics`
+        (numeric timing and state only — no screen contents or credentials).
+      render: text
