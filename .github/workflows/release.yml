@@ -33,4 +33,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag --verify-tag --draft --title "OrchardScreen $tag" --notes-file .github/release-notes.md "out/release/OrchardScreen-$tag-win-x64.zip" out/release/SHA256SUMS.txt
+          # The tag's message describes the version; setup and notices follow from the repository.
+          # Checkout leaves the tag without its annotation, so fetch the tag object itself.
+          git fetch --force --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+          if ((git cat-file -t $tag) -ne 'tag') { throw "$tag must be an annotated tag: its message is the release notes." }
+          $changes = (git tag -l --format='%(contents)' $tag) -join "`n"
+          Set-Content out/release/notes.md ($changes.TrimEnd() + "`n`n" + (Get-Content -Raw .github/release-notes-common.md))
+          gh release create $tag --verify-tag --draft --title "OrchardScreen $tag" --notes-file out/release/notes.md "out/release/OrchardScreen-$tag-win-x64.zip" out/release/SHA256SUMS.txt

@@ -1,9 +1,3 @@
-Initial pre-release of **OrchardScreen** — an open-source, native Windows client for macOS Screen Sharing.
-
-- **Zero Mac install**: Connects to macOS Screen Sharing with SRP login and AES-128 encrypted control. No third-party accounts or relay servers; headless Macs work without an HDMI dummy plug.
-- **High-Performance media**: HEVC 4:4:4 video (NVIDIA NVDEC or software decode) and AAC-ELD audio over SRTP/UDP, falling back to standard RFB when needed.
-- **Native experience**: Dynamic Retina virtual displays (or 1080p / 4K presets), native two-axis smooth scrolling, automatic text/image clipboard sync, and configurable `Command`/`Option` mapping.
-
 ### Setup & requirements
 
 Extract the entire ZIP and run `OrchardScreen.exe` (includes the .NET and Windows App SDK runtime components it uses).
