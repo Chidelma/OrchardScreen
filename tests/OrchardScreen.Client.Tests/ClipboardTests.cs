@@ -102,13 +102,13 @@ public class ClipboardTests
     private static readonly byte[] Bootstrap = Convert.FromHexString("010001002018000100FF00FF00FF10080000000000000000" +
         "0000000100000000000000000000044F");
 
-    private static async Task<(RfbSession Session, DuplexStream Stream)> Start(Func<RecordLayer, byte[]> server, CancellationToken ct)
+    private static async Task<(RfbSession Session, DuplexStream Stream)> Start(Func<RecordLayer, byte[]> server, CancellationToken ct, TimeProvider? clock = null)
     {
         byte[] wrap = new byte[16], rekey = new byte[36];
         using var peer = new RecordLayer(wrap);
         peer.Install(rekey);
         var stream = new DuplexStream([.. Bootstrap, .. rekey, .. server(peer)]);
-        var session = new RfbSession(new("localhost", "fixture"));
+        var session = new RfbSession(new("localhost", "fixture")) { ClipboardClock = clock ?? TimeProvider.System };
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
         return (session, stream);
     }
@@ -296,16 +296,33 @@ public class ClipboardTests
         Assert.False(monitoring);
     }
 
+    // Deliver the timer callback independently of the monotonic timestamp, as on a real scheduler.
+    private sealed class ReplyClock : TimeProvider
+    {
+        private long ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref ticks);
+        public void Advance(TimeSpan by) => Interlocked.Add(ref ticks, by.Ticks);
+        public TimeSpan Due { get; private set; }
+        public Action FireTimer { get; private set; } = null!;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan due, TimeSpan period)
+        {
+            Due = due;
+            FireTimer = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     [Theory(Timeout = 5000)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ExpiredDemandNeverStartsAWrite(bool empty)
     {
         var ct = TestContext.Current.CancellationToken;
-        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("1400000400010003")), ct);
+        var clock = new ReplyClock();
+        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("1400000400010003")), ct, clock);
         await using var _ = session;
         using var __ = stream;
-        session.ClipboardReplyWindow = TimeSpan.FromMilliseconds(100);
         ClipboardReply? answer = null;
         await session.SetAutoPasteboardAsync(true, ct);
         await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], (reply, expiry) =>
@@ -315,11 +332,30 @@ public class ClipboardTests
         await stream.Entered.Task.WaitAsync(ct);
         await session.ReadMessageAsync(ct);
         Assert.NotNull(answer);
-        var reply = answer(empty ? [] : [new(PasteboardTypes.Png, [1])], ct);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reply);
-        stream.Resume.SetResult();
-        await busy;
+        var payload = empty ? Array.Empty<PasteboardItem>() : [new(PasteboardTypes.Png, [1])];
         var written = stream.Sent.Length;
+        Task retry;
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(15));
+            var first = answer(payload, ct);
+            Assert.Equal(TimeSpan.FromSeconds(25), clock.Due);
+            clock.Advance(TimeSpan.FromSeconds(25) - TimeSpan.FromTicks(1));
+            clock.FireTimer();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+            // The timer woke the first wait one tick early. Start the fallback while
+            // the key still owns the writer, then reach the exact deadline. Leave the
+            // second timer undelivered so only the check inside the writer can reject it.
+            retry = answer(payload, ct);
+            Assert.False(retry.IsCompleted);
+            Assert.Equal(written, stream.Sent.Length);
+            clock.Advance(TimeSpan.FromTicks(1));
+        }
+        finally { stream.Resume.SetResult(); }
+        await busy;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => retry);
+        written = stream.Sent.Length;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => answer([], ct));
         Assert.Equal(written, stream.Sent.Length);
     }

@@ -41,9 +41,10 @@ internal interface IWindowsClipboard
 // Mutations and all native clipboard calls run on the clipboard window's thread.
 // Only format replies are posted back. WM_RENDERFORMAT must return with its data installed.
 internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardItem, Task<ClipboardBitmap?>> decode,
-    Action<Action> post, TimeSpan? timeout = null)
+    Action<Action> post, Action<CancellationTokenSource, TimeSpan>? scheduleDeadline = null)
 {
-    private readonly TimeSpan budget = timeout ?? TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
+    private readonly Action<CancellationTokenSource, TimeSpan> armDeadline = scheduleDeadline ?? ((source, delay) => source.CancelAfter(delay));
     // Commit a replacement and retire its predecessor before releasing any queued cmd=3 replies.
     // The transport serializes records, but cannot see the lifetime of a clipboard declaration.
     private readonly SemaphoreSlim writes = new(1, 1);
@@ -103,7 +104,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     private void StartMonitoring(CancellationToken publications)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(disconnected, publications);
-        limit.CancelAfter(budget);
+        armDeadline(limit, Budget);
         if (stopping is { } stop)
         {
             Wait(stop, limit.Token);
@@ -252,7 +253,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     private CancellationTokenSource Deadline(bool publishing = false)
     {
         var limit = CancellationTokenSource.CreateLinkedTokenSource(Lifetime, publishing ? publications : default);
-        limit.CancelAfter(budget);
+        armDeadline(limit, Budget);
         return limit;
     }
 
@@ -304,7 +305,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         var cycle = valid.Token;
         if (cycle.IsCancellationRequested) return;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cycle);
-        limit.CancelAfter(budget);
+        armDeadline(limit, Budget);
         var ct = limit.Token;
         var snapshot = new TaskCompletionSource<IReadOnlyList<PasteboardItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
         post(() =>
@@ -356,7 +357,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     public async Task SuspendAsync(CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        armDeadline(deadline, TimeSpan.FromSeconds(2));
         var token = deadline.Token;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         post(() =>
@@ -403,7 +404,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         refreshing = false;
         nextRefresh = null;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct, Lifetime);
-        limit.CancelAfter(budget);
+        armDeadline(limit, Budget);
         ct = limit.Token;
         try
         {

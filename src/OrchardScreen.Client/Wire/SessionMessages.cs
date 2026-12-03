@@ -284,7 +284,7 @@ public sealed partial class RfbSession
     private async ValueTask ReadMiscStatus(byte[] prefix, CancellationToken ct)
     {
         var body = await io.Bytes(Wire.U16(prefix, 2), ct).ConfigureAwait(false);
-        long received = Stopwatch.GetTimestamp();
+        long received = ClipboardClock.GetTimestamp();
         var declaration = clipboardDeclaration;
         ClipboardHeader?.Invoke(false, prefix.Concat(body).ToArray());
         if (body.Length < 4) return;

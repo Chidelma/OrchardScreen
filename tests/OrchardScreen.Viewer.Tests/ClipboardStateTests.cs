@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Clipboard;
@@ -16,6 +15,7 @@ public class ClipboardStateTests
         public readonly List<IReadOnlyList<PasteboardItem>> Replies = [];
         public readonly Queue<Task<ClipboardMessage>> Formats = new();
         public Task<ClipboardMessage> Data = Task.FromResult(Board(false, new PasteboardItem(PasteboardTypes.Png, [1])));
+        public readonly TaskCompletionSource DataFetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int FormatRequests, DataRequests, Revokes;
         public bool RejectData, RejectMonitor;
         public Func<Task>? BeforeMarkedWrite;
@@ -28,7 +28,12 @@ public class ClipboardStateTests
         }
         public Task<ClipboardMessage> Fetch(bool formats, CancellationToken ct)
         {
-            if (!formats) { DataRequests++; return Data.WaitAsync(ct); }
+            if (!formats)
+            {
+                DataRequests++;
+                DataFetchStarted.TrySetResult();
+                return Data.WaitAsync(ct);
+            }
             FormatRequests++;
             return Formats.TryDequeue(out var next) ? next :
                 Task.FromResult(Board(true, new PasteboardItem(PasteboardTypes.Png, []), new(PasteboardTypes.Concealed, [])));
@@ -98,8 +103,19 @@ public class ClipboardStateTests
     private readonly Windows win = new();
     private readonly ClipboardState state;
     private readonly Channel<Action> posted = Channel.CreateUnbounded<Action>();
+    private Action<CancellationTokenSource, TimeSpan>? nextDeadline;
     public ClipboardStateTests() => state = new(win, image => Task.FromResult<ClipboardBitmap?>(new(image.Data, [2])),
-        action => posted.Writer.TryWrite(action), TimeSpan.FromMilliseconds(200));
+        action => posted.Writer.TryWrite(action), (source, due) => Interlocked.Exchange(ref nextDeadline, null)?.Invoke(source, due));
+
+    // Observe the real requested budget and let the test choose when the timer fires.
+    private async Task<CancellationTokenSource> NextDeadline(int seconds = 5)
+    {
+        var armed = new TaskCompletionSource<(CancellationTokenSource Source, TimeSpan Due)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        nextDeadline = (source, due) => armed.SetResult((source, due));
+        var timer = await armed.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), timer.Due);
+        return timer.Source;
+    }
 
     private void Attach(bool enabled = true) => state.Attach(mac, enabled, TestContext.Current.CancellationToken);
     private async Task Dispatch() => (await posted.Reader.ReadAsync(TestContext.Current.CancellationToken))();
@@ -120,7 +136,7 @@ public class ClipboardStateTests
         Assert.Equal(1, mac.Publications);
     }
 
-    [Fact]
+    [Fact(Timeout = 5000)]
     public async Task LateDataServesTheNextRenderWithOneFetch()
     {
         Attach();
@@ -128,7 +144,12 @@ public class ClipboardStateTests
         var data = mac.Data;
         var pending = new TaskCompletionSource<ClipboardMessage>();
         mac.Data = pending.Task;
-        state.Render(ClipboardFlavor.Png);
+        var ct = TestContext.Current.CancellationToken;
+        var timer = NextDeadline();
+        var render = Task.Run(() => state.Render(ClipboardFlavor.Png), ct);
+        await mac.DataFetchStarted.Task.WaitAsync(ct);
+        (await timer.WaitAsync(ct)).Cancel();
+        await render.WaitAsync(ct);
         Assert.Equal(ClipboardFlavor.None, win.Rendered);
         pending.SetResult(await data);
         state.Render(ClipboardFlavor.Dib);
@@ -154,7 +175,7 @@ public class ClipboardStateTests
         Assert.True(state.Enabled);
     }
 
-    [Fact]
+    [Fact(Timeout = 5000)]
     public async Task EnableWaitsForPendingStopAndPreservesOldDemandUntilItCommits()
     {
         win.Type = PasteboardTypes.Png;
@@ -162,7 +183,11 @@ public class ClipboardStateTests
         var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         mac.PendingStop = stop.Task;
         state.Settle(new CancellationToken(true));
-        Assert.ThrowsAny<OperationCanceledException>(() => state.Enable(TestContext.Current.CancellationToken));
+        var ct = TestContext.Current.CancellationToken;
+        var timer = NextDeadline();
+        var enable = Task.Run(() => state.Enable(ct), ct);
+        (await timer.WaitAsync(ct)).Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => enable);
         Assert.Equal([true, false], mac.Monitoring);
         Assert.True(state.Enabled); // Last confirmed wire state, with publications still disabled.
         var demand = mac.Request();
@@ -433,7 +458,7 @@ public class ClipboardStateTests
         Assert.Equal(1, mac.DataRequests);
     }
 
-    [Theory]
+    [Theory(Timeout = 5000)]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RenderStopsOnTimeoutOrDisconnect(bool disconnect)
@@ -442,10 +467,12 @@ public class ClipboardStateTests
         state.Attach(mac, true, lifetime.Token);
         await Dispatch();
         mac.Data = new TaskCompletionSource<ClipboardMessage>().Task;
-        if (disconnect) lifetime.CancelAfter(25);
-        var elapsed = Stopwatch.StartNew();
-        state.Render(ClipboardFlavor.Png);
-        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1));
+        var ct = TestContext.Current.CancellationToken;
+        var timer = NextDeadline();
+        var render = Task.Run(() => state.Render(ClipboardFlavor.Png), ct);
+        await mac.DataFetchStarted.Task.WaitAsync(ct);
+        if (disconnect) lifetime.Cancel(); else (await timer.WaitAsync(ct)).Cancel();
+        await render.WaitAsync(ct);
         Assert.Equal(ClipboardFlavor.None, win.Rendered);
         state.Detach();
         Assert.Equal(1, win.Clears);
@@ -488,9 +515,7 @@ public class ClipboardStateTests
         if (fromWindows) win.Type = PasteboardTypes.Png;
         Attach();
         if (!fromWindows) await Dispatch();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-        state.Settle(deadline.Token);
-        Assert.False(deadline.IsCancellationRequested);
+        state.Settle(TestContext.Current.CancellationToken);
         Assert.Equal([true, false], mac.Monitoring);
         if (fromWindows) { Assert.Single(mac.Replies); Assert.Equal(1, mac.Publications); }
         else Assert.Equal(win.Published, win.Rendered);
@@ -555,8 +580,16 @@ public class ClipboardStateTests
         var suspend = state.SuspendAsync(ct);
         var sta = Task.Run(Dispatch, ct);
         await entered.Task.WaitAsync(ct);
-        var demand = mac.Request();
-        try { await Task.Delay(350, ct); } // The test's cmd=3 deadline is 200 ms.
+        // Expire the read before it can run on the STA. Request returns once its
+        // empty fallback is waiting for the writer held by suspend.
+        nextDeadline = (source, due) => { Assert.Equal(TimeSpan.FromSeconds(5), due); source.Cancel(); };
+        Task demand;
+        try
+        {
+            demand = mac.Request();
+            Assert.False(demand.IsCompleted);
+            Assert.Empty(mac.Replies);
+        }
         finally { finish.SetResult(); }
         await sta;
         await suspend;
@@ -565,7 +598,7 @@ public class ClipboardStateTests
         Assert.Equal(Windows.Image, Assert.Single(Assert.Single(mac.Replies), f => f.Type == PasteboardTypes.Png).Data);
     }
 
-    [Fact]
+    [Fact(Timeout = 5000)]
     public async Task TimedOutSuspendLeavesMacFormatsAvailableForALaterPaste()
     {
         Attach();
@@ -575,8 +608,11 @@ public class ClipboardStateTests
         mac.Data = pending.Task;
         using var deadline = new CancellationTokenSource();
         var suspend = state.SuspendAsync(deadline.Token);
-        deadline.CancelAfter(40);
-        await Dispatch();
+        var ct = TestContext.Current.CancellationToken;
+        var rendering = Task.Run(Dispatch, ct);
+        await mac.DataFetchStarted.Task.WaitAsync(ct);
+        deadline.Cancel();
+        await rendering.WaitAsync(ct);
         await suspend;
         Assert.Equal(ClipboardFlavor.None, win.Rendered);
         pending.SetResult(await data);
@@ -590,9 +626,12 @@ public class ClipboardStateTests
     {
         win.Type = PasteboardTypes.Png;
         Attach();
-        var elapsed = Stopwatch.StartNew();
-        await state.SuspendAsync(TestContext.Current.CancellationToken);
-        Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(1.8), TimeSpan.FromSeconds(3));
+        var ct = TestContext.Current.CancellationToken;
+        var timer = NextDeadline(2);
+        var suspended = state.SuspendAsync(ct);
+        Assert.False(suspended.IsCompleted);
+        (await timer.WaitAsync(ct)).Cancel();
+        await suspended.WaitAsync(ct);
         await Dispatch();
         Assert.Empty(mac.Replies);
         Assert.Equal(0, win.Reads);
@@ -603,16 +642,18 @@ public class ClipboardStateTests
         Assert.Single(mac.Replies);
     }
 
-    [Fact]
+    [Fact(Timeout = 5000)]
     public async Task SettlementSharesOneDeadlineWithRenderAndDisable()
     {
         Attach();
         await Dispatch();
         mac.Data = new TaskCompletionSource<ClipboardMessage>().Task;
-        using var deadline = new CancellationTokenSource(25);
-        var elapsed = Stopwatch.StartNew();
-        state.Settle(deadline.Token);
-        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1));
+        var ct = TestContext.Current.CancellationToken;
+        var timer = NextDeadline();
+        var settle = Task.Run(() => state.Settle(ct), ct);
+        await mac.DataFetchStarted.Task.WaitAsync(ct);
+        (await timer.WaitAsync(ct)).Cancel();
+        await settle.WaitAsync(ct);
         Assert.Equal([true, false], mac.Monitoring);
         Assert.Equal(1, win.Clears);
     }
@@ -630,14 +671,20 @@ public class ClipboardStateTests
         Assert.Equal([true, false], mac.Monitoring);
     }
 
-    [Fact]
+    [Fact(Timeout = 5000)]
     public async Task BusyClipboardThreadStillAnswersEachOwedRequest()
     {
         win.Type = PasteboardTypes.Png;
         Attach();
         // Leave both posted reads in the queue until their deadlines pass.
-        await mac.Request();
-        await mac.Request();
+        var ct = TestContext.Current.CancellationToken;
+        for (int i = 0; i < 2; i++)
+        {
+            var timer = NextDeadline();
+            var request = mac.Request();
+            (await timer.WaitAsync(ct)).Cancel();
+            await request.WaitAsync(ct);
+        }
         Assert.Equal(2, mac.Replies.Count);
         Assert.All(mac.Replies, Assert.Empty);
         await Dispatch();

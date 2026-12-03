@@ -125,7 +125,8 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
             {
                 await reading.CancelAsync();
                 try { await reader; }
-                catch (OperationCanceledException) when (reading.IsCancellationRequested) { }
+                // Windows reports a socket read aborted by this cancellation as an IOException.
+                catch (Exception e) when (reading.IsCancellationRequested && e is OperationCanceledException or IOException) { }
                 finally { session.DropReceived -= OnReply; session.DropTargetReceived -= OnTarget; }
             }
         }
