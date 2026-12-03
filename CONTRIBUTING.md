@@ -32,4 +32,6 @@ To read raw metrics files, run `dotnet run --project src/OrchardScreen.Cli -- me
 
 ## Releases
 
-Push an annotated tag `vX.Y.Z` whose message lists the changes (`git tag -a vX.Y.Z -F notes.md`). The release workflow builds the portable ZIP and creates a draft release whose notes are the tag message followed by [.github/release-notes-common.md](.github/release-notes-common.md). Check the draft, then publish it on GitHub.
+Releases are driven by [CHANGELOG.md](CHANGELOG.md). Keep ongoing changes under `## [Unreleased]`; to ship a version, move them under `## [X.Y.Z] - YYYY-MM-DD` (or a SemVer prerelease such as `## [0.2.0-beta.1] - YYYY-MM-DD`), set the matching `<Version>` in [Directory.Build.props](Directory.Build.props), and push to `main`.
+
+When the top version in `CHANGELOG.md` has no matching `vX.Y.Z` tag yet, the release workflow validates the version, runs tests, packages the portable ZIP, and publishes the GitHub Release (marking SemVer prereleases with `--prerelease`) with that section followed by [.github/release-notes-common.md](.github/release-notes-common.md).

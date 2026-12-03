@@ -1,6 +1,6 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version,
+    [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$')] [string] $Version,
     [Parameter(Mandatory)] [string] $Output
 )
 $ErrorActionPreference = 'Stop'

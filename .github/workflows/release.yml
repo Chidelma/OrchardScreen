@@ -2,16 +2,43 @@ name: Portable release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: portable-release
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.changelog.outputs.should_release }}
+      version: ${{ steps.changelog.outputs.version }}
+      tag: ${{ steps.changelog.outputs.tag }}
+      prerelease: ${{ steps.changelog.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect release from CHANGELOG.md
+        id: changelog
+        run: node scripts/release-changelog.mjs --detect --manifest Directory.Build.props --github-output "$GITHUB_OUTPUT"
+
   release:
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.detect.outputs.version }}
+      RELEASE_TAG: ${{ needs.detect.outputs.tag }}
+      RELEASE_PRERELEASE: ${{ needs.detect.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,24 +46,32 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.100'
+      - name: Test protocol and CLI
+        run: dotnet test
       - name: Fetch FFmpeg
         run: ./scripts/fetch-ffmpeg.ps1
+      - name: Test Windows app
+        run: dotnet test --project tests/OrchardScreen.Windows.Tests
       - name: Package the portable GUI
-        run: ./scripts/package-release.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1)) -Output out/release
+        run: ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -Output out/release
       - uses: actions/upload-artifact@v4
         with:
-          name: OrchardScreen-${{ github.ref_name }}-win-x64-symbols
+          name: OrchardScreen-${{ needs.detect.outputs.tag }}-win-x64-symbols
           path: out/release/OrchardScreen.pdb
           if-no-files-found: error
-      - name: Create draft release
+      - name: Prepare release notes
+        run: node scripts/release-changelog.mjs --notes --version $env:RELEASE_VERSION --append .github/release-notes-common.md --out out/release/notes.md
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          # The tag's message describes the version; setup and notices follow from the repository.
-          # Checkout leaves the tag without its annotation, so fetch the tag object itself.
-          git fetch --force --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
-          if ((git cat-file -t $tag) -ne 'tag') { throw "$tag must be an annotated tag: its message is the release notes." }
-          $changes = (git tag -l --format='%(contents)' $tag) -join "`n"
-          Set-Content out/release/notes.md ($changes.TrimEnd() + "`n`n" + (Get-Content -Raw .github/release-notes-common.md))
-          gh release create $tag --verify-tag --draft --title "OrchardScreen $tag" --notes-file out/release/notes.md "out/release/OrchardScreen-$tag-win-x64.zip" out/release/SHA256SUMS.txt
+          $ghArgs = @(
+            'release', 'create', $env:RELEASE_TAG,
+            '--target', $env:GITHUB_SHA,
+            '--title', "OrchardScreen $env:RELEASE_TAG",
+            '--notes-file', 'out/release/notes.md',
+            "out/release/OrchardScreen-$env:RELEASE_TAG-win-x64.zip",
+            'out/release/SHA256SUMS.txt'
+          )
+          if ($env:RELEASE_PRERELEASE -eq 'true') { $ghArgs += '--prerelease' }
+          gh @ghArgs
