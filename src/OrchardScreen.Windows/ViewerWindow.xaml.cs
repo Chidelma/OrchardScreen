@@ -443,6 +443,8 @@ public sealed partial class ViewerWindow : Window
     private void OnMenuOpened(object? sender, object e) => hideTimer.Stop();
     private void OnMenuClosed(object? sender, object e)
     {
+        // Disconnect closes the window from the menu; the menu then closes on a destroyed AppWindow.
+        if (closed) return;
         hideTimer.Interval = TimeSpan.FromMilliseconds(250);
         if (IsFullScreen) hideTimer.Start();
         FocusRemote();
