@@ -69,6 +69,12 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             return (mode.LogicalWidth, mode.LogicalHeight);
         }
     }
+    internal ReadOnlyMemory<byte> ServerNameField { get; private set; }
+    public bool CanReceiveFiles => ServerNameField.Length >= 22 && (ServerNameField.Span[6 + 0x20 / 8] & 0xa0) == 0xa0;
+    public event Action<uint, string>? DropTargetReceived;
+    private readonly Dictionary<uint, FileUpload> uploads = [];
+    private uint nextUploadId;
+    internal event Action<DropReply>? DropReceived;
     public string DesktopName { get; private set; } = "";
     public string? KeyboardInputSource { get; private set; }
     public IReadOnlyDictionary<string, long> Counts => counts;
@@ -176,6 +182,14 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         int dy = (buttons.HasFlag(PointerButtons.ScrollUp) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollDown) ? 1 : 0);
         if (dx == 0 && dy == 0) return io.Send("PointerEvent", pointer, ct);
         return io.Send("PointerEvent", pointer, ct, ("ScrollEvent", Messages.ScrollEvent(x, y, -dx, dy, pixels: true)));
+    }
+
+    public ValueTask SendDragPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
+    {
+        EnsureReady();
+        if (buttons is not (PointerButtons.None or PointerButtons.Left)) throw new ArgumentOutOfRangeException(nameof(buttons));
+        (x, y) = PointerPixels(x, y, InputMode);
+        return io.SendEncryptedPointer(x, y, buttons, ct);
     }
 
     /// <summary>Scroll the given number of points in the direction specified by the mask.</summary>
@@ -291,6 +305,36 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         await io.Send("ClipboardSend", message, ct).ConfigureAwait(false);
     }
 
+    public ValueTask SendDragEnterAsync(uint dragId, IReadOnlyList<DragItem> items, CancellationToken ct = default)
+    {
+        EnsureReady();
+        return io.Send("DropEvent", Pasteboard.DropEvent(dragId, items), ct);
+    }
+
+    public ValueTask SendDragCancelAsync(uint dragId, CancellationToken ct = default)
+    {
+        EnsureReady();
+        return io.Send("DropCancel", Pasteboard.CancelDrop(dragId), ct);
+    }
+
+    public async Task<UploadResult> UploadAsync(string directory, IReadOnlyList<UploadEntry> entries,
+        Action<UploadProgress>? progress = null, CancellationToken ct = default)
+    {
+        uint id;
+        FileUpload upload;
+        lock (lifetime)
+        {
+            if (disposed) return new(UploadStatus.Disconnected);
+            EnsureReady();
+            do { id = unchecked(++nextUploadId); } while (id == 0 || uploads.ContainsKey(id));
+            upload = new(id, message => io.Send($"FileCopy({Wire.U16(message, 8)})", message, CancellationToken.None),
+                TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5));
+            uploads.Add(id, upload);
+        }
+        try { return await upload.Run(directory, entries, progress, ct).ConfigureAwait(false); }
+        finally { lock (lifetime) uploads.Remove(id); }
+    }
+
     private void EnsureReady()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -320,6 +364,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         {
             if (disposed) return ValueTask.CompletedTask;
             disposed = true;
+            foreach (var upload in uploads.Values) upload.Disconnect();
             foreach (var pending in fetches) pending.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
             fetches.Clear();
         }

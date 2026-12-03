@@ -89,12 +89,19 @@ internal static class Messages
 
     internal static byte[] PointerEvent(int x, int y, PointerButtons buttons)
     {
+        byte[] message = [5, 0, 0, 0, 0, 0];
+        WritePointer(message.AsSpan(1), x, y, buttons);
+        return message;
+    }
+
+    // Both 0x05 and the 0x10 mouse block carry mask, backing-pixel x, backing-pixel y.
+    internal static void WritePointer(Span<byte> fields, int x, int y, PointerButtons buttons)
+    {
         if ((buttons & ~(PointerButtons.Left | PointerButtons.Right | PointerButtons.Middle)) != 0)
             throw new ArgumentOutOfRangeException(nameof(buttons));
-        byte[] message = [5, (byte)buttons, 0, 0, 0, 0];
-        Wire.Put16(message, 2, x);
-        Wire.Put16(message, 4, y);
-        return message;
+        fields[0] = (byte)buttons;
+        Wire.Put16(fields, 1, x);
+        Wire.Put16(fields, 3, y);
     }
 
     // Screen Sharing.app sends Quartz scroll deltas in integer lines, 16.16 lines and points.

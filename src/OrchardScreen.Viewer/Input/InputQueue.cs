@@ -35,11 +35,20 @@ internal sealed class WheelAccumulator
     }
 }
 
-internal enum InputKind { Key, Move, Pointer, Wheel, End }
+internal enum InputKind { Key, Move, Pointer, Wheel, DragEnter, DragMove, DragCancel, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
     public bool RefreshDragPosition { get; init; }
     public WheelDelta Scroll { get; init; }
+    public uint DragId { get; init; }
+    public IReadOnlyList<DragItem> Items { get; init; } = [];
+    internal bool PreservePosition { get; init; }
+
+    public static InputMessage DragEnter(uint id, IReadOnlyList<DragItem> items) =>
+        new(InputKind.DragEnter, 0, 0, 0, 0, false) { DragId = id, Items = items };
+    public static InputMessage DragMove(int x, int y, PointerButtons buttons, bool preservePosition = false) =>
+        new(InputKind.DragMove, x, y, buttons, 0, false) { PreservePosition = preservePosition };
+    public static InputMessage DragCancel(uint id) => new(InputKind.DragCancel, 0, 0, 0, 0, false) { DragId = id };
 
     public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
@@ -59,7 +68,9 @@ internal sealed class InputQueue
     {
         lock (pending)
         {
-            if (message.Kind == InputKind.Move && pending.Last is { Value.Kind: InputKind.Move } last)
+            if (pending.Last is { } last && last.Value.Kind == message.Kind &&
+                (message.Kind == InputKind.Move || message.Kind == InputKind.DragMove && last.Value.Buttons == message.Buttons
+                    && !message.PreservePosition && !last.Value.PreservePosition))
                 last.Value = message;
             else
             {

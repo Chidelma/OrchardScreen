@@ -8,15 +8,17 @@ OrchardScreen is MIT-licensed, so it must stay a clean-room implementation.
 |---|---|
 | `.ref/apple_vnc_rfc.md`, the protocol document (a local copy, not committed) | Source code of iShareScreen, MacCanvas, or any other implementation of Apple's Screen Sharing extensions, in any form: browsing, `curl`, `gh`, search result snippets, or quoting from memory |
 | Live tests against a real Mac, and macOS's own logs | Linking to, citing, or porting that source code |
+| Static analysis and runtime tracing of Apple's own binaries: `screensharingd`, `ScreensharingAgent`, Screen Sharing.app, and their frameworks and helpers | |
 | Public standards (RFCs, X11 keysyms), and SDK docs and sources for Windows, .NET, Vortice, and FFmpeg | |
 
-When the document doesn't settle a question, find out with a live test, or stop and ask. Don't look it up in someone else's implementation.
+When the document doesn't settle a question, find out with a live test or by analyzing Apple's binaries, or stop and ask. Don't look it up in someone else's implementation.
 
 ## Live tests
 
 - The test Mac is the owner's everyday machine.
 - The password comes from the `ORCHARDSCREEN_PASSWORD` environment variable. Never print it, log it, or write it to a file.
 - Only send input with no visible effect: a pointer move that is put back afterwards, or a lone modifier key. Before doing so, check that nobody is using the Mac: `HIDIdleTime` should be over 60 seconds.
+- Drag-and-drop and file-copy tests are the exception: they may press the mouse button and create files, but only inside `~/OrchardScreenDropTest`. Delete what they create afterwards.
 
 ## Build
 

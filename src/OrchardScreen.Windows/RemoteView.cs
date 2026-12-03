@@ -6,6 +6,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 using Microsoft.UI;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
@@ -51,9 +53,17 @@ public sealed partial class RemoteView : UserControl
     private InputCursor? remoteCursor;
     private bool showingRemote;
     private readonly WheelAccumulator wheel = new();
+    private DropDrag? drop;
+    private FileTransfers? transfers;
+    private int dragGeneration;
 
     public event EventHandler<LocalCommand>? LocalCommand;
     internal event Action? ViewportChanged;
+    /// <summary>Raised on the UI thread. Null when no copy is running.</summary>
+    internal event Action<FileTransferState?>? TransferChanged;
+    internal event Action<FileTransferResult>? TransferCompleted;
+    /// <summary>The Mac doesn't accept files dropped from this PC.</summary>
+    internal event Action? DropRefused;
 
     // Scrollbars in Actual size change the panel's dimensions. Match the entire remote view.
     internal DesktopSize? WindowDesktop => DesktopSize.Match(ActualWidth, ActualHeight,
@@ -128,6 +138,11 @@ public sealed partial class RemoteView : UserControl
         picture.PointerWheelChanged += WheelChanged;
         picture.PointerCaptureLost += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
         picture.PointerCanceled += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
+        picture.AllowDrop = true;
+        picture.DragEnter += OnDragEnter;
+        picture.DragOver += OnDragOver;
+        picture.DragLeave += (_, _) => { dragGeneration++; drop?.Leave(); };
+        picture.Drop += OnDrop;
     }
 
     internal void Attach(RfbSession session, MetricsRecorder? metrics)
@@ -161,6 +176,11 @@ public sealed partial class RemoteView : UserControl
             }));
         renderer = loop;
         sender = new InputSender(session);
+        var copies = new FileTransfers(session);
+        transfers = copies;
+        copies.StateChanged += state => ui.TryEnqueue(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
+        copies.Completed += result => ui.TryEnqueue(() => { if (transfers == copies) TransferCompleted?.Invoke(result); });
+        drop = new DropDrag(session, sender.Queue, copies);
         cursorHandler = shape => ui.TryEnqueue(() =>
         {
             if (renderer != loop) return;
@@ -183,6 +203,12 @@ public sealed partial class RemoteView : UserControl
         using var oldRenderer = renderer;
         renderer = null;
         using var oldSender = sender;
+        // The drag's cancel and button release must reach the sender before it closes.
+        drop?.Detach();
+        drop = null;
+        transfers?.Detach();
+        transfers = null;
+        TransferChanged?.Invoke(null);
 
         previous.CursorChanged -= cursorHandler;
         cursorHandler = null;
@@ -406,5 +432,63 @@ public sealed partial class RemoteView : UserControl
         }
         if (touchpad || e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
             metrics?.RecordWheel(touchpad, p.IsHorizontalMouseWheel, p.MouseWheelDelta, step.HasValue);
+    }
+
+    internal void CancelTransfers() => transfers?.Cancel();
+
+    // Files dragged in from Explorer. The window is usually in the background, so this path
+    // doesn't depend on keyboard focus or pointer capture.
+    private async void OnDragEnter(object sender, DragEventArgs e)
+    {
+        int generation = ++dragGeneration;
+        if (drop is null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (session?.CanReceiveFiles != true)
+        {
+            DropRefused?.Invoke();
+            return;
+        }
+        var target = drop;
+        var deferral = e.GetDeferral();
+        try
+        {
+            IReadOnlyList<IStorageItem> items;
+            // The source app provides the items; it may have exited or refused.
+            try { items = await e.DataView.GetStorageItemsAsync(); }
+            catch (Exception) { return; }
+            // A newer drag, or a detach and reattach, happened while the source was answering.
+            if (generation != dragGeneration || target != drop) return;
+            var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToArray();
+            if (paths.Length == 0 || !target.Enter(paths)) return;
+            var p = e.GetPosition(picture);
+            bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
+            Accept(e, inside);
+            target.Over(inside, x, y);
+        }
+        finally { deferral.Complete(); }
+    }
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        if (drop is null) return;
+        var p = e.GetPosition(picture);
+        bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
+        if (drop.Accepting) Accept(e, inside);
+        drop.Over(inside, x, y);
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        dragGeneration++;
+        if (drop is null) return;
+        var p = e.GetPosition(picture);
+        bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
+        drop.Drop(inside, x, y);
+    }
+
+    private static void Accept(DragEventArgs e, bool inside = true)
+    {
+        e.AcceptedOperation = inside ? DataPackageOperation.Copy : DataPackageOperation.None;
+        e.DragUIOverride.Caption = inside ? "Copy to Mac" : "";
+        e.DragUIOverride.IsCaptionVisible = inside;
     }
 }

@@ -96,6 +96,21 @@
       <TextBlock x:Name="NoticeText" TextWrapping="Wrap" />
     </Border>
 
+    <!-- Files dropped on the screen, while they copy to the Mac. -->
+    <Border x:Name="TransferCard" Grid.Row="1" Visibility="Collapsed" Width="340" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+            Margin="0,0,24,24" Padding="16,12" CornerRadius="8" BorderThickness="1"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="4">
+        <TextBlock x:Name="TransferTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="TransferDetail" Grid.Row="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   TextTrimming="CharacterEllipsis" />
+        <ProgressBar x:Name="TransferProgress" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,6,0,0" IsIndeterminate="True" />
+        <Button x:Name="TransferCancel" Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center" Content="Cancel"
+                Click="OnCancelTransfer" />
+      </Grid>
+    </Border>
+
     <!-- Shown when the session ends; the last image stays visible behind it. -->
     <Grid x:Name="EndedOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99000000">
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MinWidth="320" MaxWidth="420"

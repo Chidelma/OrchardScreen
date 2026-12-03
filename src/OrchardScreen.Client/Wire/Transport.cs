@@ -143,6 +143,29 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
         if (next is { } sent) trace?.Invoke($"C→S {sent.Name} length={sent.Body.Length}");
     }
 
+    private bool dragPressed;
+    internal async ValueTask SendEncryptedPointer(int x, int y, PointerButtons buttons, CancellationToken ct)
+    {
+        // Order timestamps by actual send order and exclude InstallRekey until both layers are written.
+        await writer.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] body;
+            lock (crypto)
+            {
+                ObjectDisposedException.ThrowIf(closed, this);
+                uint micros = unchecked((uint)(Stopwatch.GetElapsedTime(0).Ticks / TimeSpan.TicksPerMicrosecond));
+                int clickCount = dragPressed || buttons == PointerButtons.Left ? 1 : 0;
+                body = Records!.EncryptedPointerEvent(x, y, buttons, clickCount, micros);
+            }
+            await WriteRecord(body, ct).ConfigureAwait(false);
+            dragPressed = buttons == PointerButtons.Left;
+        }
+        finally { writer.Release(); }
+        trace?.Invoke("C→S EncryptedPointerEvent length=18");
+    }
+
     /// <summary>Send each body as its own record, all in one network write.</summary>
     internal async ValueTask SendBatch(string name, IReadOnlyList<byte[]> bodies, CancellationToken ct)
     {

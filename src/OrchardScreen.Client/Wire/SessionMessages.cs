@@ -44,7 +44,8 @@ public sealed partial class RfbSession
         var init = await io.Bytes(24, ct);
         framebuffer = new(Wire.U16(init), Wire.U16(init, 2));
         format = PixelFormat.Parse(init.AsSpan(4));
-        DesktopName = Messages.DesktopName(await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct));
+        ServerNameField = await io.Bytes(Wire.Size(Wire.U32(init, 20), 1 << 20, "Desktop name"), ct);
+        DesktopName = Messages.DesktopName(ServerNameField.Span);
         io.TraceRead("ServerInit", start);
         Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format} name={DesktopName}");
         // ViewerInfo (§5.5) is omitted: its byte format is unconfirmed, a guessed one
@@ -244,6 +245,11 @@ public sealed partial class RfbSession
                 await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
                 await io.Skip(Wire.U16(headerScratch, 1), ct);
                 break;
+            case 0x1e:
+            case 0x20:
+            case 0x22:
+                await ReadDropReply(type, ct);
+                break;
             case 0x1f:
                 var header = await io.Bytes(15, ct);
                 IReadOnlyList<PasteboardItem> items = [];
@@ -270,6 +276,48 @@ public sealed partial class RfbSession
             default: throw new InvalidDataException($"Cannot determine length of server {label}.");
         }
         io.TraceRead(label, start);
+    }
+
+    private async ValueTask ReadDropReply(byte type, CancellationToken ct)
+    {
+        int headerSize = DropReply.HeaderSize(type);
+        await io.ReadAsync(headerScratch.AsMemory(1, headerSize - 1), ct);
+        uint length = Wire.U32(headerScratch, headerSize - 4);
+        var notify = DropReceived;
+        var target = type == 0x1e ? DropTargetReceived : null;
+        bool receivingUpload = false;
+        if (type == 0x22) lock (lifetime) receivingUpload = uploads.Count != 0;
+        bool fits = DropReply.Fits(headerScratch, length);
+        if (fits && notify == null && target == null && !receivingUpload)
+        {
+            await io.Skip(length, ct);
+            return;
+        }
+
+        // An out-of-range length can exceed int.MaxValue. Retain only the trace prefix in that case.
+        int keep = fits ? (int)length : (int)Math.Min(length, (uint)(64 - headerSize));
+        byte[] bytes = new byte[headerSize + keep];
+        headerScratch.AsSpan(0, headerSize).CopyTo(bytes);
+        await io.ReadAsync(bytes.AsMemory(headerSize), ct);
+        if (!fits)
+        {
+            Report($"Skipped S→C 0x{type:x2} length={(long)headerSize + length} hex={Convert.ToHexString(bytes)} (invalid size)");
+            await io.Skip(length - (uint)keep, ct);
+            return;
+        }
+
+        DropReply reply;
+        try { reply = DropReply.Parse(bytes); }
+        catch (InvalidDataException error)
+        {
+            Report($"Skipped S→C 0x{type:x2} length={bytes.Length} hex={Convert.ToHexString(bytes.AsSpan(0, Math.Min(64, bytes.Length)))} ({error.Message})");
+            return;
+        }
+        if (reply.Directory is { } directory) target?.Invoke(reply.SessionId, directory);
+        if (receivingUpload)
+            lock (lifetime)
+                if (uploads.TryGetValue(reply.SessionId, out var upload)) upload.Receive(reply);
+        notify?.Invoke(reply);
     }
 
     private async Task Update(long arrived, CancellationToken ct)

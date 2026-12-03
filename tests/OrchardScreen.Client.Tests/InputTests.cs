@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using OrchardScreen.Client;
 
 namespace OrchardScreen.Client.Tests;
@@ -29,6 +30,32 @@ public class InputTests
     public void LogicalScrollDirectionsCannotLeakIntoPhysicalPointerEvents(PointerButtons buttons)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => Messages.PointerEvent(0, 0, buttons));
+    }
+
+    [Fact]
+    public void EncryptedPointerUsesInstalledKeyAndModuloMicrosecondsAcrossRekey()
+    {
+        // Independent AES-128-ECB vectors. The auth key is all zero; the first content key is 00..0f.
+        using var layer = new RecordLayer(new byte[16]);
+        byte[] key = Convert.FromHexString("000102030405060708090A0B0C0D0E0F");
+        layer.Install(Convert.FromHexString("000000017ACA0FD9BCD6EC7C9F97466616E6A28266E94BD4EF8A2C3B884CFA59CA342B2E"));
+        var message = layer.EncryptedPointerEvent(0x1234, 0xfedc, PointerButtons.Left, 1, 0x01020304);
+        Assert.Equal("10036DF674109EA93382A562173030200359", Convert.ToHexString(message));
+        using var aes = Aes.Create();
+        aes.Key = key;
+        Assert.Equal("00000000000001020304FF011234FEDC",
+            Convert.ToHexString(aes.DecryptEcb(message.AsSpan(2), PaddingMode.None)));
+
+        layer.EncryptedPointerEvent(0, 0, PointerButtons.Left, 1, 0xfffffff0);
+        var nextKey = Convert.FromHexString("FFEEDDCCBBAA99887766554433221100");
+        byte[] rekey = new byte[36];
+        aes.EncryptEcb(nextKey, rekey.AsSpan(4), PaddingMode.None);
+        aes.EncryptEcb(new byte[16], rekey.AsSpan(20), PaddingMode.None);
+        layer.Install(rekey);
+        var release = layer.EncryptedPointerEvent(700, 450, PointerButtons.None, 1, 0x20);
+        aes.Key = nextKey;
+        Assert.Equal("00000000000000000030FF0002BC01C2",
+            Convert.ToHexString(aes.DecryptEcb(release.AsSpan(2), PaddingMode.None)));
     }
 
     // Duplex replay stream. Hold one socket write open, independently of OS buffer sizes.
@@ -248,6 +275,43 @@ public class InputTests
         Assert.Equal(new byte[] { 1 }, peer.Decrypt(data.AsSpan(2, len)));
         peer.Install(next);
         Assert.Equal(new byte[] { 2 }, peer.Decrypt(data.AsSpan(2 + len + 2)));
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task QueuedEncryptedPointerUsesTheRekeyThatPrecedesItOnTheWriter()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var stream = new PausedWriteStream([]) { Pause = true };
+        using var io = new Transport(stream, null) { Records = new RecordLayer(new byte[16]) };
+        using var peer = new RecordLayer(new byte[16]);
+        using var aes = Aes.Create();
+        byte[] initial = new byte[36];
+        aes.Key = new byte[16];
+        aes.Key = aes.DecryptEcb(initial.AsSpan(4, 16), PaddingMode.None);
+        peer.Install(initial);
+        await io.InstallRekey(initial, ct);
+        var old = io.SendEncryptedPointer(2, 4, PointerButtons.None, ct).AsTask();
+        await stream.Entered.Task.WaitAsync(ct);
+
+        byte[] nextKey = Convert.FromHexString("00112233445566778899AABBCCDDEEFF");
+        byte[] next = new byte[36];
+        aes.EncryptEcb(nextKey, next.AsSpan(4), PaddingMode.None);
+        aes.EncryptEcb(new byte[16], next.AsSpan(20), PaddingMode.None);
+        var rekey = io.InstallRekey(next, ct).AsTask();
+        var pending = io.SendEncryptedPointer(6, 8, PointerButtons.Left, ct).AsTask();
+        Assert.False(rekey.IsCompleted);
+        Assert.False(pending.IsCompleted);
+        stream.Resume.SetResult();
+        await Task.WhenAll(old, rekey, pending);
+
+        var data = stream.Sent.ToArray();
+        int firstLength = Wire.U16(data);
+        var before = peer.Decrypt(data.AsSpan(2, firstLength));
+        Assert.Equal("FF0000020004", Convert.ToHexString(aes.DecryptEcb(before.AsSpan(2), PaddingMode.None)[10..]));
+        peer.Install(next);
+        aes.Key = nextKey;
+        var after = peer.Decrypt(data.AsSpan(2 + firstLength + 2));
+        Assert.Equal("FF0100060008", Convert.ToHexString(aes.DecryptEcb(after.AsSpan(2), PaddingMode.None)[10..]));
     }
 
     [Fact(Timeout = 5000)]

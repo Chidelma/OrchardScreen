@@ -7,10 +7,10 @@ namespace OrchardScreen.Cli;
 
 internal static class Program
 {
-    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
+    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
 
     private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard, int Watch,
-        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize)
+        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop)
     {
         internal static Arguments Parse(string[] args)
         {
@@ -23,6 +23,9 @@ internal static class Program
             System.Net.IPAddress? local = null;
             string? dump = null;
             string? user = null;
+            List<string> dropPaths = [];
+            bool? encryptedPointer = null;
+            (int X, int Y)? dropAt = null, enterAt = null;
             string output = "out/frame.png";
             bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false, push = false, rgb565 = false, full = false;
             int[]? encodings = null;
@@ -34,6 +37,22 @@ internal static class Program
                 {
                     case "--probe-input": probeInput = true; break;
                     case "--probe-clipboard": probeClipboard = true; break;
+                    case "--probe-drop":
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                            throw new ArgumentException("--probe-drop requires a local file or directory.");
+                        do { dropPaths.Add(args[++i]); }
+                        while (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal));
+                        break;
+                    case "--pointer":
+                        encryptedPointer = Value() switch
+                        {
+                            "0x05" => false,
+                            "0x10" => true,
+                            _ => throw new ArgumentException("Expected --pointer 0x05 or 0x10.")
+                        };
+                        break;
+                    case "--drop-at": dropAt = ParsePoint(Value(), option); break;
+                    case "--enter-at": enterAt = ParsePoint(Value(), option); break;
                     case "--trace": trace = true; break;
                     case "--push": push = true; break;
                     case "--rgb565": rgb565 = true; break;
@@ -71,6 +90,18 @@ internal static class Program
                 }
             }
             if (string.IsNullOrWhiteSpace(user)) throw new ArgumentException($"Missing --user. {Usage}");
+            DropProbe? drop = null;
+            if (dropPaths.Count != 0)
+            {
+                if (challengeOnly || probeInput || probeClipboard || watch > 0 || probeMedia > 0 || local != null)
+                    throw new ArgumentException("--probe-drop requires a full session and no other probe.");
+                if (dropAt is not { } point) throw new ArgumentException("--probe-drop requires --drop-at X,Y.");
+                foreach (var path in dropPaths)
+                    if (!File.Exists(path) && !Directory.Exists(path)) throw new FileNotFoundException($"Local source not found: {path}");
+                drop = new(dropPaths, enterAt ?? (Math.Max(0, point.X - 200), point.Y), point, encryptedPointer ?? true);
+            }
+            else if (dropAt.HasValue || enterAt.HasValue || encryptedPointer.HasValue)
+                throw new ArgumentException("--drop-at, --enter-at and --pointer require --probe-drop.");
             if (probeInput && (challengeOnly || !OperatingSystem.IsMacOS() ||
                 !System.Net.IPAddress.TryParse(args[0], out var address) || !System.Net.IPAddress.IsLoopback(address)))
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
@@ -90,7 +121,14 @@ internal static class Program
                 rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0,
                 RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue),
                 output, challengeOnly, probeInput, probeClipboard, watch, probeMedia, dump,
-                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize);
+                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop);
+        }
+
+        private static (int X, int Y) ParsePoint(string value, string option)
+        {
+            if (value.Split(',') is [var x, var y] && ushort.TryParse(x, out var px) && ushort.TryParse(y, out var py))
+                return (px, py);
+            throw new ArgumentException($"Expected {option} X,Y with nonnegative logical desktop coordinates.");
         }
 
         private static Messages.Mode ParseMode(string value)
@@ -165,6 +203,10 @@ internal static class Program
                 else if (a.ProbeClipboard)
                 {
                     await ClipboardProbe.Run(session, cancel.Token);
+                }
+                else if (a.Drop is { } drop)
+                {
+                    return await drop.Run(session, cancel.Token);
                 }
                 else if (a.Resize is { } size)
                 {

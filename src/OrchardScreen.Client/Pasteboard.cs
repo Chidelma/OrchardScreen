@@ -1,9 +1,13 @@
 using System.IO.Compression;
+using System.Text;
 
 namespace OrchardScreen.Client;
 
 /// <summary>One pasteboard flavor: a uniform type identifier and its bytes.</summary>
-public sealed record PasteboardItem(string Type, byte[] Data);
+public sealed record PasteboardItem(string Type, byte[] Data)
+{
+    internal IReadOnlyList<(string Name, string Value)> Tags { get; init; } = [];
+}
 
 public static class PasteboardTypes
 {
@@ -23,19 +27,20 @@ internal static class Pasteboard
     {
         if (archive.IsEmpty) return [];
         var fields = new Fields(archive);
+        // One pasteboard item, beginning with its number of flavors (§2.2).
         uint count = fields.Dword();
         var items = new List<PasteboardItem>();
         for (uint i = 0; i < count; i++)
         {
-            string type = System.Text.Encoding.UTF8.GetString(Blob(ref fields));
+            string type = Encoding.UTF8.GetString(Blob(ref fields));
             fields.Dword(); // reserved
             uint aliases = fields.Dword();
+            var tags = new List<(string, string)>();
             for (uint a = 0; a < aliases; a++)
             {
-                Blob(ref fields);
-                Blob(ref fields);
+                tags.Add((Encoding.UTF8.GetString(Blob(ref fields)), Encoding.UTF8.GetString(Blob(ref fields))));
             }
-            items.Add(new(type, Blob(ref fields).ToArray()));
+            items.Add(new(type, Blob(ref fields).ToArray()) { Tags = tags });
         }
         fields.End();
         return items;
@@ -46,18 +51,28 @@ internal static class Pasteboard
     internal static byte[] Build(IReadOnlyList<PasteboardItem> items)
     {
         using var output = new MemoryStream();
+        WriteItem(output, items);
+        return output.ToArray();
+    }
+
+    private static void WriteItem(Stream output, IReadOnlyList<PasteboardItem> items)
+    {
         byte[] word = new byte[4];
         void Put(uint value) { Wire.Put32(word, 0, value); output.Write(word); }
         void PutBlob(ReadOnlySpan<byte> data) { Put((uint)data.Length); output.Write(data); }
         Put((uint)items.Count);
         foreach (var item in items)
         {
-            PutBlob(System.Text.Encoding.UTF8.GetBytes(item.Type));
+            PutBlob(Encoding.UTF8.GetBytes(item.Type));
             Put(0);
-            Put(0);
+            Put((uint)item.Tags.Count);
+            foreach (var (name, value) in item.Tags)
+            {
+                PutBlob(Encoding.UTF8.GetBytes(name));
+                PutBlob(Encoding.UTF8.GetBytes(value));
+            }
             PutBlob(item.Data);
         }
-        return output.ToArray();
     }
 
     /// <summary>Header is the 15 bytes after the message type.</summary>
@@ -72,15 +87,45 @@ internal static class Pasteboard
         return Parse(archive);
     }
 
-    internal static byte[] Message(IReadOnlyList<PasteboardItem> items)
+    internal static byte[] Message(IReadOnlyList<PasteboardItem> items) => PackedMessage(0x1f, 0, Build(items));
+
+    internal static byte[] DropEvent(uint id, IReadOnlyList<DragItem> items)
     {
-        byte[] archive = Build(items);
+        ArgumentOutOfRangeException.ThrowIfZero(id);
+        if (items.Count == 0) throw new ArgumentException("A drag requires at least one item.", nameof(items));
+        using var archive = new MemoryStream();
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            DragItem.ValidateName(item.Name);
+            string url = FormattableString.Invariant($"file:///OrchardScreen/{i}/{Uri.EscapeDataString(item.Name)}") +
+                (item.IsDirectory ? "/" : "");
+            WriteItem(archive, [new("public.file-url", Encoding.UTF8.GetBytes(url)) { Tags = [("com.apple.ostype", "furl")] }]);
+            if (archive.Length > 100 << 20) throw new ArgumentException("Drag archive exceeds 100 MiB.", nameof(items));
+        }
+        return PackedMessage(0x20, id, archive.GetBuffer().AsSpan(0, (int)archive.Length));
+    }
+
+    internal static byte[] CancelDrop(uint id)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(id);
+        byte[] message = new byte[16];
+        message[0] = 0x20;
+        Wire.Put32(message, 4, id);
+        return message;
+    }
+
+    private static byte[] PackedMessage(byte type, uint id, ReadOnlySpan<byte> archive)
+    {
         using var output = new MemoryStream();
         output.Write(new byte[16]);
         using (var deflater = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(archive);
+        if (type == 0x20 && output.Length - 16 > 0x700000)
+            throw new ArgumentException("Drag pasteboard exceeds 7 MiB.");
         byte[] message = output.ToArray();
-        message[0] = 0x1f;
+        message[0] = type;
+        Wire.Put32(message, 4, id);
         Wire.Put32(message, 8, (uint)archive.Length);
         Wire.Put32(message, 12, (uint)(message.Length - 16));
         return message;

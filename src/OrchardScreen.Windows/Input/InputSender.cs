@@ -27,6 +27,13 @@ internal sealed class InputSender : IDisposable
                 var m = await Queue.Next().ConfigureAwait(false);
                 if (m.Kind == InputKind.End) return;
                 if (m.Kind == InputKind.Key) await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
+                else if (m.Kind == InputKind.DragEnter)
+                {
+                    // Too many names for one pasteboard: the drag doesn't start, and the drop times out as not accepted.
+                    try { await session.SendDragEnterAsync(m.DragId, m.Items).ConfigureAwait(false); }
+                    catch (ArgumentException) { }
+                }
+                else if (m.Kind == InputKind.DragCancel) await session.SendDragCancelAsync(m.DragId).ConfigureAwait(false);
                 else
                 {
                     var input = session.InputSize;
@@ -48,6 +55,7 @@ internal sealed class InputSender : IDisposable
     private ValueTask SendPointer(InputMessage m, (int Width, int Height) input)
     {
         int x = Math.Clamp(m.X, 0, input.Width - 1), y = Math.Clamp(m.Y, 0, input.Height - 1);
+        if (m.Kind == InputKind.DragMove) return session.SendDragPointerAsync(x, y, m.Buttons);
         if (m.Kind == InputKind.Wheel)
             return session.SendScrollAsync(x, y, m.Buttons, m.Scroll.X, m.Scroll.Y, m.Scroll.Unit, m.RefreshDragPosition);
         return session.SendPointerAsync(x, y, m.Buttons);

@@ -8,7 +8,7 @@ internal sealed class RecordLayer(byte[] wrapKey) : IDisposable
     private readonly Aes cipher = Aes.Create();
     private byte[] wrap = wrapKey.ToArray();
     private byte[] sendIv = [], receiveIv = [];
-    private uint sendSequence, receiveSequence;
+    private uint sendSequence, receiveSequence, lastInputMicros;
     internal bool Active => sendIv.Length != 0;
     /// <summary>Largest u16 ciphertext length (multiple of 16).</summary>
     internal const int MaxCiphertext = 65520;
@@ -29,6 +29,25 @@ internal sealed class RecordLayer(byte[] wrapKey) : IDisposable
         receiveIv = next[16..];
         CryptographicOperations.ZeroMemory(next);
         return Wire.U32(body);
+    }
+
+    internal byte[] EncryptedPointerEvent(int x, int y, PointerButtons buttons, int clickCount, uint nowMicros)
+    {
+        if (!Active) throw new InvalidOperationException("Encrypted input requires an installed record key.");
+        if ((uint)clickCount > 7) throw new ArgumentOutOfRangeException(nameof(clickCount));
+        Span<byte> block = stackalloc byte[16];
+        block.Clear();
+        Wire.Put32(block, 6, unchecked(nowMicros - lastInputMicros));
+        block[10] = 0xff;
+        Messages.WritePointer(block[11..], x, y, buttons);
+
+        byte[] message = new byte[18];
+        message[0] = 0x10;
+        message[1] = (byte)(1 | clickCount << 1);
+        // Install rotates the AES key for both the input ECB block and the outer CBC record.
+        cipher.EncryptEcb(block, message.AsSpan(2), PaddingMode.None);
+        lastInputMicros = nowMicros;
+        return message;
     }
 
     internal static void ValidateLength(int length)
