@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+Adds copying files to the Mac by drag and drop, and makes clipboard sync work without switching windows.
+
 - **Clipboard**: Text copied in Windows is ready to paste on the Mac immediately. Images transfer when pasted, including screenshots copied before connecting. The viewer skips content that Windows apps exclude from clipboard monitoring. It tries to keep the last copy available to paste when you close it or Windows goes to sleep.
 - **File copy**: Drag files or folders from Windows onto the Mac screen to copy them to where you drop them, such as a Finder window or the desktop. A card at the bottom right shows progress and can cancel the copy.
 - **Fixes**: Choosing **Disconnect** from the viewer menu no longer crashes the app.

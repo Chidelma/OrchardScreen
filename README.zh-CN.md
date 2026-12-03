@@ -19,7 +19,7 @@
 
 在 Mac 上开启系统自带的**屏幕共享**，在 Windows 上通过局域网或 Tailscale 直接连接。Mac 端零安装，无需第三方账号或中转服务器，无头（未接显示器）Mac 也无需插 HDMI 欺骗器。
 
-支持 Apple 高性能模式——HEVC 4:4:4 视频（NVIDIA NVDEC 硬解或其他显卡软解）、AAC-ELD 系统音频、动态 Retina 虚拟屏、原生双轴平滑滚动、文字与图片自动双向剪贴板——打包为约 27 MB 的绿色便携 WinUI 3 ZIP。
+支持 Apple 高性能模式——HEVC 4:4:4 视频（NVIDIA NVDEC 硬解或其他显卡软解）、AAC-ELD 系统音频、动态 Retina 虚拟屏、原生双轴平滑滚动、文字与图片双向剪贴板、把文件拖进画面复制到 Mac——打包为约 29 MB 的绿色便携 WinUI 3 ZIP。
 
 <!-- 截图或演示动图准备好后放在这里 -->
 

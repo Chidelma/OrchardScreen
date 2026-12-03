@@ -19,7 +19,7 @@
 
 Turn on **Screen Sharing** on your Mac and connect from Windows over LAN or Tailscale. Nothing gets installed on the Mac, there are no third-party accounts or relay servers, and headless Macs work without an HDMI dummy plug.
 
-Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or software decode), AAC-ELD system audio, dynamic Retina virtual displays, native two-axis smooth scrolling, and automatic text/image clipboard sync — packaged as a ~27 MB portable WinUI 3 ZIP.
+Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or software decode), AAC-ELD system audio, dynamic Retina virtual displays, native two-axis smooth scrolling, two-way text/image clipboard sync, and drag-and-drop file copy to the Mac — packaged as a ~29 MB portable WinUI 3 ZIP.
 
 <!-- Add screenshot or demo GIF here -->
 
