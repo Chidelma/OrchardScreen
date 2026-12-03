@@ -5,7 +5,7 @@ using OrchardScreen.Client;
 namespace OrchardScreen.Viewer.Clipboard;
 
 internal sealed record ClipboardBitmap(byte[] Png, byte[] Dib);
-internal sealed record WindowsContent(string? Text, ClipboardBitmap? Bitmap, bool Concealed)
+internal sealed record WindowsContent(string? Text, ClipboardBitmap? Bitmap)
 {
     public bool IsEmpty => Text == null && Bitmap == null;
 }
@@ -59,12 +59,12 @@ internal static class ClipboardFormats
         if (!hasText && image is { Data.Length: > 0 } &&
             (image.Type != PasteboardTypes.Png || Fits(image.Data.Length, PngLimit, "image", ref notice)))
         {
-            bitmap = await decode(image);
+            bitmap = await decode(image).ConfigureAwait(false);
             if (bitmap != null && !Fits(bitmap.Png.Length, PngLimit, "image", ref notice))
                 bitmap = null;
         }
 
-        var content = new WindowsContent(text, bitmap, Data(PasteboardTypes.Concealed) != null);
+        var content = new WindowsContent(text, bitmap);
         return (content, content.IsEmpty ? notice : null);
     }
 
@@ -77,18 +77,5 @@ internal static class ClipboardFormats
         notice ??= $"Clipboard not synced: {kind} is {amount.ToString("0.#", CultureInfo.InvariantCulture)} MB " +
             $"(limit {limit / (1 << 20)} MB).";
         return false;
-    }
-
-    /// <summary>Every item of <paramref name="part"/> appears in <paramref name="whole"/> with the same bytes.</summary>
-    internal static bool Contains(IReadOnlyList<PasteboardItem> whole, IReadOnlyList<PasteboardItem> part) =>
-        part.All(p => whole.Any(w => w.Type == p.Type && w.Data.AsSpan().SequenceEqual(p.Data)));
-
-    internal static bool Same(IReadOnlyList<PasteboardItem> left, IReadOnlyList<PasteboardItem> right)
-    {
-        if (left.Count != right.Count) return false;
-        for (int i = 0; i < left.Count; i++)
-            if (left[i].Type != right[i].Type || !left[i].Data.AsSpan().SequenceEqual(right[i].Data))
-                return false;
-        return true;
     }
 }

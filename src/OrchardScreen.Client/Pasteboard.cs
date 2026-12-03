@@ -9,6 +9,17 @@ public sealed record PasteboardItem(string Type, byte[] Data)
     internal IReadOnlyList<(string Name, string Value)> Tags { get; init; } = [];
 }
 
+/// <summary>A clipboard archive preserves item boundaries. Each item contains its alternative flavors.</summary>
+public sealed record ClipboardMessage(byte Flags, uint RequestId, IReadOnlyList<IReadOnlyList<PasteboardItem>> Items)
+{
+    public bool IsPromise => (Flags & 1) != 0;
+}
+
+/// <summary>A single reply to one Mac paste request. Only valid for the declaration that received it.</summary>
+public delegate Task ClipboardReply(IReadOnlyList<PasteboardItem> flavors, CancellationToken cancellationToken);
+
+public delegate Task ClipboardDemand(ClipboardReply reply, CancellationToken expires);
+
 public static class PasteboardTypes
 {
     public const string Utf8Text = "public.utf8-plain-text", Utf16Text = "public.utf16-plain-text",
@@ -23,11 +34,16 @@ internal static class Pasteboard
 {
     internal const int MaxCompressed = 64 << 20, MaxArchive = 256 << 20;
 
-    internal static IReadOnlyList<PasteboardItem> Parse(ReadOnlySpan<byte> archive)
+    internal static IReadOnlyList<IReadOnlyList<PasteboardItem>> Parse(ReadOnlySpan<byte> archive)
     {
-        if (archive.IsEmpty) return [];
         var fields = new Fields(archive);
-        // One pasteboard item, beginning with its number of flavors (§2.2).
+        var items = new List<IReadOnlyList<PasteboardItem>>();
+        while (!fields.IsEmpty) items.Add(ReadItem(ref fields));
+        return items;
+    }
+
+    private static IReadOnlyList<PasteboardItem> ReadItem(ref Fields fields)
+    {
         uint count = fields.Dword();
         var items = new List<PasteboardItem>();
         for (uint i = 0; i < count; i++)
@@ -42,7 +58,6 @@ internal static class Pasteboard
             }
             items.Add(new(type, Blob(ref fields).ToArray()) { Tags = tags });
         }
-        fields.End();
         return items;
     }
 
@@ -78,16 +93,40 @@ internal static class Pasteboard
     /// <summary>Header is the 15 bytes after the message type.</summary>
     internal static bool Fits(byte[] header) => Wire.U32(header, 11) <= MaxCompressed && Wire.U32(header, 7) <= MaxArchive;
 
-    internal static IReadOnlyList<PasteboardItem> Decode(byte[] header, byte[] compressed)
+    internal static ClipboardMessage Decode(byte[] header, byte[] compressed)
     {
         int size = Wire.Size(Wire.U32(header, 7), MaxArchive, "Clipboard archive");
         byte[] archive = new byte[size];
         using (var inflater = new ZLibStream(new MemoryStream(compressed), CompressionMode.Decompress))
             inflater.ReadExactly(archive);
-        return Parse(archive);
+        return new(header[1], Wire.U32(header, 3), Parse(archive));
     }
 
-    internal static byte[] Message(IReadOnlyList<PasteboardItem> items) => PackedMessage(0x1f, 0, Build(items));
+    internal static byte[] Message(IReadOnlyList<PasteboardItem> items) => Message(new ClipboardMessage(0, 0, [items]));
+
+    internal static byte[] Message(ClipboardMessage board)
+    {
+        using var archive = new MemoryStream();
+        foreach (var item in board.Items)
+        {
+            if (board.IsPromise && item.Any(flavor => flavor.Data.Length != 0))
+                throw new ArgumentException("Clipboard declarations must contain only formats.", nameof(board));
+            WriteItem(archive, item);
+        }
+        // One item with zero flavors is the empty data reply. A zero-length promise revokes ownership.
+        if (board.Items.Count == 0 && !board.IsPromise) WriteItem(archive, []);
+        if (archive.Length == 0 && board.IsPromise)
+        {
+            byte[] revoke = new byte[16];
+            revoke[0] = 0x1f;
+            revoke[2] = board.Flags;
+            Wire.Put32(revoke, 4, board.RequestId);
+            return revoke;
+        }
+        var message = PackedMessage(0x1f, board.RequestId, archive.GetBuffer().AsSpan(0, checked((int)archive.Length)));
+        message[2] = board.Flags;
+        return message;
+    }
 
     internal static byte[] DropEvent(uint id, IReadOnlyList<DragItem> items)
     {
@@ -121,8 +160,8 @@ internal static class Pasteboard
         output.Write(new byte[16]);
         using (var deflater = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(archive);
-        if (type == 0x20 && output.Length - 16 > 0x700000)
-            throw new ArgumentException("Drag pasteboard exceeds 7 MiB.");
+        if (output.Length - 16 > 0x700000)
+            throw new ArgumentException("Compressed pasteboard exceeds 7 MiB.");
         byte[] message = output.ToArray();
         message[0] = type;
         Wire.Put32(message, 4, id);

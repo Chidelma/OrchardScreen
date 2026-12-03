@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
@@ -47,7 +48,19 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private readonly SessionInflater inflater = new();
     private readonly Dictionary<uint, CursorShape> cursors = [];
     private readonly Dictionary<string, long> counts = [];
-    private readonly LinkedList<TaskCompletionSource<IReadOnlyList<PasteboardItem>>> fetches = new();
+    private sealed class Fetch(uint id, bool promises)
+    {
+        internal uint Id => id;
+        internal bool Promises => promises;
+        internal readonly TaskCompletionSource<ClipboardMessage> Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    private readonly LinkedList<Fetch> fetches = new();
+    private readonly SemaphoreSlim fetchWriter = new(1);
+    internal event Action<ushort>? MiscStatusReceived;
+    public event Action? ClipboardChanged;
+    private int nextClipboardId;
+    public event Action<ClipboardMessage>? UnsolicitedClipboardReceived;
+    internal event Action<bool, ReadOnlyMemory<byte>>? ClipboardHeader;
     private Transport io = null!;
     private PixelFormat format;
     private bool started;
@@ -269,40 +282,142 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return pixel + step < backingLength ? pixel + step : Math.Max(0, pixel - step);
     }
 
-    /// <summary>Fetch the Mac's current pasteboard. The Mac sends no change notifications to
-    /// this client, so callers fetch when they need the latest content.</summary>
-    public async Task<IReadOnlyList<PasteboardItem>> FetchClipboardAsync(CancellationToken ct = default)
+    public Task<ClipboardMessage> RequestClipboardFormatsAsync(CancellationToken ct = default)
     {
-        EnsureReady();
-        var reply = new TaskCompletionSource<IReadOnlyList<PasteboardItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        LinkedListNode<TaskCompletionSource<IReadOnlyList<PasteboardItem>>> pending;
-        lock (lifetime)
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            pending = fetches.AddLast(reply);
-        }
-        try
-        {
-            await io.Send("ClipboardFetch", Messages.ClipboardFetch, ct);
-        }
-        catch
-        {
-            // No reply will come for a request that did not go out.
-            lock (lifetime) if (pending.List != null) fetches.Remove(pending);
-            throw;
-        }
-        // Replies are snapshots in request order; an abandoned wait still consumes its own reply.
-        return await reply.Task.WaitAsync(ct);
+        uint id;
+        do { id = unchecked((uint)Interlocked.Increment(ref nextClipboardId)); } while (id == 0);
+        return RequestClipboardAsync(true, id, ct);
     }
 
-    /// <summary>Replace the Mac's pasteboard. Large content is split across records and holds
-    /// the writer, so input waits until it is sent.</summary>
-    public async ValueTask SendClipboardAsync(IReadOnlyList<PasteboardItem> items, CancellationToken ct = default)
+    public Task<ClipboardMessage> RequestClipboardDataAsync(CancellationToken ct = default) =>
+        RequestClipboardAsync(false, 0, ct);
+
+    internal async Task<ClipboardMessage> RequestClipboardAsync(bool promises, uint requestId, CancellationToken ct = default)
     {
         EnsureReady();
-        // Compressing an image can take long enough to stall a UI thread that owns a keyboard hook.
-        byte[] message = await Task.Run(() => Pasteboard.Message(items), ct).ConfigureAwait(false);
-        await io.Send("ClipboardSend", message, ct).ConfigureAwait(false);
+        var fetch = new Fetch(requestId, promises);
+        var message = Messages.ClipboardFetch(promises, requestId);
+        // Legacy peers reply with ID zero. Keep registration and wire order identical for these peers.
+        await fetchWriter.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            lock (lifetime)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (requestId != 0 && fetches.Any(f => f.Id == requestId))
+                    throw new ArgumentException("Clipboard request ID already outstanding.", nameof(requestId));
+                fetches.AddLast(fetch);
+            }
+            try
+            {
+                await io.Send("ClipboardFetch", message, ct, finishWrite: true).ConfigureAwait(false);
+            }
+            catch
+            {
+                lock (lifetime) fetches.Remove(fetch);
+                throw;
+            }
+            ClipboardHeader?.Invoke(true, message);
+        }
+        finally { fetchWriter.Release(); }
+        try { return await fetch.Reply.Task.WaitAsync(ct).ConfigureAwait(false); }
+        finally
+        {
+            // An abandoned ID-zero data request still owns its position in wire order.
+            if (promises && requestId != 0) lock (lifetime) fetches.Remove(fetch);
+        }
+    }
+
+    // Updated in wire order under the transport writer lock. The reader captures the
+    // declaration when cmd=3 arrives; a later replacement invalidates its reply.
+    private sealed class ClipboardDeclaration(ClipboardDemand demand) { internal readonly ClipboardDemand Demand = demand; }
+    private volatile ClipboardDeclaration? clipboardDeclaration;
+    internal TimeSpan ClipboardReplyWindow { get; set; } = TimeSpan.FromSeconds(40);
+    private bool clipboardMonitoring;
+
+    public ValueTask SetAutoPasteboardAsync(bool enabled, CancellationToken ct = default) =>
+        SendClipboardRecords([Messages.AutoPasteboard(enabled)], ct, () =>
+        {
+            clipboardMonitoring = enabled;
+            if (!enabled) clipboardDeclaration = null;
+        });
+
+    public ValueTask DeclareClipboardAsync(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct = default) =>
+        SendDeclaration(new(1, 0, [formats]), new(demand), ct);
+
+    public ValueTask RevokeClipboardAsync(CancellationToken ct = default) => SendDeclaration(new(1, 0, []), null, ct);
+
+    private async ValueTask SendDeclaration(ClipboardMessage board, ClipboardDeclaration? declaration, CancellationToken ct)
+    {
+        byte[] message = await Task.Run(() => Pasteboard.Message(board), ct).ConfigureAwait(false);
+        await SendClipboardRecords([message], ct, () =>
+            clipboardDeclaration = clipboardMonitoring ? declaration : null).ConfigureAwait(false);
+    }
+
+    /// <summary>Replace the Mac pasteboard directly, optionally restarting automatic monitoring.</summary>
+    public async ValueTask PublishClipboardAsync(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct = default)
+    {
+        byte[] data = await Task.Run(() => Pasteboard.Message(flavors), ct).ConfigureAwait(false);
+        byte[] off = Messages.AutoPasteboard(false);
+        byte[][] records = resumeMonitoring ? [off, data, Messages.AutoPasteboard(true)] : [off, data];
+        await SendClipboardRecords(records, ct, () =>
+        {
+            clipboardDeclaration = null;
+            clipboardMonitoring = resumeMonitoring;
+        }).ConfigureAwait(false);
+    }
+
+    private void NotifyClipboardDataRequested(ClipboardDeclaration declaration, long received)
+    {
+        var window = ClipboardReplyWindow;
+        bool answered = false;
+        _ = Dispatch();
+
+        async Task Dispatch()
+        {
+            var remaining = window - Stopwatch.GetElapsedTime(received);
+            if (remaining <= TimeSpan.Zero) return;
+            using var deadline = new CancellationTokenSource(remaining);
+            try { await declaration.Demand(Reply, deadline.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Log?.Invoke($"Clipboard request: {error.Message}"); }
+        }
+
+        async Task Reply(IReadOnlyList<PasteboardItem> flavors, CancellationToken ct)
+        {
+            var remaining = window - Stopwatch.GetElapsedTime(received);
+            if (remaining <= TimeSpan.Zero) throw new OperationCanceledException("Clipboard request expired.");
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(remaining);
+            byte[] data = await Task.Run(() => Pasteboard.Message(flavors), limit.Token).ConfigureAwait(false);
+            await SendClipboardRecords([data], limit.Token, () =>
+            {
+                if (Stopwatch.GetElapsedTime(received) >= window) throw new OperationCanceledException("Clipboard request expired.");
+                if (answered) throw new InvalidOperationException("Clipboard request already answered.");
+                if (clipboardDeclaration != declaration) throw new OperationCanceledException("Clipboard declaration replaced.");
+                answered = true;
+            }).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask SendClipboardRecords(byte[][] records, CancellationToken ct, Action beginWrite)
+    {
+        EnsureReady();
+        await io.SendBatch("Clipboard", records, ct, finishWrite: true, beginWrite: beginWrite).ConfigureAwait(false);
+        foreach (var record in records)
+            ClipboardHeader?.Invoke(true, record.AsMemory(0, Math.Min(record.Length, 16)));
+    }
+
+    private void DeliverClipboard(ClipboardMessage board)
+    {
+        Fetch? fetch;
+        lock (lifetime)
+        {
+            fetch = fetches.FirstOrDefault(f => board.RequestId == 0 ? f.Promises == board.IsPromise : f.Id == board.RequestId);
+            if (fetch != null) fetches.Remove(fetch);
+        }
+        if (fetch != null) fetch.Reply.TrySetResult(board);
+        else UnsolicitedClipboardReceived?.Invoke(board);
     }
 
     public ValueTask SendDragEnterAsync(uint dragId, IReadOnlyList<DragItem> items, CancellationToken ct = default)
@@ -347,7 +462,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         if (Interlocked.Exchange(ref reading, 1) != 0) throw new InvalidOperationException("A session read is already in progress.");
         try
         {
-            await ReadServerMessage(ct);
+            await ReadServerMessage(ct).ConfigureAwait(false);
         }
         catch
         {
@@ -365,7 +480,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             if (disposed) return ValueTask.CompletedTask;
             disposed = true;
             foreach (var upload in uploads.Values) upload.Disconnect();
-            foreach (var pending in fetches) pending.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
+            foreach (var pending in fetches) pending.Reply.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
             fetches.Clear();
         }
         media?.Dispose();

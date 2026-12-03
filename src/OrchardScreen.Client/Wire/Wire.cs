@@ -24,6 +24,7 @@ internal ref struct Fields(ReadOnlySpan<byte> data)
         remaining = remaining[count..];
         return result;
     }
+    internal bool IsEmpty => remaining.IsEmpty;
     internal byte Byte() => Take(1)[0];
     internal ushort Word() => Wire.U16(Take(2));
     internal uint Dword() => Wire.U32(Take(4));

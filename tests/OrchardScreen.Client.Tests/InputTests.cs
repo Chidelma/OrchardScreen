@@ -80,7 +80,7 @@ public class InputTests
 
         internal List<string> DecryptSent(RecordLayer peer)
         {
-            var input = Sent.ToArray().AsMemory(21); // Skip the cleartext prelude.
+            var input = Sent.ToArray().AsMemory(87); // Skip the cleartext prelude.
             var messages = new List<string>();
             while (!input.IsEmpty)
             {

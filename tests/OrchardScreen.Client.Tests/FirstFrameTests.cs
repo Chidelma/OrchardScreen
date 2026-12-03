@@ -43,9 +43,9 @@ public class FirstFrameTests
         Assert.Equal(pixelsInFirstUpdate, session.Framebuffer.IsComplete);
         connection.Client.Shutdown(SocketShutdown.Send);
 
-        byte[] prelude = new byte[21];
+        byte[] prelude = new byte[87];
         await stream.ReadExactlyAsync(prelude, ct);
-        Assert.Equal("C11200000100010001000000011200000200010000", Convert.ToHexString(prelude));
+        Assert.Equal((byte[])[.. Messages.ClientInit, .. Messages.ViewerInfo(), .. Messages.Encryption1, .. Messages.Encryption2], prelude);
         var responses = new List<byte[]>();
         byte[] prefix = new byte[2];
         while (await stream.ReadAsync(prefix.AsMemory(0, 1), ct) > 0)
@@ -95,7 +95,7 @@ public class FirstFrameTests
         await session.ReadMessageAsync(ct);
         var second = session.ReadMessageAsync(ct);
 
-        await stream.ReadExactlyAsync(new byte[21], ct);
+        await stream.ReadExactlyAsync(new byte[87], ct);
         async Task<byte[]> Next()
         {
             byte[] prefix = new byte[2];

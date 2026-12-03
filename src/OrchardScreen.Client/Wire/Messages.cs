@@ -136,7 +136,24 @@ internal static class Messages
     }
 
     // Live Mac: exactly 8 bytes. A shorter or longer fetch desynchronizes its message parser.
-    internal static byte[] ClipboardFetch => [0x0b, 0, 0, 0, 0, 0, 0, 0];
+    internal static byte[] ClipboardFetch(bool promises, uint id)
+    {
+        byte[] message = [0x0b, (byte)(promises ? 1 : 0), 0, 0, 0, 0, 0, 0];
+        Wire.Put32(message, 4, id);
+        return message;
+    }
+
+    internal static byte[] AutoPasteboard(bool enabled) => [0x15, 0, 0, (byte)(enabled ? 1 : 2), 0, 0, 0, 0];
+
+    internal static byte[] ViewerInfo()
+    {
+        byte[] message = new byte[66];
+        message[0] = 0x21;
+        Wire.Put16(message, 2, 62);
+        Wire.Put16(message, 4, 1);
+        message[34 + 20 / 8] = 0x80 >> (20 % 8);
+        return message;
+    }
 
     internal static byte[] FrameRequest(int width, int height, bool incremental = false)
     {

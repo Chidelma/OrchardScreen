@@ -20,7 +20,7 @@ public class ClipboardFormatTests
     }
 
     [Fact]
-    public async Task TextWinsOverImagesAndRecognizesEmptyPrivacyMarker()
+    public async Task TextWinsOverImages()
     {
         var (content, notice) = await ClipboardFormats.FromMacAsync([
             new(PasteboardTypes.Tiff, [4]), new(PasteboardTypes.Utf16Text, [0, 65]),
@@ -28,7 +28,6 @@ public class ClipboardFormatTests
             new(PasteboardTypes.Utf8Text, "猫\n🐈"u8.ToArray())], _ => throw new InvalidOperationException());
         Assert.Equal("猫\r\n🐈", content.Text);
         Assert.Null(content.Bitmap);
-        Assert.True(content.Concealed);
         Assert.Null(notice);
         Assert.Equal([PasteboardTypes.Utf8Text], ClipboardFormats.ToMac("cells", [1]).Items.Select(i => i.Type));
     }
@@ -59,7 +58,6 @@ public class ClipboardFormatTests
                 return Task.FromResult<ClipboardBitmap?>(new([3], [4]));
             });
         Assert.Equal(new byte[] { 3 }, content.Bitmap?.Png);
-        Assert.False(content.Concealed);
         Assert.Null(notice);
     }
 
@@ -126,17 +124,6 @@ public class ClipboardFormatTests
             _ => throw new InvalidOperationException());
         Assert.True(fromMac.IsEmpty);
         Assert.Equal(oversized.Notice, macNotice);
-    }
-
-    [Fact]
-    public void BaselineComparesOrderedTypesAndEveryByte()
-    {
-        PasteboardItem[] items = [new("a", [1, 2]), new("b", [3])];
-        Assert.True(ClipboardFormats.Same(items, [new("a", [1, 2]), new("b", [3])]));
-        Assert.False(ClipboardFormats.Same(items, [items[1], items[0]]));
-        Assert.False(ClipboardFormats.Same(items, [new("c", [1, 2]), items[1]]));
-        Assert.False(ClipboardFormats.Same(items, [items[0], new("b", [4])]));
-        Assert.False(ClipboardFormats.Same(items, [items[0]]));
     }
 
     [Fact]

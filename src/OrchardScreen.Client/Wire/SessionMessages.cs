@@ -48,8 +48,10 @@ public sealed partial class RfbSession
         DesktopName = Messages.DesktopName(ServerNameField.Span);
         io.TraceRead("ServerInit", start);
         Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format} name={DesktopName}");
-        // ViewerInfo (§5.5) is omitted: its byte format is unconfirmed, a guessed one
-        // stalls the rekey, and macOS rekeys and streams frames without it.
+        // Capability 20 enables MiscStatus, including clipboard notifications.
+        var info = Messages.ViewerInfo();
+        await io.Send("ViewerInfo", info, ct).ConfigureAwait(false);
+        Report($"C→S ViewerInfo {Convert.ToHexString(info)}");
         await io.Send("SetEncryption(1)", Messages.Encryption1, ct);
 
         // Full duplex: accept the rekey immediately while finishing the cleartext
@@ -200,6 +202,12 @@ public sealed partial class RfbSession
     private async Task<byte[]> FirstRekey(CancellationToken ct)
     {
         var header = await io.Bytes(4, ct);
+        while (header[0] == 0x14)
+        {
+            Count("message 0x14");
+            await ReadMiscStatus(header, ct);
+            header = await io.Bytes(4, ct);
+        }
         if (header[0] != 0 || Wire.U16(header, 2) != 1)
             throw new InvalidDataException("Expected a single-rectangle FramebufferUpdate for initial rekey.");
         var rect = await io.Bytes(12, ct);
@@ -232,50 +240,58 @@ public sealed partial class RfbSession
     {
         long start = io.Received;
         bool fresh = !io.HasPending;
-        await io.ReadAsync(headerScratch.AsMemory(0, 1), ct);
+        await io.ReadAsync(headerScratch.AsMemory(0, 1), ct).ConfigureAwait(false);
         byte type = headerScratch[0];
         long arrived = fresh ? io.RecordArrived : Stopwatch.GetTimestamp();
         string label = $"message 0x{type:x2}";
         Count(label);
         switch (type)
         {
-            case 0: await Update(arrived, ct); break;
+            case 0: await Update(arrived, ct).ConfigureAwait(false); break;
             case 2: break; // Bell
             case 0x14:
-                await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
-                await io.Skip(Wire.U16(headerScratch, 1), ct);
+                var prefix = new byte[4];
+                prefix[0] = type;
+                await io.ReadAsync(prefix.AsMemory(1), ct).ConfigureAwait(false);
+                await ReadMiscStatus(prefix, ct).ConfigureAwait(false);
                 break;
             case 0x1e:
             case 0x20:
             case 0x22:
-                await ReadDropReply(type, ct);
+                await ReadDropReply(type, ct).ConfigureAwait(false);
                 break;
             case 0x1f:
-                var header = await io.Bytes(15, ct);
-                IReadOnlyList<PasteboardItem> items = [];
-                // Oversized content is skipped like an empty pasteboard; the session continues.
-                if (Pasteboard.Fits(header)) items = Pasteboard.Decode(header, await io.Bytes((int)Wire.U32(header, 11), ct));
+                var header = await io.Bytes(15, ct).ConfigureAwait(false);
+                ClipboardHeader?.Invoke(false, new byte[] { type }.Concat(header).ToArray());
+                uint compressed = Wire.U32(header, 11);
+                if (Pasteboard.Fits(header)) DeliverClipboard(Pasteboard.Decode(header, await io.Bytes((int)compressed, ct).ConfigureAwait(false)));
                 else
                 {
-                    Report($"Skipped a {Wire.U32(header, 11)}-byte clipboard reply over the size limit");
-                    await io.Skip(Wire.U32(header, 11), ct);
+                    Report($"Skipped a {compressed}-byte clipboard reply over the size limit");
+                    await io.Skip(compressed, ct).ConfigureAwait(false);
+                    DeliverClipboard(new(header[1], Wire.U32(header, 3), []));
                 }
-                TaskCompletionSource<IReadOnlyList<PasteboardItem>>? reply = null;
-                lock (lifetime)
-                    if (fetches.First is { } first)
-                    {
-                        reply = first.Value;
-                        fetches.RemoveFirst();
-                    }
-                reply?.TrySetResult(items);
                 break;
             case 3: // standard ServerCutText
-                await io.ReadAsync(headerScratch.AsMemory(0, 7), ct);
-                await io.Skip(Wire.U32(headerScratch, 3), ct);
+                await io.ReadAsync(headerScratch.AsMemory(0, 7), ct).ConfigureAwait(false);
+                await io.Skip(Wire.U32(headerScratch, 3), ct).ConfigureAwait(false);
                 break;
             default: throw new InvalidDataException($"Cannot determine length of server {label}.");
         }
         io.TraceRead(label, start);
+    }
+
+    private async ValueTask ReadMiscStatus(byte[] prefix, CancellationToken ct)
+    {
+        var body = await io.Bytes(Wire.U16(prefix, 2), ct).ConfigureAwait(false);
+        long received = Stopwatch.GetTimestamp();
+        var declaration = clipboardDeclaration;
+        ClipboardHeader?.Invoke(false, prefix.Concat(body).ToArray());
+        if (body.Length < 4) return;
+        ushort command = Wire.U16(body, 2);
+        MiscStatusReceived?.Invoke(command);
+        if (command == 2) ClipboardChanged?.Invoke();
+        if (command == 3 && declaration != null) NotifyClipboardDataRequested(declaration, received);
     }
 
     private async ValueTask ReadDropReply(byte type, CancellationToken ct)

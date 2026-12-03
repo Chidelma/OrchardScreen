@@ -15,11 +15,17 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
 
     public uint Sequence => GetClipboardSequenceNumber();
 
-    // A listed format without data is usually one its owner has not rendered yet. Returning null
-    // leaves this copy unread, so the next focus change reads it again.
+    public bool Owned => GetClipboardOwner() == hwnd;
+    public string? Inspect() => IsClipboardFormatAvailable(exclude) ? null : IsClipboardFormatAvailable(UnicodeText) ? OrchardScreen.Client.PasteboardTypes.Utf8Text :
+        IsClipboardFormatAvailable(png) || IsClipboardFormatAvailable(DibV5) || IsClipboardFormatAvailable(Dib)
+            ? OrchardScreen.Client.PasteboardTypes.Png : null;
+
+    public ClipboardFlavor Flavor(uint format) => format == UnicodeText ? ClipboardFlavor.Text :
+        format == png ? ClipboardFlavor.Png : format == Dib ? ClipboardFlavor.Dib : ClipboardFlavor.None;
+
     private sealed class NotRendered : Exception;
 
-    public async Task<WindowsSnapshot?> ReadAsync()
+    public async Task<WindowsSnapshot?> ReadAsync(uint expectedSequence)
     {
         if (!OpenClipboard(hwnd)) return null;
         string? text;
@@ -28,6 +34,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
         long pngSize;
         try
         {
+            if (Sequence != expectedSequence || Owned || IsClipboardFormatAvailable(exclude)) return null;
             text = ReadText();
             // Reading an image beside text would make Excel render a picture of the cells.
             (image, pngSize, dib) = (null, 0, null);
@@ -43,7 +50,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
         }
         catch (NotRendered) { return null; }
         finally { CloseClipboard(); }
-        if (dib != null) image = await ClipboardImages.DibToPngAsync(dib);
+        if (dib != null) image = await ClipboardImages.DibToPngAsync(dib).ConfigureAwait(false);
         return new(sequence, text, image, pngSize > ClipboardFormats.PngLimit ? pngSize : 0);
     }
 
@@ -85,39 +92,71 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
         return handle != 0 || !IsClipboardFormatAvailable(format) ? handle : throw new NotRendered();
     }
 
-    public uint? TryWrite(WindowsContent content)
+    public bool Publish(ClipboardFlavor formats, bool concealed, uint expectedSequence)
     {
-        uint written;
-        if (!OpenClipboard(hwnd)) return null;
+        if (!OpenClipboard(hwnd)) return false;
         try
         {
-            if (!EmptyClipboard()) return null;
-            // Publish opt-outs first, before any sensitive payload becomes available.
-            if (content.Concealed)
+            if (Sequence != expectedSequence || !EmptyClipboard()) return false;
+            if (concealed)
             {
-                Put(exclude, []);
+                // The exclude format is presence-only. A zero-byte movable HGLOBAL is discarded.
+                Put(exclude, [0]);
                 Put(history, new byte[4]);
                 Put(cloud, new byte[4]);
             }
-            if (content.Text != null) Put(UnicodeText, Encoding.Unicode.GetBytes(content.Text + "\0"));
-            if (content.Bitmap is { } bitmap)
-            {
-                Put(png, bitmap.Png);
-                Put(Dib, bitmap.Dib);
-            }
-            written = Sequence;
+            if (formats.HasFlag(ClipboardFlavor.Text)) Delay(UnicodeText);
+            if (formats.HasFlag(ClipboardFlavor.Png)) Delay(png);
+            if (formats.HasFlag(ClipboardFlavor.Dib)) Delay(Dib);
+            return true;
         }
-        catch (Win32Exception)
+        catch (Win32Exception) { EmptyClipboard(); return false; }
+        finally { CloseClipboard(); }
+    }
+
+    internal static void Delay(uint format)
+    {
+        // The NULL handle is also the success return for delayed formats. SetLastError=true
+        // clears the native last error before the call and preserves the result on return.
+        Marshal.SetLastPInvokeError(0);
+        SetClipboardData(format, 0);
+        int error = Marshal.GetLastPInvokeError();
+        if (error != 0) throw new Win32Exception(error);
+    }
+
+    // WM_RENDERFORMAT is sent with the requesting process already holding the clipboard.
+    public bool Render(ClipboardFlavor format, WindowsContent content)
+    {
+        if (!Owned) return false;
+        switch (format)
         {
-            // Never publish an incomplete group of formats.
-            EmptyClipboard();
-            return null;
+            case ClipboardFlavor.Text when content.Text != null:
+                Put(UnicodeText, Encoding.Unicode.GetBytes(content.Text + "\0")); break;
+            case ClipboardFlavor.Png when content.Bitmap != null: Put(png, content.Bitmap.Png); break;
+            case ClipboardFlavor.Dib when content.Bitmap != null: Put(Dib, content.Bitmap.Dib); break;
+            default: return false;
+        }
+        return true;
+    }
+
+    public bool RenderAll(ClipboardFlavor formats, WindowsContent content)
+    {
+        if (!OpenClipboard(hwnd)) return false;
+        try
+        {
+            if (!Owned) return false;
+            foreach (var format in new[] { ClipboardFlavor.Text, ClipboardFlavor.Png, ClipboardFlavor.Dib })
+                if ((formats & format) != 0 && !Render(format, content)) return false;
+            return true;
         }
         finally { CloseClipboard(); }
-        // Closing can synthesize more formats. Avoid consuming a subsequent copy
-        // from a different owner if it acquired the clipboard immediately afterward.
-        uint closed = Sequence;
-        return GetClipboardOwner() == hwnd ? closed : written;
+    }
+
+    public void ClearOwned()
+    {
+        if (!OpenClipboard(hwnd)) return;
+        try { if (Owned) EmptyClipboard(); }
+        finally { CloseClipboard(); }
     }
 
     private static void Put(uint format, byte[] bytes)

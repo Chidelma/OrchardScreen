@@ -7,9 +7,9 @@ namespace OrchardScreen.Cli;
 
 internal static class Program
 {
-    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-clipboard | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
+    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-promise | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
 
-    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbeClipboard, int Watch,
+    private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbePromise, int Watch,
         int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop)
     {
         internal static Arguments Parse(string[] args)
@@ -19,7 +19,7 @@ internal static class Program
             Messages.Mode initial = new(1920, 1080, 1920, 1080);
             Messages.Mode? resize = null;
             uint rotations = 0;
-            bool reuseOffer = false;
+            bool reuseOffer = false, promise = false;
             System.Net.IPAddress? local = null;
             string? dump = null;
             string? user = null;
@@ -27,7 +27,7 @@ internal static class Program
             bool? encryptedPointer = null;
             (int X, int Y)? dropAt = null, enterAt = null;
             string output = "out/frame.png";
-            bool trace = false, challengeOnly = false, probeInput = false, probeClipboard = false, push = false, rgb565 = false, full = false;
+            bool trace = false, challengeOnly = false, probeInput = false, push = false, rgb565 = false, full = false;
             int[]? encodings = null;
             for (int i = 1; i < args.Length; i++)
             {
@@ -35,8 +35,8 @@ internal static class Program
                 string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {option}.");
                 switch (option)
                 {
+                    case "--probe-promise": promise = true; break;
                     case "--probe-input": probeInput = true; break;
-                    case "--probe-clipboard": probeClipboard = true; break;
                     case "--probe-drop":
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                             throw new ArgumentException("--probe-drop requires a local file or directory.");
@@ -93,7 +93,7 @@ internal static class Program
             DropProbe? drop = null;
             if (dropPaths.Count != 0)
             {
-                if (challengeOnly || probeInput || probeClipboard || watch > 0 || probeMedia > 0 || local != null)
+                if (challengeOnly || probeInput || watch > 0 || probeMedia > 0 || local != null)
                     throw new ArgumentException("--probe-drop requires a full session and no other probe.");
                 if (dropAt is not { } point) throw new ArgumentException("--probe-drop requires --drop-at X,Y.");
                 foreach (var path in dropPaths)
@@ -102,15 +102,17 @@ internal static class Program
             }
             else if (dropAt.HasValue || enterAt.HasValue || encryptedPointer.HasValue)
                 throw new ArgumentException("--drop-at, --enter-at and --pointer require --probe-drop.");
+            if (promise && (challengeOnly || probeInput || drop != null || watch > 0 ||
+                probeMedia > 0 || trace || local != null || !OperatingSystem.IsMacOS() ||
+                !System.Net.IPAddress.TryParse(args[0], out var target) || !System.Net.IPAddress.IsLoopback(target)))
+                throw new ArgumentException("--probe-promise requires a macOS loopback IP and a dedicated session.");
             if (probeInput && (challengeOnly || !OperatingSystem.IsMacOS() ||
                 !System.Net.IPAddress.TryParse(args[0], out var address) || !System.Net.IPAddress.IsLoopback(address)))
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
-            if (probeClipboard && (challengeOnly || probeInput))
-                throw new ArgumentException("--probe-clipboard requires a full session and no other probe.");
-            if (watch > 0 && (challengeOnly || probeInput || probeClipboard))
+            if (watch > 0 && (challengeOnly || probeInput))
                 throw new ArgumentException("--watch requires a full session and no probe.");
             if (dump != null && probeMedia == 0) throw new ArgumentException("--dump requires --probe-media.");
-            if (probeMedia > 0 && (challengeOnly || probeInput || probeClipboard || watch > 0))
+            if (probeMedia > 0 && (challengeOnly || probeInput || watch > 0))
                 throw new ArgumentException("--probe-media requires a full session and no other probe.");
             if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
             if (resize.HasValue && watch == 0 && probeMedia == 0)
@@ -120,7 +122,7 @@ internal static class Program
             return new(new(args[0], user, port, initial.LogicalWidth, initial.LogicalHeight, trace,
                 rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0,
                 RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue),
-                output, challengeOnly, probeInput, probeClipboard, watch, probeMedia, dump,
+                output, challengeOnly, probeInput, promise, watch, probeMedia, dump,
                 new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop);
         }
 
@@ -195,14 +197,15 @@ internal static class Program
             }
             try
             {
+                if (a.ProbePromise)
+                {
+                    await new PromiseProbe(session).Run(cancel.Token);
+                    return 0;
+                }
                 await session.ConnectAsync(a.ChallengeOnly ? _ => ValueTask.FromResult<string?>(null) : Password, cancel.Token);
                 if (a.ProbeInput)
                 {
                     await InputProbe.Run(session, cancel.Token);
-                }
-                else if (a.ProbeClipboard)
-                {
-                    await ClipboardProbe.Run(session, cancel.Token);
                 }
                 else if (a.Drop is { } drop)
                 {
@@ -235,7 +238,7 @@ internal static class Program
             }
         }
         catch (OperationCanceledException e) { Console.Error.WriteLine(e.Message); return 2; }
-        catch (Exception e) when (e is IOException or InvalidDataException or SocketException or ArgumentException
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidDataException or SocketException or ArgumentException
             or CryptographicException or OverflowException or UnauthorizedAccessException or ObjectDisposedException)
         {
             Console.Error.WriteLine(e.Message);

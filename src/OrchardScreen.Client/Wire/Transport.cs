@@ -129,14 +129,15 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     }
 
     internal async ValueTask Send(string name, byte[] body, CancellationToken ct,
-        (string Name, byte[] Body)? next = null)
+        (string Name, byte[] Body)? next = null, bool finishWrite = false)
     {
         await writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
             if (next is { } second) await WriteBatch([body, second.Body], ct).ConfigureAwait(false);
-            else await WriteRecord(body, ct).ConfigureAwait(false);
+            // Clipboard deadlines can abandon the lock wait. A partial record would close the session.
+            else await WriteRecord(body, finishWrite ? CancellationToken.None : ct).ConfigureAwait(false);
         }
         finally { writer.Release(); }
         trace?.Invoke($"C→S {name} length={body.Length}");
@@ -167,13 +168,14 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     }
 
     /// <summary>Send each body as its own record, all in one network write.</summary>
-    internal async ValueTask SendBatch(string name, IReadOnlyList<byte[]> bodies, CancellationToken ct)
+    internal async ValueTask SendBatch(string name, IReadOnlyList<byte[]> bodies, CancellationToken ct, bool finishWrite = false, Action? beginWrite = null)
     {
         await writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
-            await WriteBatch(bodies, ct).ConfigureAwait(false);
+            beginWrite?.Invoke();
+            await WriteBatch(bodies, finishWrite ? CancellationToken.None : ct).ConfigureAwait(false);
         }
         finally { writer.Release(); }
         trace?.Invoke($"C→S {name} x{bodies.Count}");

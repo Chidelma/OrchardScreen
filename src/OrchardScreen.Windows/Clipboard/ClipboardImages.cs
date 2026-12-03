@@ -15,9 +15,9 @@ internal static class ClipboardImages
         try
         {
             bool png = image.Type == PasteboardTypes.Png;
-            var pixels = await Decode(image.Data, png ? BitmapDecoder.PngDecoderId : BitmapDecoder.TiffDecoderId);
+            var pixels = await Decode(image.Data, png ? BitmapDecoder.PngDecoderId : BitmapDecoder.TiffDecoderId).ConfigureAwait(false);
             if (pixels == null) return null;
-            byte[] encoded = png ? image.Data : await EncodePng(pixels);
+            byte[] encoded = png ? image.Data : await EncodePng(pixels).ConfigureAwait(false);
             // Only the encoded PNG counts toward the limit. No DIB is needed for a rejected item.
             byte[] dib = encoded.Length > ClipboardFormats.PngLimit ? [] :
                 PackedDib.FromBgra((int)pixels.Width, (int)pixels.Height, pixels.Bgra);
@@ -32,8 +32,8 @@ internal static class ClipboardImages
         {
             var bmp = PackedDib.AsBmp(dib);
             if (bmp == null) return null;
-            var pixels = await Decode(bmp, BitmapDecoder.BmpDecoderId);
-            return pixels == null ? null : await EncodePng(pixels);
+            var pixels = await Decode(bmp, BitmapDecoder.BmpDecoderId).ConfigureAwait(false);
+            return pixels == null ? null : await EncodePng(pixels).ConfigureAwait(false);
         }
         catch (Exception ex) when (BadImage(ex)) { return null; }
     }
@@ -45,11 +45,11 @@ internal static class ClipboardImages
     {
         using var memory = new MemoryStream(data, writable: false);
         using var stream = memory.AsRandomAccessStream();
-        var decoder = await BitmapDecoder.CreateAsync(codec, stream);
+        var decoder = await BitmapDecoder.CreateAsync(codec, stream).AsTask().ConfigureAwait(false);
         if ((ulong)decoder.PixelWidth * decoder.PixelHeight > (ulong)(Array.MaxLength - 124) / 4)
             return null;
         var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-            new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb);
+            new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask().ConfigureAwait(false);
         return new(decoder.PixelWidth, decoder.PixelHeight, pixels.DetachPixelData());
     }
 
@@ -57,10 +57,10 @@ internal static class ClipboardImages
     {
         using var memory = new MemoryStream();
         using var stream = memory.AsRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream).AsTask().ConfigureAwait(false);
         encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
             pixels.Width, pixels.Height, 96, 96, pixels.Bgra);
-        await encoder.FlushAsync();
+        await encoder.FlushAsync().AsTask().ConfigureAwait(false);
         return memory.ToArray();
     }
 }

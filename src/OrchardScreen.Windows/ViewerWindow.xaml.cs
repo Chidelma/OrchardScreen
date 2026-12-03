@@ -107,15 +107,20 @@ public sealed partial class ViewerWindow : Window
         LabelsItem.IsChecked = settings.Modifiers == ModifierLayout.Labels;
         PositionalItem.IsChecked = !LabelsItem.IsChecked;
 
-        clipboard = new(NativeWindow.Handle(this)) { Enabled = settings.SyncClipboard };
+        var noticeQueue = DispatcherQueue;
+        clipboard = new(settings.SyncClipboard, text => noticeQueue.TryEnqueue(() =>
+        {
+            if (!closed) ShowNotice(text, seconds: 4);
+        }), value =>
+        {
+            ClipboardItem.IsChecked = value;
+            SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = value });
+        });
         ClipboardItem.IsChecked = settings.SyncClipboard;
-        clipboard.Notice += text => ShowNotice(text, seconds: 4);
-        // Windows → Mac when the window comes forward, Mac → Windows when it goes back.
         Activated += (_, e) =>
         {
             active = e.WindowActivationState != WindowActivationState.Deactivated;
-            if (!active) clipboard.Deactivated();
-            else
+            if (active)
             {
                 clipboard.Activated();
                 // A notice raised while the window was in the background starts counting now.
@@ -271,14 +276,15 @@ public sealed partial class ViewerWindow : Window
     {
         try
         {
-            using var listener = clipboard;
+            await using var listener = clipboard;
             AppWindow.Changed -= OnAppWindowChanged;
             Remote.ViewportChanged -= ScheduleResize;
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
             transferTimer.Stop();
-            await connection.DisposeAsync();
+            try { await clipboard.SettleAsync(); }
+            finally { await connection.DisposeAsync(); }
         }
         finally { ((App)Application.Current).ViewerClosed(this); }
     }
@@ -523,10 +529,14 @@ public sealed partial class ViewerWindow : Window
         SettingsStore.Save(SettingsStore.Load() with { Scale = Remote.ScaleMode });
     }
 
-    private void OnSyncClipboard(object sender, RoutedEventArgs e)
+    private async void OnSyncClipboard(object sender, RoutedEventArgs e)
     {
-        clipboard.Enabled = ClipboardItem.IsChecked;
-        SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = clipboard.Enabled });
+        bool enabled = ClipboardItem.IsChecked;
+        if (enabled) ClipboardItem.IsChecked = false; // The preference callback checks it after selector=1 succeeds.
+        ClipboardItem.IsEnabled = false;
+        try { await clipboard.SetEnabledAsync(enabled); }
+        catch (Exception error) { if (!closed) ShowNotice(error.Message, seconds: 4); }
+        finally { ClipboardItem.IsEnabled = true; }
     }
 
     private void OnKeys(object sender, RoutedEventArgs e)

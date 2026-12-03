@@ -19,7 +19,7 @@ internal static class Png
         finally { File.Delete(temporary); }
     }
 
-    private static void Write(Stream output, Framebuffer frame)
+    internal static void Write(Stream output, Framebuffer frame)
     {
         output.Write([137, 80, 78, 71, 13, 10, 26, 10]);
         byte[] header = new byte[13];

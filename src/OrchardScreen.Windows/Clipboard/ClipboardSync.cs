@@ -1,70 +1,170 @@
-using System.ComponentModel;
-using System.Runtime.InteropServices;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Clipboard;
 
 namespace OrchardScreen.Windows.Clipboard;
 
-// Construct, call and dispose on the viewer's UI thread.
-internal sealed class ClipboardSync : IDisposable
+internal sealed class ClipboardSync : IAsyncDisposable
 {
-    private const uint ClipboardUpdate = 0x031d;
-    private const nuint SubclassId = 0x434c4950; // CLIP
-    private readonly nint window;
-    private readonly ClipboardState state;
-    private readonly SubclassProc subclass;
-    private bool disposed;
+    private readonly ClipboardThread thread;
+    private readonly Action<string> notice;
+    private ClipboardState state = null!;
+    private WindowsClipboard windows = null!;
+    private Binding? binding;
+    private SuspendNotification? power;
+    private readonly ClipboardPreference preference;
 
-    public ClipboardSync(nint hwnd)
+    // notify posts to the viewer's DispatcherQueue. Neither notices nor rendering wait for the UI.
+    internal ClipboardSync(bool enabled, Action<string> notify, Action<bool> updateMenu)
     {
-        window = hwnd;
-        state = new(new WindowsClipboard(hwnd), ClipboardImages.FromMacAsync);
-        subclass = WindowProc;
-        if (!SetWindowSubclass(hwnd, subclass, SubclassId, 0)) throw new Win32Exception();
-        if (!AddClipboardFormatListener(hwnd))
+        preference = new(enabled, updateMenu);
+        notice = notify;
+        thread = new ClipboardThread(hwnd =>
         {
-            var error = new Win32Exception();
-            RemoveWindowSubclass(hwnd, subclass, SubclassId);
-            throw error;
+            windows = new(hwnd);
+            state = new(windows, ClipboardImages.FromMacAsync, Post);
+            state.Notice += notify;
+        }, Dispatch);
+        Post(() => power = new SuspendNotification(OnSuspend));
+    }
+
+    private void OnSuspend()
+    {
+        // This is the power manager's thread. The STA owns the clipboard; the UI owns neither wait.
+        if (Volatile.Read(ref binding) == null) return;
+        try { state.SuspendAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+        catch (Exception error) { notice($"Clipboard: {error.Message}"); }
+    }
+
+    private void Dispatch(uint message, uint format)
+    {
+        try
+        {
+            switch (message)
+            {
+                case ClipboardThread.ClipboardUpdate: state.WindowsChanged(); break;
+                case ClipboardThread.RenderFormat: state.Render(windows.Flavor(format)); break;
+                case ClipboardThread.RenderAllFormats: state.RenderAll(); break;
+                case ClipboardThread.DestroyClipboard: state.OwnershipLost(); break;
+            }
+        }
+        catch (Exception e) { notice($"Clipboard: {e.Message}"); }
+    }
+
+    private async void Post(Action work)
+    {
+        try { await thread.Invoke(work).ConfigureAwait(false); }
+        catch (ObjectDisposedException) { }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { notice($"Clipboard: {e.Message}"); }
+    }
+
+    public async void Attach(RfbSession session)
+    {
+        Detach();
+        var owner = new Binding(session);
+        Volatile.Write(ref binding, owner);
+        owner.Changed = () => Post(() => { if (Volatile.Read(ref binding) == owner) state.MacChanged(); });
+        session.ClipboardChanged += owner.Changed;
+        var permit = preference.Token;
+        bool sync = preference.Enabled, monitorFailed = false;
+        try
+        {
+            await thread.Invoke(() =>
+            {
+                if (Volatile.Read(ref binding) != owner) return;
+                try { state.Attach(owner, sync, owner.Disconnected.Token, permit); }
+                catch { monitorFailed = !state.Enabled; throw; }
+            });
+        }
+        catch (Exception error)
+        {
+            if (binding != owner || permit.IsCancellationRequested) return;
+            if (monitorFailed) preference.EnableFailed(permit);
+            notice($"Clipboard: {error.Message}");
         }
     }
 
-    public bool Enabled { get => state.Enabled; set => state.Enabled = value; }
-    public void Attach(RfbSession session)
+    public void Detach()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        state.Attach(new MacClipboard(session));
-    }
-    public void Detach() => state.Detach();
-    public void Activated() => state.Activated();
-    public void Deactivated() => state.Deactivated();
-    public event Action<string>? Notice { add => state.Notice += value; remove => state.Notice -= value; }
-
-    private nint WindowProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data)
-    {
-        if (msg == ClipboardUpdate) state.ClipboardUpdated();
-        return DefSubclassProc(hwnd, msg, wp, lp);
+        var old = Interlocked.Exchange(ref binding, null);
+        if (old == null) return;
+        old.Session.ClipboardChanged -= old.Changed;
+        old.Disconnected.Cancel();
+        Post(() => { state.Detach(); old.Disconnected.Dispose(); });
     }
 
-    public void Dispose()
+    // A source app can list text before it can be read and send no later update. Going to the
+    // viewer to paste on the Mac reads that copy again; a copy already handled returns at once.
+    public void Activated() => Post(() => state.WindowsChanged());
+
+    public Task SetEnabledAsync(bool value) => preference.SetAsync(value,
+        token => thread.Invoke(() => state.Enable(token)), SettleAsync);
+
+    public async Task SettleAsync()
     {
-        if (disposed) return;
-        disposed = true;
+        preference.StopPublishing();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = deadline.Token;
+        try { await thread.Invoke(() => state.Settle(ct)).WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
         Detach();
-        RemoveClipboardFormatListener(window);
-        RemoveWindowSubclass(window, subclass, SubclassId);
+        try { await thread.Invoke(() => power?.Dispose()).ConfigureAwait(false); }
+        finally { await thread.Stop().ConfigureAwait(false); }
     }
 
-    private sealed class MacClipboard(RfbSession session) : IMacClipboard
+    private sealed class Binding(RfbSession session) : IMacClipboard
     {
-        public Task<IReadOnlyList<PasteboardItem>> FetchAsync() => session.FetchClipboardAsync();
-        public ValueTask SendAsync(IReadOnlyList<PasteboardItem> items) => session.SendClipboardAsync(items);
+        internal RfbSession Session => session;
+        internal Action? Changed;
+        internal readonly CancellationTokenSource Disconnected = new();
+        public Task Monitor(bool enabled, CancellationToken ct) => session.SetAutoPasteboardAsync(enabled, ct).AsTask();
+        public Task<ClipboardMessage> Fetch(bool formats, CancellationToken ct) => formats ?
+            session.RequestClipboardFormatsAsync(ct) : session.RequestClipboardDataAsync(ct);
+        public Task Declare(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct) => session.DeclareClipboardAsync(formats, demand, ct).AsTask();
+        public Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct) => session.PublishClipboardAsync(flavors, resumeMonitoring, ct).AsTask();
+        public Task Revoke(CancellationToken ct) => session.RevokeClipboardAsync(ct).AsTask();
+    }
+}
+
+// Owned by the UI. Revoking this token also stops publications already queued on the STA.
+internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu)
+{
+    private CancellationTokenSource? permit = enabled ? new() : null;
+    internal bool Enabled { get; private set; } = enabled;
+    internal CancellationToken Token => permit?.Token ?? new CancellationToken(true);
+
+    internal void StopPublishing()
+    {
+        permit?.Cancel();
+        permit?.Dispose();
+        permit = null;
     }
 
-    private delegate nint SubclassProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data);
-    [DllImport("comctl32")] private static extern bool SetWindowSubclass(nint hwnd, SubclassProc proc, nuint id, nuint data);
-    [DllImport("comctl32")] private static extern bool RemoveWindowSubclass(nint hwnd, SubclassProc proc, nuint id);
-    [DllImport("comctl32")] private static extern nint DefSubclassProc(nint hwnd, uint msg, nuint wp, nint lp);
-    [DllImport("user32", SetLastError = true)] private static extern bool AddClipboardFormatListener(nint hwnd);
-    [DllImport("user32")] private static extern bool RemoveClipboardFormatListener(nint hwnd);
+    internal void EnableFailed(CancellationToken token)
+    {
+        if (token != Token) return;
+        StopPublishing();
+        updateMenu(Enabled = false);
+    }
+
+    internal async Task SetAsync(bool value, Func<CancellationToken, Task> enable, Func<Task> settle)
+    {
+        if (Enabled == value) return;
+        if (!value)
+        {
+            StopPublishing();
+            updateMenu(Enabled = false);
+            await settle();
+            return;
+        }
+        permit = new();
+        var token = Token;
+        try { await enable(token); }
+        catch { EnableFailed(token); throw; }
+        if (token == Token) updateMenu(Enabled = true);
+    }
 }

@@ -40,7 +40,7 @@ public class MediaNegotiationTests
             byte[] init = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000");
             byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
             await stream.WriteAsync((byte[])[.. init, .. rekeyHeader, .. rekey], ct);
-            Assert.Equal((byte[])[.. Messages.Encryption1, .. Messages.Encryption2], await Type33Server.Read(stream, 20, ct));
+            Assert.Equal((byte[])[.. Messages.ViewerInfo(), .. Messages.Encryption1, .. Messages.Encryption2], await Type33Server.Read(stream, 86, ct));
             records = new RecordLayer(wrap);
             records.Install(rekey);
             await connecting;

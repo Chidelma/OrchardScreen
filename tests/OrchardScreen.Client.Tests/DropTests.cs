@@ -21,7 +21,7 @@ public class DropTests
         Assert.Equal((uint)archive.Length, Wire.U32(message, 8));
         Assert.Equal((uint)(message.Length - 16), Wire.U32(message, 12));
         Assert.Equal(2u, Wire.U32(archive));
-        var decoded = Pasteboard.Decode(message[1..16], message[16..]);
+        var decoded = Pasteboard.Decode(message[1..16], message[16..]).Items.Single();
         Assert.Equal(2, decoded.Count);
         for (int i = 0; i < flavors.Length; i++)
         {
@@ -161,7 +161,7 @@ public class DropTests
         await stream.WriteAsync((byte[])[..bootstrap, ..rekey], ct);
         await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 2, LogicalHeight: 2, RenderWidth: 4, RenderHeight: 4));
         await session.Initialize(new Transport(client.GetStream(), null), new RecordLayer(new byte[16]), ct);
-        await stream.ReadExactlyAsync(new byte[21], ct);
+        await stream.ReadExactlyAsync(new byte[87], ct);
         async Task<byte[]> Next()
         {
             byte[] prefix = await Type33Server.Read(stream, 2, ct);
@@ -203,7 +203,7 @@ public class DropTests
             Assert.NotEqual(0u, dragId);
             if (folder == null)
             {
-                var flavor = Assert.Single(Pasteboard.Decode(start[1..16], start[16..]));
+                var flavor = Assert.Single(Pasteboard.Decode(start[1..16], start[16..]).Items.Single());
                 Assert.Equal("file:///OrchardScreen/0/" + Uri.EscapeDataString(Path.GetFileName(path)),
                     System.Text.Encoding.UTF8.GetString(flavor.Data));
                 Assert.Equal(("com.apple.ostype", "furl"), Assert.Single(flavor.Tags));
