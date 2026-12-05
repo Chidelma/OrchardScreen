@@ -66,7 +66,7 @@ dotnet build src/OrchardScreen.Windows
 dotnet test --project tests/OrchardScreen.Windows.Tests
 ```
 
-Protocol & internals ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md)): [Media negotiation](docs/media-negotiation.md) · [Video pipeline](docs/video-pipeline.md) · [Remote scrolling](docs/scroll-input.md) · [Connection metrics](docs/connection-metrics.md) · [Contributing](CONTRIBUTING.md).
+Protocol: [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md).
 
 ## License
 
