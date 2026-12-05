@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+Gets HEVC video back automatically after packet loss.
+
 - **Video**: When packet loss ends HEVC video, the viewer no longer stays on slower framebuffer updates until you reconnect. It retries HEVC video and audio on the same connection after 15 seconds, then less often, up to every 5 minutes. A retry that fails can pause the picture for a few seconds before framebuffer updates continue.
 
 ## [0.2.0] - 2026-12-03
