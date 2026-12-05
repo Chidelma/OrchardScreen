@@ -1,9 +1,43 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using OrchardScreen.Client;
+using OrchardScreen.Client.Tests;
 using OrchardScreen.Windows.Audio;
 
 namespace OrchardScreen.Windows.Tests;
 
 public class AacEldDecoderTests
 {
+    [Fact(Timeout = 5000)]
+    public async Task SessionAudioWritesDecodedPcmFromTwoSuccessiveStreams()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var session = new RfbSession(new("fixture", "fixture"));
+        var pcm = Channel.CreateUnbounded<(int Length, int Rate, int Channels)>();
+        await using var audio = new SessionAudio(session, Assert.Fail, null, (samples, rate, channels) =>
+        {
+            pcm.Writer.TryWrite((samples.Length, rate, channels));
+            return Stopwatch.GetTimestamp();
+        });
+        using var file = typeof(AacEldDecoderTests).Assembly.GetManifestResourceStream("OrchardScreen.Windows.Tests.Data.eld-stereo.bin")!;
+        using var input = new BinaryReader(file);
+        byte[] packet = input.ReadBytes(input.ReadUInt16());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        for (int i = 0; i < 2; i++)
+        {
+            using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+            byte[] key = media.CreateOffer()[0x52..0x80];
+            audio.OnMedia(media);
+            audio.OnMedia(media);
+            media.Answered(Stopwatch.GetTimestamp());
+            await peer.SendAsync(SrtpSender.Protect(key, 1, 0, 42, packet, payloadType: 101), media.LocalAudioEndPoint, ct);
+            Assert.Equal((960, 48000, 2), await pcm.Reader.ReadAsync(ct));
+            media.Stop("fixture fallback", MediaEndReason.RecoveryTimeout);
+        }
+    }
+
     [Fact]
     public void DecodesRawStereoEldPacketsWithTheOriginalTonesOnTheirOwnChannels()
     {

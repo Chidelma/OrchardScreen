@@ -78,6 +78,20 @@ public class MediaNegotiationTests
 
         public Task Media(byte[] payload) => Update(0x3f2, payload);
 
+        public async Task Layout()
+        {
+            await Update(0x451, [0, 5, 0, 2, 0, 1, 0, 2, 0, 1]);
+            Assert.Equal(Messages.AutoUpdate(2, 1), await Next());
+            Assert.Equal(Messages.FrameRequest(2, 1), await Next());
+        }
+
+        public async Task Fallback()
+        {
+            Assert.Equal(Messages.SetEncodings(Messages.Encodings), await Next());
+            Assert.Equal(Messages.AutoUpdate(2, 1), await Next());
+            Assert.Equal(Messages.FrameRequest(2, 1), await Next());
+        }
+
         public async Task AssertNoQueuedRequests()
         {
             // A distinguishable record delimits the loopback peer's replies without a timeout.
@@ -201,6 +215,7 @@ public class MediaNegotiationTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Layout();
         await fixture.Media(Announcement());
         Assert.Equal(0x1c, (await fixture.Next())[0]);
         await fixture.Media(Answer);
@@ -216,6 +231,7 @@ public class MediaNegotiationTests
         Assert.Equal(Messages.FrameRequest(4, 2), await fixture.Next());
         Assert.Equal(0x1c, (await fixture.Next())[0]);
         Assert.True(media.ReofferPending);
+        Assert.False(await session.RetryMediaAsync(ct));
         await fixture.AssertNoQueuedRequests();
         if (timeout)
         {
@@ -251,6 +267,138 @@ public class MediaNegotiationTests
         Assert.Equal(0x1c, (await fixture.Next())[0]);
         await fixture.Media(Answer);
         Assert.Equal(2, media.VideoGeneration);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task RetryUsesFirstPortsAndFreshVideoAndAudioKeys()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        byte[] first = await fixture.Next();
+        var old = session.Media!;
+        var audioPort = old.LocalAudioEndPoint;
+        var videoPort = old.LocalVideoEndPoint;
+        await fixture.Media(Answer);
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        await peer.SendAsync(SrtpSender.Protect(VideoKey(first), 1, 0, 20, [0x28, 1, 0, 7, 1], true), videoPort, ct);
+        Assert.Equal(7, (await old.Video.ReadAsync(ct)).Don);
+        old.RequestVideoRecovery(0);
+        await fixture.Fallback();
+        Assert.Equal(MediaEndReason.RecoveryTimeout, old.EndReason);
+
+        await session.SetDisplaySizeAsync(2, 1, 2, 1, ct);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        Assert.False(await session.RetryMediaAsync(ct));
+        await fixture.Layout();
+        var calls = await Task.WhenAll(Task.Run(() => session.RetryMediaAsync(ct), ct),
+            Task.Run(() => session.RetryMediaAsync(ct), ct));
+        Assert.Single(calls, started => started);
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        byte[] retry = await fixture.Next();
+        Assert.Equal(0x1c, retry[0]);
+        Assert.True(old.IsDisposed);
+        var current = session.Media!;
+        Assert.NotSame(old, current);
+        Assert.False(await session.RetryMediaAsync(ct));
+        // Deliver an already-dispatched failure callback after the replacement has started.
+        await session.ResumeFramebuffer(old);
+        Assert.Equal(audioPort, current.LocalAudioEndPoint);
+        Assert.Equal(videoPort, current.LocalVideoEndPoint);
+        static byte[] VideoKey(byte[] offer) => offer.AsSpan(0x80 + Wire.U16(offer, 10) + 46, 46).ToArray();
+        static byte[] AudioKey(byte[] offer) => offer[0x52..0x80];
+        Assert.NotEqual(VideoKey(first), VideoKey(retry));
+        Assert.NotEqual(AudioKey(first), AudioKey(retry));
+        await fixture.Media(Answer);
+        await peer.SendAsync(SrtpSender.Protect(VideoKey(retry), 1, 0, 20, [0x28, 1, 0, 8, 1], true), videoPort, ct);
+        await peer.SendAsync(SrtpSender.Protect(AudioKey(retry), 1, 0, 42, [17], payloadType: 101), audioPort, ct);
+        Assert.Equal(8, (await current.Video.ReadAsync(ct)).Don);
+        Assert.Equal(new byte[] { 17 }, (await current.Audio.ReadAsync(ct)).Payload.ToArray());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task InitialAndQueuedResizeEachNeedTheirOwnLayoutBeforeRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback();
+        await session.SetDisplaySizeAsync(2, 1, 2, 1, ct);
+        await fixture.Next();
+        await fixture.Layout();
+        Assert.False(await session.RetryMediaAsync(ct));
+        await fixture.Layout();
+        Assert.True(await session.RetryMediaAsync(ct));
+    }
+
+    [Theory(Timeout = 9000)]
+    [InlineData(false, false, MediaEndReason.NegotiationTimeout, 3.0)]
+    [InlineData(true, false, MediaEndReason.FirstPictureTimeout, 3.5)]
+    [InlineData(true, true, MediaEndReason.RecoveryTimeout, 3.5)]
+    public async Task RetryDeadlineWithdrawsMediaAndRearmsFramebuffer(bool answer, bool partialCanvas,
+        MediaEndReason reason, double seconds)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        var session = fixture.Session;
+        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback();
+        session.MediaStarted += media => media.RequireInitialVideoCanvas();
+        long started = Stopwatch.GetTimestamp();
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        byte[] offer = await fixture.Next();
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        if (answer)
+        {
+            started = Stopwatch.GetTimestamp();
+            await fixture.Media(Answer);
+        }
+        if (partialCanvas)
+        {
+            var media = session.Media!;
+            byte[] key = offer.AsSpan(0x80 + Wire.U16(offer, 10) + 46, 46).ToArray();
+            await peer.SendAsync(SrtpSender.Protect(key, 1, 0, 20, [0x28, 1, 0, 8, 1], true), media.LocalVideoEndPoint, ct);
+            await media.Video.ReadAsync(ct);
+            Assert.True(session.IsMediaBusy);
+            // Start a recovery late enough that its normal three seconds would exceed the startup budget.
+            await Task.Delay(1500, ct);
+            media.RequestVideoRecovery(0);
+        }
+        await fixture.Fallback();
+        Assert.InRange(Stopwatch.GetElapsedTime(started).TotalSeconds, seconds - 0.1, seconds + 0.75);
+        Assert.Equal(reason, session.Media!.EndReason);
+        await fixture.Rectangle(0, 2, 1, new byte[8]);
+        Assert.True(session.Framebuffer.IsComplete);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryRequiresUsableAnnouncedPortsAndAnOpenConnection(bool occupied)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Layout();
+        using var held = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        byte[] ports = Announcement();
+        Wire.Put16(ports, 8, occupied ? ((IPEndPoint)held.Client.LocalEndPoint!).Port : 0);
+        await fixture.Media(ports);
+        Assert.Equal(occupied ? MediaEndReason.BindFailed : MediaEndReason.NoPorts, fixture.Session.Media!.EndReason);
+        await fixture.Fallback();
+        Assert.False(await fixture.Session.RetryMediaAsync(ct));
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Session.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => fixture.Session.RetryMediaAsync(ct));
     }
 
     [Fact(Timeout = 5000)]

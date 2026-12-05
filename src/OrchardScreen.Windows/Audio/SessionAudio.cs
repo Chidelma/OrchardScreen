@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 
@@ -8,10 +9,11 @@ internal sealed class SessionAudio : IAsyncDisposable
 {
     private readonly RfbSession session;
     private readonly CancellationTokenSource stop = new();
-    private readonly TaskCompletionSource<MediaSession> announced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Channel<MediaSession> announced = Channel.CreateUnbounded<MediaSession>();
     private readonly Task worker;
 
     private readonly MetricsRecorder? metrics;
+    private readonly Func<short[], int, int, long> write;
     private readonly Lock playbackLock = new();
     private readonly PlaybackHistory history = new();
     private WasapiPlayback? output;
@@ -20,36 +22,50 @@ internal sealed class SessionAudio : IAsyncDisposable
     private bool lowLatency;
     private string? unavailableReason;
 
-    internal SessionAudio(RfbSession session, Action<string> report, MetricsRecorder? metrics)
+    internal SessionAudio(RfbSession session, Action<string> report, MetricsRecorder? metrics,
+        Func<short[], int, int, long>? write = null)
     {
         this.session = session;
         this.metrics = metrics;
+        this.write = write ?? WriteSamples;
         metrics?.SetAudioPlaybackSource(TakeSnapshot);
-        session.MediaStarted += OnMedia;
-        if (session.Media is { } media) OnMedia(media);
+        lock (playbackLock)
+        {
+            session.MediaStarted += OnMedia;
+            if (session.Media is { } media) OnMedia(media);
+        }
         worker = Task.Run(() => Play(report));
     }
 
-    private void OnMedia(MediaSession media) => announced.TrySetResult(media);
+    internal void OnMedia(MediaSession media)
+    {
+        lock (playbackLock) announced.Writer.TryWrite(media);
+    }
 
     private async Task Play(Action<string> report)
     {
         try
         {
-            var media = await announced.Task.WaitAsync(stop.Token).ConfigureAwait(false);
-            await PlayStream(media).ConfigureAwait(false);
+            MediaSession? previous = null;
+            await foreach (var media in announced.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
+            {
+                if (stop.IsCancellationRequested) return;
+                if (media == previous) continue;
+                previous = media;
+                try { await PlayStream(media).ConfigureAwait(false); }
+                catch (Exception error)
+                {
+                    if (!stop.IsCancellationRequested) report($"Mac audio stopped: {error.Message}");
+                }
+            }
         }
-        catch (Exception error)
-        {
-            if (!stop.IsCancellationRequested) report($"Mac audio stopped: {error.Message}");
-        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
     private async Task PlayStream(MediaSession media)
     {
         AacEldDecoder? decoder = null;
         uint source = 0;
-        (int Rate, int Channels) format = default;
         try
         {
             await foreach (var packet in media.Audio.ReadAllAsync(stop.Token).ConfigureAwait(false))
@@ -67,22 +83,7 @@ internal sealed class SessionAudio : IAsyncDisposable
                     metrics?.RecordAudioDecodeFailed(packet.Arrived, packet.Released);
                     continue;
                 }
-                var next = (decoder.SampleRate, decoder.Channels);
-                if (output is null || format != next)
-                {
-                    RetireOutput();
-                    var opened = new WasapiPlayback(next.SampleRate, next.Channels, metrics is not null);
-                    lock (playbackLock)
-                    {
-                        output = opened;
-                        buffer = opened.Buffer;
-                        latency = opened.DeviceLatencyMs;
-                        lowLatency = opened.LowLatency;
-                        unavailableReason = opened.LowLatencyUnavailableReason;
-                    }
-                    format = next;
-                }
-                long written = output.Write(samples);
+                long written = write(samples, decoder.SampleRate, decoder.Channels);
                 metrics?.RecordAudioPacketWritten(packet.Arrived, packet.Released, written);
             }
         }
@@ -91,6 +92,24 @@ internal sealed class SessionAudio : IAsyncDisposable
             try { RetireOutput(); }
             finally { decoder?.Dispose(); }
         }
+    }
+
+    private long WriteSamples(short[] samples, int rate, int channels)
+    {
+        if (output is null || output.Buffer.WaveFormat.SampleRate != rate || output.Buffer.WaveFormat.Channels != channels)
+        {
+            RetireOutput();
+            var opened = new WasapiPlayback(rate, channels, metrics is not null);
+            lock (playbackLock)
+            {
+                output = opened;
+                buffer = opened.Buffer;
+                latency = opened.DeviceLatencyMs;
+                lowLatency = opened.LowLatency;
+                unavailableReason = opened.LowLatencyUnavailableReason;
+            }
+        }
+        return output.Write(samples);
     }
 
     private AudioPlaybackSnapshot? TakeSnapshot()
@@ -119,6 +138,7 @@ internal sealed class SessionAudio : IAsyncDisposable
     {
         session.MediaStarted -= OnMedia;
         stop.Cancel();
+        announced.Writer.TryComplete();
     }
 
     public async ValueTask DisposeAsync()

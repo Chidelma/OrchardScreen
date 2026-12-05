@@ -54,7 +54,10 @@ public sealed class MediaSession : IDisposable
     private volatile bool disposed;
     private MediaEndReason? endReason;
 
-    private readonly HevcVideoReceiver pictures = new();
+    private readonly HevcVideoReceiver pictures;
+    private readonly TaskCompletionSource? retryStartup;
+    internal Task? RetryStartup => retryStartup?.Task;
+    private readonly TimeSpan initialAnswerTimeout;
     private long videoPackets, authFailures;
 
     public MediaState State => state;
@@ -106,8 +109,13 @@ public sealed class MediaSession : IDisposable
         set { lock (lifecycle) videoPacketTap = value; }
     }
 
-    private MediaSession(Socket? audioSocket) =>
+    private MediaSession(Socket? audioSocket, bool retry = false)
+    {
+        pictures = new(retry);
+        initialAnswerTimeout = retry ? TimeSpan.FromSeconds(3) : AnswerTimeout;
+        if (retry) retryStartup = new(TaskCreationOptions.RunContinuationsAsynchronously);
         audio = new(audioSocket, lifecycle, statsLock, () => !disposed && state == MediaState.Active);
+    }
 
     internal MediaSession(MediaState terminal, MediaEndReason reason) : this(null)
     {
@@ -117,12 +125,12 @@ public sealed class MediaSession : IDisposable
         audio.Complete();
     }
 
-    internal MediaSession(IPAddress local, int audioPort, int videoPort, Func<long?>? pendingDisplayRequest = null)
+    internal MediaSession(IPAddress local, int audioPort, int videoPort, Func<long?>? pendingDisplayRequest = null, bool retry = false)
         : this(AudioMediaReceiver.Bind(new(local.IsIPv4MappedToIPv6 ? local.MapToIPv4() : local, audioPort)),
-            videoPort, pendingDisplayRequest) { }
+            videoPort, pendingDisplayRequest, retry) { }
 
     // Takes ownership of the bound socket, including when binding the video port fails.
-    internal MediaSession(Socket audioSocket, int videoPort, Func<long?>? pendingDisplayRequest = null) : this(audioSocket)
+    internal MediaSession(Socket audioSocket, int videoPort, Func<long?>? pendingDisplayRequest = null, bool retry = false) : this(audioSocket, retry)
     {
         this.pendingDisplayRequest = pendingDisplayRequest;
         try { videoSocket = BindUdp(new(LocalAudioEndPoint.Address, videoPort), VideoReceiveTimeoutMs); }
@@ -266,19 +274,21 @@ public sealed class MediaSession : IDisposable
         {
             while (!disposed && (state == MediaState.Negotiating || state == MediaState.Active && reofferPending))
             {
-                if (offerSentAt is not long sent)
-                {
-                    Monitor.Wait(lifecycle);
-                    continue;
-                }
-                var remaining = AnswerTimeout - Stopwatch.GetElapsedTime(sent);
+                // The reader can answer the first offer and start a re-offer before this thread wakes.
+                var timeout = reofferPending ? AnswerTimeout : initialAnswerTimeout;
+                long now = Stopwatch.GetTimestamp();
+                TimeSpan? remaining = offerSentAt is long sent ? timeout - Stopwatch.GetElapsedTime(sent, now) : null;
+                // Even an unsolicited layout/re-offer during retry startup shares the first canvas deadline.
+                lock (statsLock)
+                    if (pictures.RetryCanvasRemaining(now) is { } canvas && (remaining is null || canvas < remaining))
+                        remaining = canvas;
                 if (remaining <= TimeSpan.Zero) break;
-                Monitor.Wait(lifecycle, remaining);
+                Monitor.Wait(lifecycle, remaining ?? Timeout.InfiniteTimeSpan);
             }
             if (disposed || state != MediaState.Negotiating && !reofferPending)
                 return !disposed && state == MediaState.Active;
         }
-        Fail(new IOException("The Mac sent no media answer within 10 seconds."), MediaEndReason.NegotiationTimeout, onlyNegotiating: true);
+        Fail(new IOException("The Mac sent no media answer before the negotiation deadline."), MediaEndReason.NegotiationTimeout, onlyNegotiating: true);
         return state == MediaState.Active;
     }
 
@@ -365,6 +375,8 @@ public sealed class MediaSession : IDisposable
                         }
                     }
                     result = pictures.Receive(hevc, index, now, video);
+                    if (retryStartup is { Task.IsCompleted: false } && !pictures.RetryStartupPending)
+                        retryStartup.TrySetResult();
                 }
                 if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
                 if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
@@ -383,7 +395,7 @@ public sealed class MediaSession : IDisposable
                 Fail(new IOException("HEVC recovery timed out before all visible strips decoded."),
                     MediaEndReason.RecoveryTimeout, recoveryGeneration: result.Generation);
             if (result.EndReason == MediaEndReason.FirstPictureTimeout)
-                Fail(new IOException($"No video arrived within {HevcVideoReceiver.FirstPictureDeadline.TotalSeconds:0} seconds of the media answer."),
+                Fail(new IOException("No video arrived before the first-picture deadline."),
                     MediaEndReason.FirstPictureTimeout, pictureGeneration: result.Generation);
         }
     }
@@ -406,7 +418,11 @@ public sealed class MediaSession : IDisposable
     public void ConfirmVideoCanvas(int generation)
     {
         lock (statsLock)
-            if (state == MediaState.Active) pictures.ConfirmCanvas(generation);
+        {
+            if (state != MediaState.Active || pictures.RetryCanvasRemaining(Stopwatch.GetTimestamp()) <= TimeSpan.Zero) return;
+            pictures.ConfirmCanvas(generation);
+            if (!pictures.RetryStartupPending) retryStartup?.TrySetResult();
+        }
     }
 
     // A capture-only consumer can resume its Annex B stream as soon as it consumes the new base IDR.
@@ -476,7 +492,7 @@ public sealed class MediaSession : IDisposable
             {
                 if (disposed || state == MediaState.Failed || (onlyNegotiating && state != MediaState.Negotiating && !reofferPending)) return;
                 if (pictureGeneration is int generation && pictures.Generation != generation) return;
-                if (recoveryGeneration is int gen && (pictures.Generation != gen || pictures.RecoveryStarted is null)) return;
+                if (recoveryGeneration is int gen && (pictures.Generation != gen || pictures.RecoveryStarted is null && !pictures.RetryStartupPending)) return;
                 endReason = reason;
                 state = MediaState.Failed;
                 reofferPending = false;
@@ -486,6 +502,7 @@ public sealed class MediaSession : IDisposable
             audio.Complete();
             Monitor.PulseAll(lifecycle); // Wakes a video thread still waiting for the offer to go out.
         }
+        retryStartup?.TrySetResult();
         StateChanged?.Invoke(MediaState.Failed);
     }
 
@@ -526,6 +543,7 @@ public sealed class MediaSession : IDisposable
             video.Writer.TryComplete();
             audio.Complete();
         }
+        retryStartup?.TrySetResult();
         if (ended) StateChanged?.Invoke(MediaState.Failed);
     }
 }

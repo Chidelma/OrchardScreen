@@ -7,10 +7,10 @@ namespace OrchardScreen.Cli;
 
 internal static class Program
 {
-    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-promise | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
+    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-promise | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video | --retry-media [cycles]] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
 
     private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbePromise, int Watch,
-        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop)
+        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop, int RetryCycles)
     {
         internal static Arguments Parse(string[] args)
         {
@@ -20,6 +20,7 @@ internal static class Program
             Messages.Mode? resize = null;
             uint rotations = 0;
             bool reuseOffer = false, promise = false;
+            int retryCycles = 0;
             System.Net.IPAddress? local = null;
             string? dump = null;
             string? user = null;
@@ -72,6 +73,12 @@ internal static class Program
                         if (!System.Net.IPAddress.TryParse(Value(), out local)) throw new ArgumentException("Expected --local as an IP address.");
                         break;
                     case "--dump": dump = Value(); break;
+                    case "--retry-media":
+                        retryCycles = 3;
+                        if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) &&
+                            (!int.TryParse(Value(), out retryCycles) || retryCycles < 1))
+                            throw new ArgumentException("--retry-media cycles must be positive.");
+                        break;
                     case "--out": output = Value(); break;
                     case "--user": user = Value(); break;
                     case "--port":
@@ -110,6 +117,8 @@ internal static class Program
             if (watch > 0 && (challengeOnly || probeInput))
                 throw new ArgumentException("--watch requires a full session and no probe.");
             if (dump != null && probeMedia == 0) throw new ArgumentException("--dump requires --probe-media.");
+            if (retryCycles > 0 && (probeMedia == 0 || dump != null || resize.HasValue))
+                throw new ArgumentException("--retry-media requires --probe-media without --dump or --resize.");
             if (probeMedia > 0 && (challengeOnly || probeInput || watch > 0))
                 throw new ArgumentException("--probe-media requires a full session and no other probe.");
             if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
@@ -121,7 +130,7 @@ internal static class Program
                 rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0,
                 RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue),
                 output, challengeOnly, probeInput, promise, watch, probeMedia, dump,
-                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop);
+                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop, retryCycles);
         }
 
         private static (int X, int Y) ParsePoint(string value, string option)
@@ -227,6 +236,10 @@ internal static class Program
                 {
                     await ResizeProbe.Run(session, size.RenderWidth, size.RenderHeight, size.LogicalWidth, size.LogicalHeight,
                         a.Dump, TimeSpan.FromSeconds(Math.Max(a.Watch, a.ProbeMedia)), cancel.Token);
+                }
+                else if (a.RetryCycles > 0)
+                {
+                    await MediaRetryProbe.Run(session, a.RetryCycles, TimeSpan.FromSeconds(a.ProbeMedia), cancel.Token);
                 }
                 else if (a.ProbeMedia > 0)
                 {

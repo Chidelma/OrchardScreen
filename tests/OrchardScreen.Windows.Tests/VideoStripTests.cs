@@ -18,6 +18,38 @@ public class VideoStripTests
         [(16, 128, 128), (235, 128, 128), (81, 90, 240), (145, 54, 34)];
 
     [Fact]
+    public void NewMediaReplacesGenerationZeroCanvasOnWarp()
+    {
+        RequireFFmpeg();
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var first = new MediaSession(IPAddress.Loopback, 0, 0);
+        using var second = new MediaSession(IPAddress.Loopback, 0, 0);
+        VideoCanvas? canvas = null;
+        try
+        {
+            void Upload(MediaSession media, string file, int height)
+            {
+                using var decoder = new HevcDecoder(DecoderBackend.Software);
+                var batch = new DecodedStripBatch(0, height, []);
+                try
+                {
+                    foreach (var unit in ReadStrips(file))
+                        batch.Pictures.Add(Assert.IsType<StripPicture>(VideoFeed.DecodePicture(decoder, unit, _ => { })));
+                    Assert.True(VideoCanvas.Upload(gpu, batch, ref canvas, media: media));
+                }
+                finally { foreach (var strip in batch.Pictures) strip.Picture.Dispose(); }
+            }
+            Upload(first, "strips444.h265", 60);
+            var old = canvas!.Y;
+            Upload(second, "strips444-96x32.h265", 122);
+            Assert.Equal(nint.Zero, old.NativePointer);
+            Assert.Equal((96, 122), (canvas.Width, canvas.Height));
+            Assert.Same(second, canvas.Media);
+        }
+        finally { canvas?.Dispose(); }
+    }
+
+    [Fact]
     public void FeedAcknowledgesEachDecodedPictureBeforePresentation()
     {
         RequireFFmpeg();

@@ -27,10 +27,11 @@ internal sealed class RenderLoop : IDisposable
     private bool closed;
     private int width, height, layout, dimensions;
     private (int Width, int Height) inputSize;
-    // Guarded by inbox. The feed of the media session being shown, and one that stopped and waits for
-    // the render thread to dispose it.
-    private VideoFeed? feed, endedFeed;
-    private MediaSession? video, subscribed;
+    // The render thread disposes retired feeds after it finishes using its current snapshot.
+    private VideoFeed? feed;
+    private List<VideoFeed>? endedFeeds;
+    private MediaSession? video;
+    private Action<MediaState>? stateChanged;
     private FrameSourceSelection sources; // guarded by inbox, snapshotted with pending
     private SurfaceSize surface;
     private ScaleMode mode;
@@ -90,38 +91,40 @@ internal sealed class RenderLoop : IDisposable
     {
         lock (inbox)
         {
-            if (closed || subscribed is not null || media.State is MediaState.Unavailable or MediaState.Failed) return;
-            subscribed = video = media;
+            if (closed || media != session.Media || media == video) return;
+            EndVideo();
+            if (media.State is MediaState.Unavailable or MediaState.Failed) return;
+            video = media;
             var framebuffer = session.Framebuffer;
             sources = new(framebuffer);
             feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), () => changed.Set(), metrics);
-            media.StateChanged += VideoStateChanged;
+            stateChanged = state => VideoStateChanged(media, state);
+            media.StateChanged += stateChanged;
+            changed.Set();
             // A failure raised before the subscription was missed.
             if (media.State == MediaState.Failed) EndVideo();
         }
     }
 
     // Raised on whichever thread stopped media, possibly the render thread itself.
-    private void VideoStateChanged(MediaState state)
+    private void VideoStateChanged(MediaSession source, MediaState state)
     {
         if (state != MediaState.Failed) return;
         lock (inbox)
         {
-            if (!closed && video is not null) EndVideo();
+            if (!closed && video == source) EndVideo();
         }
     }
 
     private void EndVideo()
     {
-        (endedFeed, feed, video) = (feed, null, null);
+        if (video is null) return;
+        video.StateChanged -= stateChanged;
+        (endedFeeds ??= []).Add(feed!);
+        feed = null;
+        video = null;
+        stateChanged = null;
         changed.Set();
-    }
-
-    private void StopVideo(string reason, MediaEndReason endReason)
-    {
-        MediaSession? current;
-        lock (inbox) current = video;
-        current?.Stop(reason, endReason);
     }
 
     private void Frame(FrameUpdate update)
@@ -179,7 +182,7 @@ internal sealed class RenderLoop : IDisposable
     }
 
     private readonly record struct FrameSnapshot(
-        List<DirtyBatch> Batches, FrameSourceSelection Sources, VideoFeed? Feed, VideoFeed? Ended,
+        List<DirtyBatch> Batches, FrameSourceSelection Sources, VideoFeed? Feed, List<VideoFeed>? Ended,
         SurfaceSize Surface, int Width, int Height, (int Width, int Height) Input,
         ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions);
 
@@ -188,10 +191,10 @@ internal sealed class RenderLoop : IDisposable
         lock (inbox)
         {
             if (closed) return null;
-            var frame = new FrameSnapshot(pending, sources, feed, endedFeed,
+            var frame = new FrameSnapshot(pending, sources, feed, endedFeeds,
                 surface, width, height, inputSize, mode, panX, panY, layout, dimensions);
             pending = [];
-            endedFeed = null;
+            endedFeeds = null;
             return frame;
         }
     }
@@ -234,7 +237,7 @@ internal sealed class RenderLoop : IDisposable
                 if (!WaitForWork()) return false;
                 snapshot = owner.TakeFrame();
                 if (snapshot is not { } frame) return false;
-                frame.Ended?.Dispose();
+                if (frame.Ended is { } ended) foreach (var retired in ended) retired.Dispose();
                 RememberPatches(frame);
                 if (frame.Surface.Width <= 0 || frame.Surface.Height <= 0 || frame.Width <= 0 || frame.Height <= 0)
                 {
@@ -256,7 +259,7 @@ internal sealed class RenderLoop : IDisposable
             catch (SharpGenException ex) when (gpu is not null &&
                 (IsDeviceLost(ex.ResultCode.Code) || gpu.Device.DeviceRemovedReason.Failure))
             {
-                ReleaseDevice(reset: true, consumedVideo);
+                ReleaseDevice(reset: true, consumedVideo, snapshot?.Feed?.Media);
                 holdLastPresent = hasPermit = needsPresent = false;
                 dirty.Clear();
                 owner.changed.Set();
@@ -286,7 +289,8 @@ internal sealed class RenderLoop : IDisposable
         private void RememberPatches(FrameSnapshot frame)
         {
             if (canvas is not null &&
-                frame.Sources.SelectVideoCanvas(frame.Feed is not null, canvas.Complete) == VideoCanvasUse.Discard)
+                (frame.Feed is not null && canvas.Media != frame.Feed.Media ||
+                    frame.Sources.SelectVideoCanvas(frame.Feed is not null, canvas.Complete) == VideoCanvasUse.Discard))
             {
                 canvas.Dispose();
                 canvas = null;
@@ -332,9 +336,9 @@ internal sealed class RenderLoop : IDisposable
             try
             {
                 if (!VideoCanvas.Upload(gpu!, decoded, ref canvas,
-                    reason => frames.RequestSoftwareFallback(decoded.Generation, reason)))
+                    reason => frames.RequestSoftwareFallback(decoded.Generation, reason), frames.Media))
                 {
-                    owner.StopVideo("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
+                    frames.Media.Stop("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
                     return;
                 }
                 holdLastPresent = false;
@@ -405,14 +409,18 @@ internal sealed class RenderLoop : IDisposable
             }
         }
 
-        private void ReleaseDevice(bool reset, bool consumedVideo)
+        private void ReleaseDevice(bool reset, bool consumedVideo, MediaSession? rendering = null)
         {
             owner.Publish(0);
             target?.Dispose();
             target = null;
             display = null;
             source?.Dispose();
-            if (reset) ReleaseVideoOnDeviceReset(ref canvas, consumedVideo, owner.StopVideo);
+            if (reset)
+            {
+                var affected = rendering ?? canvas?.Media;
+                ReleaseVideoOnDeviceReset(ref canvas, consumedVideo, (message, reason) => affected?.Stop(message, reason));
+            }
             else canvas?.Dispose();
             Array.Clear(stripArrivals);
             gpu?.Dispose();
@@ -447,9 +455,9 @@ internal sealed class RenderLoop : IDisposable
             stop.Set();
         }
         thread.Join();
-        if (subscribed is not null) subscribed.StateChanged -= VideoStateChanged;
+        if (video is not null) video.StateChanged -= stateChanged;
         feed?.Dispose();
-        endedFeed?.Dispose();
+        if (endedFeeds is not null) foreach (var retired in endedFeeds) retired.Dispose();
         changed.Dispose();
         stop.Dispose();
     }

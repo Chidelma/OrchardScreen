@@ -13,6 +13,10 @@ public sealed partial class RfbSession
     private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
     private int pendingDisplayRequests;
     private long lastDisplayRequest;
+    private bool initialLayoutPending;
+    private volatile TaskCompletionSource? retrySettled;
+    private Task? framebufferResume;
+    private byte[]? firstAnnouncement;
     private bool reofferRequested;
     private DisplayLayout? offeredLayout; // Geometry associated with the most recent offer on the reader.
     private readonly byte[] headerScratch = new byte[16];
@@ -71,6 +75,7 @@ public sealed partial class RfbSession
         Count("message 0x00");
         Count("encoding 0x44f");
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
+        initialLayoutPending = true;
         await io.Send("SetDisplayConfiguration", options.DynamicResolution
             ? Messages.DynamicDisplayConfiguration(InitialMode, Probe.Rotations)
             : Messages.DisplayConfiguration(InitialMode), ct);
@@ -96,16 +101,22 @@ public sealed partial class RfbSession
             Count("media answer");
             var answer = MediaAnswer.Parse(payload);
             Report($"Media answer: video SSRC={answer?.VideoSsrc} canvas={answer?.CanvasSize}");
-            if (media is { State: MediaState.Negotiating } starting && offeredLayout is { } initial &&
+            var answering = media;
+            if (answering is { State: MediaState.Negotiating } starting && offeredLayout is { } initial &&
                 answer?.CanvasSize is { } canvas)
                 starting.SetInitialLayout(inputLayout is { } confirmed && (confirmed.Width, confirmed.Height) == canvas
                     ? confirmed : initial with { Width = canvas.Width, Height = canvas.Height });
-            media?.Answered(Stopwatch.GetTimestamp(), answer?.VideoSsrc);
+            answering?.Answered(Stopwatch.GetTimestamp(), answer?.VideoSsrc);
             await ReofferIfChanged(ct);
             return;
         }
         if (type != 1 || media is not null) return;
+        Report($"Media announcement {Convert.ToHexString(payload.AsSpan(0, Math.Min(payload.Length, 32)))}");
+        await StartMedia(payload, retry: false, ct);
+    }
 
+    private async ValueTask StartMedia(byte[] payload, bool retry, CancellationToken ct)
+    {
         MediaSession created;
         string? bindError = null;
         byte[]? offer = null;
@@ -117,25 +128,29 @@ public sealed partial class RfbSession
             else
             {
                 var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
-                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14), PendingDisplayRequest); }
+                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14), PendingDisplayRequest, retry); }
                 catch (SocketException error)
                 {
                     bindError = error.Message;
                     created = new(MediaState.Failed, MediaEndReason.BindFailed);
                 }
             }
-            media = created;
+            framebufferResume = null;
+            reofferRequested = false;
             created.StateChanged += state =>
             {
-                if (state == MediaState.Failed && !disposed) _ = ResumeFramebuffer();
+                if (state == MediaState.Failed) _ = ResumeFramebuffer(created);
+                if (retry) Report($"Media retry: {state} {created.EndReason}");
             };
             if (created.State == MediaState.Negotiating)
             {
+                firstAnnouncement ??= payload;
                 if (inputLayout is { } layout) created.SetInitialLayout(layout);
                 offeredLayout = inputLayout ?? new(InitialMode.LogicalWidth, InitialMode.LogicalHeight,
                     InitialMode.RenderWidth, InitialMode.RenderHeight, uint.MaxValue, 0, []);
                 offer = created.CreateOffer(Probe.ReuseOffer);
             }
+            media = created;
         }
         try
         {
@@ -144,13 +159,26 @@ public sealed partial class RfbSession
             // No ports or no sockets: framebuffer updates need 0x3f2 withdrawn, as after media.
             if (offer is null)
             {
-                await ResumeFramebuffer();
+                if (retry) Report($"Media retry: {created.State} {created.EndReason}");
+                await ResumeFramebuffer(created);
                 return;
             }
             // A subscriber may already have stopped media.
-            if (created.State != MediaState.Negotiating) return;
-            await io.Send("MediaStreamOptions", offer, ct);
+            ValueTask sending;
+            lock (lifetime)
+            {
+                if (created.State != MediaState.Negotiating) return;
+                sending = retry
+                    ? io.Send("SetEncodings", Messages.SetEncodings([0x3f2, .. Encodings]), ct, ("MediaStreamOptions", offer))
+                    : io.Send("MediaStreamOptions", offer, ct);
+            }
+            await sending.ConfigureAwait(false);
             created.OfferSent(Stopwatch.GetTimestamp());
+        }
+        catch
+        {
+            created.Stop("Sending the media offer failed.", MediaEndReason.ReceiveFailed);
+            throw;
         }
         finally
         {
@@ -183,7 +211,16 @@ public sealed partial class RfbSession
     /// 770 ms after media ended. The pixels from before video are stale, so the reader
     /// starts a fresh framebuffer that is complete again only once the full frame has covered it.
     /// A closed session surfaces its error on the reader.</summary>
-    private async Task ResumeFramebuffer()
+    internal Task ResumeFramebuffer(MediaSession ended)
+    {
+        lock (lifetime)
+        {
+            if (disposed || !ReferenceEquals(media, ended)) return Task.CompletedTask;
+            return framebufferResume ??= WithdrawMedia();
+        }
+    }
+
+    private async Task WithdrawMedia()
     {
         Volatile.Write(ref resync, 1);
         try
@@ -198,6 +235,54 @@ public sealed partial class RfbSession
     }
 
     private int[] Encodings => [.. (Probe.Encodings ?? Messages.Encodings).Where(e => e != 0x3f2)];
+
+    /// <summary>Starts a fresh offer on the first announcement's UDP ports after framebuffer fallback.</summary>
+    public async Task<bool> RetryMediaAsync(CancellationToken ct)
+    {
+        MediaSession previous;
+        byte[] announcement;
+        Task resumed;
+        lock (lifetime)
+        {
+            ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!options.Media || IsMediaBusy || DisplayRequestPending || firstAnnouncement is null ||
+                media is not { State: MediaState.Failed } failed || failed.EndReason == MediaEndReason.BindFailed)
+                return false;
+            previous = failed;
+            announcement = firstAnnouncement;
+            retrySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            resumed = ResumeFramebuffer(previous);
+        }
+        try
+        {
+            await resumed.WaitAsync(ct).ConfigureAwait(false);
+            previous.Dispose();
+            ct.ThrowIfCancellationRequested();
+            Report($"Retrying HEVC after {previous.EndReason} on the existing connection");
+            await StartMedia(announcement, retry: true, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = FinishRetry(media);
+        }
+        return true;
+    }
+
+    private async Task FinishRetry(MediaSession? attempt)
+    {
+        if (attempt?.RetryStartup is { } startup)
+        {
+            await startup.ConfigureAwait(false);
+            if (attempt.State == MediaState.Active) Report("HEVC retry delivered video");
+        }
+        lock (lifetime)
+        {
+            retrySettled!.TrySetResult();
+            retrySettled = null;
+        }
+        MediaOrDisplaySettled?.Invoke();
+    }
 
     private async Task<byte[]> FirstRekey(CancellationToken ct)
     {
@@ -394,16 +479,24 @@ public sealed partial class RfbSession
                         regions.Clear();
                     }
                     Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
-                    await RearmFramebuffer(ct);
-                    pollAfter = false;
+                    // Decide which request this layout answers before awaiting: a request sent during
+                    // the rearm belongs to a later layout.
+                    bool initialLayout = initialLayoutPending;
                     // Even a request the Mac clamps to the existing geometry restarts its AV streams.
                     // An unsolicited same-size notification only rearms the cursor.
-                    bool requestedLayout = PendingDisplayRequest().HasValue;
+                    bool requestedLayout = !initialLayout && PendingDisplayRequest().HasValue;
+                    await RearmFramebuffer(ct);
+                    pollAfter = false;
                     if (requestedLayout && media is { State: MediaState.Active })
                         reofferRequested = true;
                     await ReofferIfChanged(ct);
-                    if (requestedLayout) TakeDisplayRequest();
+                    if (initialLayout)
+                    {
+                        lock (lifetime) initialLayoutPending = false;
+                    }
+                    else if (requestedLayout) TakeDisplayRequest();
                     LayoutChanged?.Invoke(layout);
+                    MediaOrDisplaySettled?.Invoke();
                     break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
                 case 0x453: // VendorKeysyms

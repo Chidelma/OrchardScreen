@@ -1,3 +1,4 @@
+using OrchardScreen.Client;
 using OrchardScreen.Windows.Video;
 using Vortice.DXGI;
 using Vortice.Direct3D11;
@@ -15,6 +16,7 @@ internal sealed class VideoCanvas : IDisposable
     private int generation;
     private bool[] covered = [];
 
+    internal MediaSession? Media { get; private init; }
     public int Width => width;
     public int Height => height;
     public bool Complete => width > 0 && missing == 0;
@@ -25,10 +27,10 @@ internal sealed class VideoCanvas : IDisposable
     /// <summary>The first batch of a generation contains every visible strip. Keep the previous
     /// texture drawable until its replacement is fully uploaded on this D3D context.</summary>
     public static bool Upload(FrameRenderer gpu, DecodedStripBatch batch, ref VideoCanvas? current,
-        Action<string>? interopFailure = null)
+        Action<string>? interopFailure = null, MediaSession? media = null)
     {
-        bool replace = current is null || current.generation != batch.Generation;
-        var target = replace ? new VideoCanvas() : current!;
+        bool replace = current is null || current.generation != batch.Generation || current.Media != media;
+        var target = replace ? new VideoCanvas { Media = media } : current!;
         try
         {
             if (replace)

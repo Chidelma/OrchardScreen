@@ -8,6 +8,7 @@ namespace OrchardScreen.Viewer.Sessions;
 internal sealed class SessionScope(RfbSession session) : IAsyncDisposable
 {
     private readonly CancellationTokenSource reading = new();
+    private readonly MediaRetryController? retry = session.MediaRequested ? new(session) : null;
     internal RfbSession Session => session;
     internal MetricsRecorder? Metrics { get; set; }
     internal IAsyncDisposable? Audio { get; set; }
@@ -28,6 +29,7 @@ internal sealed class SessionScope(RfbSession session) : IAsyncDisposable
     // 5. Write the final row once nothing can record any more.
     private async Task CloseCoreAsync()
     {
+        var stoppingRetry = retry?.DisposeAsync() ?? ValueTask.CompletedTask;
         using var stop = reading;
         await using var recorder = Metrics;
         try { Detach?.Invoke(); }
@@ -41,7 +43,11 @@ internal sealed class SessionScope(RfbSession session) : IAsyncDisposable
             finally
             {
                 try { await session.DisposeAsync().ConfigureAwait(false); }
-                finally { await reader.ConfigureAwait(false); }
+                finally
+                {
+                    try { await reader.ConfigureAwait(false); }
+                    finally { await stoppingRetry.ConfigureAwait(false); }
+                }
             }
         }
     }

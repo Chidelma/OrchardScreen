@@ -15,7 +15,9 @@ internal sealed class MetricsRecorder : IAsyncDisposable
     private readonly MetricsSegmentWriter files;
     private readonly Action<string> reportError;
     private readonly TimeProvider clock;
-    private readonly Func<MediaSnapshot?> mediaSnapshot;
+    private readonly Func<MediaSession?, MediaSnapshot?> mediaSnapshot;
+    private MediaSession? currentMedia;
+    private MediaSnapshot? retired;
     private readonly PeriodicTimer timer;
     private readonly Task loop;
     private readonly Lock recording = new(), sampling = new();
@@ -47,11 +49,11 @@ internal sealed class MetricsRecorder : IAsyncDisposable
     }
 
     public MetricsRecorder(RfbSession session, string directory, Action<string> reportError, TimeProvider? clock = null,
-        long segmentBytes = 4L << 20, long budgetBytes = 64L << 20, Func<MediaSnapshot?>? mediaSnapshot = null)
+        long segmentBytes = 4L << 20, long budgetBytes = 64L << 20, Func<MediaSession?, MediaSnapshot?>? mediaSnapshot = null)
     {
         this.session = session;
         this.reportError = reportError;
-        this.mediaSnapshot = mediaSnapshot ?? (() => session.Media?.Snapshot);
+        this.mediaSnapshot = mediaSnapshot ?? (media => media?.Snapshot);
         this.clock = clock ?? TimeProvider.System;
         started = previous = this.clock.GetTimestamp();
         var assembly = Assembly.GetEntryAssembly()!;
@@ -61,6 +63,11 @@ internal sealed class MetricsRecorder : IAsyncDisposable
         files = new(directory, meta, segmentBytes, budgetBytes);
         timer = new(TimeSpan.FromSeconds(1), this.clock);
         session.UpdateMeasured += RecordRfbUpdate;
+        lock (sampling)
+        {
+            session.MediaStarted += ObserveMedia;
+            if (session.Media is { } media) ObserveMedia(media);
+        }
         loop = RunAsync();
     }
 
@@ -152,11 +159,61 @@ internal sealed class MetricsRecorder : IAsyncDisposable
         lock (sampling) frozen ??= ReadConnection();
     }
 
+    internal void ObserveMedia(MediaSession media)
+    {
+        lock (sampling)
+        {
+            if (currentMedia == media) return;
+            if (currentMedia is not null) retired = ConnectionMedia();
+            currentMedia = media;
+        }
+    }
+
+    // Only counters used in schema 2 carry over. State, timestamps and link estimates belong to the current stream.
+    private MediaSnapshot? ConnectionMedia()
+    {
+        var snapshot = mediaSnapshot(currentMedia);
+        if (snapshot is not { } now || retired is not { } old) return snapshot;
+        var t = now.Transport;
+        var r = old.Transport;
+        var stats = now.Stats;
+        var previous = old.Stats;
+        static long? Sum(long? x, long? y) => x is null ? y : x + y.GetValueOrDefault();
+        return now with
+        {
+            Transport = t with
+            {
+                VideoRtpBytes = r.VideoRtpBytes + t.VideoRtpBytes,
+                ReceivedPackets = r.ReceivedPackets + t.ReceivedPackets,
+                ExpectedPackets = r.ExpectedPackets + t.ExpectedPackets,
+                ReorderedPackets = r.ReorderedPackets + t.ReorderedPackets,
+                RtcpReceived = r.RtcpReceived + t.RtcpReceived,
+                RtcpSent = r.RtcpSent + t.RtcpSent,
+                PictureAcksSent = r.PictureAcksSent + t.PictureAcksSent,
+                RecoveryAttempts = r.RecoveryAttempts + t.RecoveryAttempts,
+                CompletedRecoveries = r.CompletedRecoveries + t.CompletedRecoveries,
+                RefreshRequestsSent = r.RefreshRequestsSent + t.RefreshRequestsSent
+            },
+            Stats = stats with
+            {
+                VideoPackets = previous.VideoPackets + stats.VideoPackets,
+                AuthFailures = previous.AuthFailures + stats.AuthFailures,
+                Overflows = previous.Overflows + stats.Overflows,
+                AudioGapPackets = Sum(previous.AudioGapPackets, stats.AudioGapPackets),
+                AudioLatePackets = Sum(previous.AudioLatePackets, stats.AudioLatePackets),
+                AudioQueueDrops = Sum(previous.AudioQueueDrops, stats.AudioQueueDrops),
+                AudioReceiveErrors = previous.AudioReceiveErrors + stats.AudioReceiveErrors,
+                AudioSocketReopens = previous.AudioSocketReopens + stats.AudioSocketReopens,
+                LastAudioSocketError = stats.LastAudioSocketError ?? previous.LastAudioSocketError
+            }
+        };
+    }
+
     private ConnectionState ReadConnection()
     {
         var fb = session.Framebuffer;
         var input = session.InputSize;
-        return new(mediaSnapshot(), session.GetTcpRoundTripTimeMs(), fb is null ? null : new(fb.Width, fb.Height),
+        return new(ConnectionMedia(), session.GetTcpRoundTripTimeMs(), fb is null ? null : new(fb.Width, fb.Height),
             new(input.Width, input.Height), Stopwatch.GetTimestamp());
     }
 
@@ -275,6 +332,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
     private async Task CloseAsync()
     {
         session.UpdateMeasured -= RecordRfbUpdate;
+        session.MediaStarted -= ObserveMedia;
         timer.Dispose();
         await loop.ConfigureAwait(false);
         await Task.Run(() =>

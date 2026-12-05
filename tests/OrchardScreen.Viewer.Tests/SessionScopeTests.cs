@@ -44,7 +44,7 @@ public class SessionScopeTests
         var session = new RfbSession(new("host", "user"));
         await using var connection = new ViewerConnection(session);
         var scope = connection.Scope!;
-        scope.Metrics = new(session, dir.Path, Assert.Fail, new MetricsClock(), mediaSnapshot: () => MediaOf(session));
+        scope.Metrics = new(session, dir.Path, Assert.Fail, new MetricsClock(), mediaSnapshot: _ => MediaOf(session));
         var audio = new FinishingAudio(scope.Metrics);
         scope.Audio = audio;
         bool detachedBeforeStop = false;

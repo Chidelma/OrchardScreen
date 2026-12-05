@@ -32,6 +32,19 @@ public class HevcVideoReceiverTests
     }
 
     [Fact]
+    public void ReofferDuringRetryKeepsTheFirstAnswersCanvasDeadline()
+    {
+        var retry = new HevcVideoReceiver(retry: true);
+        retry.RequireInitialCanvas();
+        retry.Answered(Start);
+        retry.StartStream(new(2, 2, 2, 2, 0, 0, []), false);
+        retry.Answered(Start + 2 * Stopwatch.Frequency);
+        long cutoff = Start + Stopwatch.Frequency * 7 / 2;
+        Assert.Null(retry.Receive(default, 0, cutoff - Stopwatch.Frequency / 1000, output).EndReason);
+        Assert.Equal(MediaEndReason.FirstPictureTimeout, retry.Receive(default, 0, cutoff, output).EndReason);
+    }
+
+    [Fact]
     public void PictureEndCanRequestARefreshWhileItsLateFragmentStillRepairsThePicture()
     {
         Send(1, 20, Start);

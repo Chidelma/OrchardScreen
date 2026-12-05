@@ -10,7 +10,7 @@ internal readonly record struct VideoReceiveResult(int Generation, bool PictureL
 
 /// <summary>One shared decoding order across the strip sources. Callers serialize packet input
 /// and decoder notifications so a picture can never be published across a broken reference chain.</summary>
-internal sealed class HevcVideoReceiver
+internal sealed class HevcVideoReceiver(bool retry = false)
 {
     private readonly RtpPacketOrder packets = new();
     internal readonly HevcDepacketizer Depacketizer = new();
@@ -30,6 +30,12 @@ internal sealed class HevcVideoReceiver
     internal static readonly TimeSpan FirstPictureDeadline = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RecoveryDeadline = TimeSpan.FromSeconds(3);
 
+    private static readonly TimeSpan RetryCanvasDeadline = TimeSpan.FromSeconds(3.5);
+    private long? firstRetryAnswer;
+    internal TimeSpan? RetryCanvasRemaining(long now) => RetryStartupPending && firstRetryAnswer is long first
+        ? RetryCanvasDeadline - Stopwatch.GetElapsedTime(first, now) : null;
+    internal bool RetryStartupPending { get; private set; } = retry;
+
     internal int Generation { get; private set; }
     internal bool AwaitingNewStream => awaitingNewStream;
     internal int RecoveryAttempts { get; private set; }
@@ -41,6 +47,7 @@ internal sealed class HevcVideoReceiver
     internal void Answered(long timestamp, uint? baseSsrc = null)
     {
         answeredAt = timestamp;
+        if (RetryStartupPending) firstRetryAnswer ??= timestamp;
         Assembler.StartStream(baseSsrc);
         Order.Restart(baseSsrc, requireIdr: false);
     }
@@ -112,6 +119,7 @@ internal sealed class HevcVideoReceiver
     {
         if (generation != Generation) return;
         awaitingFirstCanvas = false;
+        RetryStartupPending = false;
         if (RecoveryStarted is null || waitingForIdr) return;
         RecoveryStarted = null;
         lastRefresh = null;
@@ -129,6 +137,9 @@ internal sealed class HevcVideoReceiver
 
     internal VideoReceiveResult Receive(ReadOnlyMemory<byte> video, ulong index, long now, Channel<VideoAccessUnit> output)
     {
+        if (RetryCanvasRemaining(now) <= TimeSpan.Zero)
+            return new(Generation, false, false,
+                hasVideoPackets ? MediaEndReason.RecoveryTimeout : MediaEndReason.FirstPictureTimeout);
         int previousGeneration = Generation;
         ulong? behindGap = null;
         uint source = 0;
@@ -243,6 +254,7 @@ internal sealed class HevcVideoReceiver
                 break;
             }
             AccessUnits++;
+            if (!requireCanvas) RetryStartupPending = false;
         }
         ordered.Clear();
     }

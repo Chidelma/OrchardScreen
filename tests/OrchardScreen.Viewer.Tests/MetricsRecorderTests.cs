@@ -55,7 +55,7 @@ public class MetricsRecorderTests
         };
         var media = new MediaSnapshot(MediaState.Active, null, stats, transport, false);
         await using (var recorder = new MetricsRecorder(session, dir.Path, Assert.Fail, clock, segmentBytes: 1500,
-            mediaSnapshot: () => media))
+            mediaSnapshot: _ => media))
         {
             recorder.SetVideoDecoder("nvdec", null);
             recorder.RecordStripDecoded(Tick(10), Tick(20.12345));
@@ -136,13 +136,50 @@ public class MetricsRecorderTests
     }
 
     [Fact]
+    public async Task ReplacementCarriesFinalCountersIncludingTrafficBetweenSamples()
+    {
+        using var dir = new MetricsDirectoryFixture();
+        await using var session = new RfbSession(new("host", "user", Media: true));
+        using var first = new MediaSession(MediaState.Failed, MediaEndReason.ReceiveFailed);
+        using var second = new MediaSession(System.Net.IPAddress.Loopback, 0, 0);
+        var clock = new MetricsClock();
+        MediaSnapshot snapshot = new(MediaState.Active, null, new() { AudioGapPackets = 2 },
+            new() { VideoRtpBytes = 125000, ReceivedPackets = 8, ExpectedPackets = 9 }, false);
+        var next = new MediaSnapshot(MediaState.Negotiating, null, default, default, false);
+        await using (var recorder = new MetricsRecorder(session, dir.Path, Assert.Fail, clock,
+            mediaSnapshot: media => media == first ? snapshot : next))
+        {
+            recorder.ObserveMedia(first);
+            clock.Advance(1000);
+            recorder.WriteSample();
+            snapshot = snapshot with { State = MediaState.Failed, EndReason = MediaEndReason.ReceiveFailed,
+                Transport = snapshot.Transport with { VideoRtpBytes = 130000 } };
+            recorder.ObserveMedia(second);
+            recorder.ObserveMedia(second);
+            clock.Advance(1000);
+            recorder.WriteSample();
+            next = new(MediaState.Active, null, new() { AudioGapPackets = 3 },
+                new() { VideoRtpBytes = 25000, ReceivedPackets = 4, ExpectedPackets = 6 }, false);
+            clock.Advance(1000);
+            recorder.WriteSample();
+        }
+        var summary = dir.ReadOne();
+        Assert.Equal(2, summary.Meta.Schema);
+        Assert.Equal(new double?[] { 1, 0.04, 0.2, 0 }, summary.Samples.Select(s => s.Video!.Interval!.Mbps));
+        Assert.Equal(155000, summary.Last.Video!.Totals!.RtpBytes);
+        var report = MetricsFormatter.Format(summary);
+        Assert.Contains("latest gaps 3/15", report);
+        Assert.Contains("5 gap packets", report);
+    }
+
+    [Fact]
     public async Task LateGpuAppendsMetaAndNoAudioObservationOmitsAudio()
     {
         using var dir = new MetricsDirectoryFixture();
         Assert.Null(MetricsReader.LatestSummary(dir.Path));
         await using var session = new RfbSession(new("host", "user"));
         await using (var recorder = new MetricsRecorder(session, dir.Path, Assert.Fail, new MetricsClock(),
-            mediaSnapshot: () => new(MediaState.Negotiating, null, default, default, false)))
+            mediaSnapshot: _ => new(MediaState.Negotiating, null, default, default, false)))
         {
             Assert.Contains("incomplete", MetricsReader.LatestSummary(dir.Path)!);
             Assert.Empty(dir.ReadOne().Samples);

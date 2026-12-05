@@ -220,21 +220,25 @@ public sealed partial class ViewerWindow : Window
             SendResize();
         });
         MediaSession? observed = null;
-        void StateChanged(MediaState state) => Dispatch(SendResize);
+        void Settled() => Dispatch(SendResize);
+        void StateChanged(MediaState state) => Settled();
         void MediaStarted(MediaSession media) => Dispatch(() =>
         {
-            if (ReferenceEquals(observed, media)) return;
+            if (session.Media != media || ReferenceEquals(observed, media)) return;
+            if (observed is not null) observed.StateChanged -= StateChanged;
             observed = media;
             media.StateChanged += StateChanged;
             SendResize();
         });
         session.LayoutChanged += LayoutChanged;
         session.MediaStarted += MediaStarted;
+        session.MediaOrDisplaySettled += Settled;
         if (session.Media is { } media) MediaStarted(media);
         detachDisplayEvents = () =>
         {
             session.LayoutChanged -= LayoutChanged;
             session.MediaStarted -= MediaStarted;
+            session.MediaOrDisplaySettled -= Settled;
             if (observed is not null) observed.StateChanged -= StateChanged;
         };
         ScheduleResize();
@@ -252,8 +256,7 @@ public sealed partial class ViewerWindow : Window
     private async void SendResize()
     {
         if (!MatchItem.IsChecked || displaySession is not { } session) return;
-        bool mediaBusy = session.Media is { State: MediaState.Negotiating } or { ReofferPending: true };
-        if (resolution.TakeRequest(mediaBusy) is not { } size) return;
+        if (resolution.TakeRequest(session.IsMediaBusy) is not { } size) return;
         try
         {
             await session.SetDisplaySizeAsync(size.RenderWidth, size.RenderHeight,

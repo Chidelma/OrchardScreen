@@ -2,6 +2,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="OrchardScreen.Client.Tests" />
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
+    <InternalsVisibleTo Include="OrchardScreen.Viewer.Tests" />
     <InternalsVisibleTo Include="orchardscreen-cli" />
   </ItemGroup>
 </Project>

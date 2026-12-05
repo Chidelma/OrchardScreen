@@ -23,6 +23,8 @@ internal sealed class VideoFeed : IDisposable
     private readonly Task worker;
     private bool disposed;
 
+    internal MediaSession Media => media;
+
     public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, MetricsRecorder? metrics = null,
         DecoderBackend backend = DecoderBackend.Auto)
     {

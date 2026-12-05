@@ -103,8 +103,12 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
     public double? GetTcpRoundTripTimeMs() =>
         ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
-    /// <summary>Raised once on the reader for the first announcement, including one without ports.</summary>
+    /// <summary>Raised once per media session, including retries and announcements without ports.</summary>
     public event Action<MediaSession>? MediaStarted;
+    public bool DisplayRequestPending { get { lock (lifetime) return initialLayoutPending || pendingDisplayRequests > 0; } }
+    public bool IsMediaBusy => retrySettled is not null || media is { State: MediaState.Negotiating } or { ReofferPending: true };
+    /// <summary>A retry completed startup or a display request settled. Recheck pending work on this connection.</summary>
+    public event Action? MediaOrDisplaySettled;
     internal Experiment Probe { get; set; } = new();
 
     public async Task ConnectAsync(Func<CancellationToken, ValueTask<string?>> password, CancellationToken ct = default)
@@ -149,15 +153,27 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         var mode = new Messages.Mode(renderWidth, renderHeight, logicalWidth, logicalHeight);
         var message = Messages.DynamicDisplayConfiguration(mode, Probe.Rotations);
         ct.ThrowIfCancellationRequested();
-        lock (lifetime)
+        while (true)
         {
-            pendingDisplayRequests++;
-            lastDisplayRequest = System.Diagnostics.Stopwatch.GetTimestamp();
+            Task settling;
+            lock (lifetime)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (retrySettled is null)
+                {
+                    pendingDisplayRequests++;
+                    lastDisplayRequest = System.Diagnostics.Stopwatch.GetTimestamp();
+                    break;
+                }
+                settling = retrySettled.Task;
+            }
+            await settling.WaitAsync(ct).ConfigureAwait(false);
         }
         try { await io.Send("SetDisplayConfiguration", message, ct).ConfigureAwait(false); }
         catch
         {
             TakeDisplayRequest();
+            MediaOrDisplaySettled?.Invoke();
             throw;
         }
     }
