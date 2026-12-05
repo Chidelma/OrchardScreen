@@ -36,6 +36,7 @@ public sealed class MediaSession : IDisposable
     private readonly Socket? videoSocket;
     private readonly Func<long?>? pendingDisplayRequest;
     private Thread? videoThread, audioThread;
+    private Action<ReadOnlySpan<byte>>? videoPacketTap;
     private long? offerSentAt;
     private volatile bool reofferPending;
     private byte[]? currentOffer;
@@ -99,7 +100,11 @@ public sealed class MediaSession : IDisposable
     internal bool IsDisposed => disposed;
     internal IPEndPoint LocalVideoEndPoint => (IPEndPoint)videoSocket!.LocalEndPoint!;
     internal IPEndPoint LocalAudioEndPoint => audio.LocalEndPoint!;
-    internal Action<ReadOnlySpan<byte>>? VideoPacketTap { get; set; }
+    internal Action<ReadOnlySpan<byte>>? VideoPacketTap
+    {
+        get { lock (lifecycle) return videoPacketTap; }
+        set { lock (lifecycle) videoPacketTap = value; }
+    }
 
     private MediaSession(Socket? audioSocket) =>
         audio = new(audioSocket, lifecycle, statsLock, () => !disposed && state == MediaState.Active);
@@ -329,7 +334,7 @@ public sealed class MediaSession : IDisposable
                     {
                         plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
                         rejected = !authenticated;
-                        if (!plain.IsEmpty) VideoPacketTap?.Invoke(plain.Span);
+                        if (!plain.IsEmpty) videoPacketTap?.Invoke(plain.Span);
                     }
                     // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
                     if (!rejected && !from.Equals(feedbackPeer))

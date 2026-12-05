@@ -141,7 +141,9 @@ public class FileUploadTests
         peer.Upload.Receive(Done(10));
         Assert.False(run.IsCompleted);
         peer.Upload.Receive(Done(error: -128));
-        Assert.Equal(UploadStatus.Cancelled, (await run).Status);
+        var cancelled = await run;
+        Assert.Equal(UploadStatus.Cancelled, cancelled.Status);
+        Assert.Equal("new", cancelled.FinalName);
         Assert.Equal<ushort>([2, 100, 101, 102, 5], peer.Commands);
     }
 
@@ -158,6 +160,7 @@ public class FileUploadTests
         };
         var result = await peer.Upload.Run("/drop", [File("a", 0, 0, () => new MemoryStream())], null, TestContext.Current.CancellationToken);
         Assert.Equal(timeout ? UploadStatus.TimedOut : UploadStatus.MacError, result.Status);
+        if (timeout) Assert.Equal("new", result.FinalName);
         if (!timeout) Assert.Equal((short)-50, result.MacError);
         Assert.Equal<ushort>(timeout ? [2, 100, 101, 104, 5] : [2], peer.Commands);
     }

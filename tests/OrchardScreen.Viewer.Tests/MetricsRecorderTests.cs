@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 
@@ -75,7 +76,11 @@ public class MetricsRecorderTests
             recorder.RecordRfbUpdate(new(TimeSpan.FromMilliseconds(41), default, default, 777, 0, 0, 1));
             recorder.RecordRfbUpdate(new(TimeSpan.FromMilliseconds(14), default, default, 2500, 1, 0, 1));
             recorder.RecordFramePresented(null, [], Tick(35));
-            media = media with { State = MediaState.Failed, EndReason = MediaEndReason.RecoveryTimeout };
+            media = media with
+            {
+                State = MediaState.Failed, EndReason = MediaEndReason.RecoveryTimeout,
+                Transport = transport with { ReceivedPackets = 43, ReorderedPackets = 3 }
+            };
             clock.Advance(1000);
             recorder.WriteSample();
             clock.Advance(25);
@@ -98,6 +103,8 @@ public class MetricsRecorderTests
         Assert.Equal(new WheelCounts(2, 1, -17, 1), first.Input!.Wheel.Touchpad);
         Assert.Equal(new WheelCounts(1, 1, 120, 1), first.Input.Wheel.Mouse);
         Assert.Null(first.Final);
+        Assert.Equal(3, first.Video.Totals!.MissingPackets);
+        Assert.Equal(2, full.Samples[1].Video!.Totals!.MissingPackets);
         Assert.Equal(new RfbMetrics(1, 2500, 0.02, 14), full.Samples[1].Rfb);
         Assert.Null(full.Last.Rfb);
         Assert.Null(full.Last.Input);
@@ -191,10 +198,48 @@ public class MetricsRecorderTests
     }
 
     [Fact]
-    public void ReportUsesNearestRankAcrossRetainedIntervalsAndExcludesPartialFpsFromPeak()
+    public void RotationSkipsAnOpenSegmentAndDeletesClosedSegmentsByModificationTime()
+    {
+        using var dir = new MetricsDirectoryFixture();
+        var meta = new MetricsMeta(2, Guid.NewGuid(), DateTimeOffset.UnixEpoch, "v2", Guid.NewGuid(), "OS");
+        string Segment(string name, int day)
+        {
+            string path = Path.Combine(dir.Path, $"session-{name}.jsonl");
+            File.WriteAllBytes(path, new byte[400]);
+            File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch.AddDays(day));
+            return path;
+        }
+        var newest = Segment("a", 4);
+        var older = Segment("b", 3);
+        var oldest = Segment("z", 2);
+        var active = Segment("active", 1);
+        using var otherViewer = File.Open(active, FileMode.Open, FileAccess.Write, FileShare.Read);
+        using var writer = new MetricsSegmentWriter(dir.Path, meta, segmentBytes: 400, budgetBytes: 1200);
+        writer.Write(new(meta.Utc, 0, 0, PresentationPath.None));
+        Assert.True(File.Exists(active));
+        Assert.False(File.Exists(oldest));
+        Assert.False(File.Exists(older));
+        Assert.True(File.Exists(newest));
+
+        for (int i = 1; i <= 8; i++)
+            writer.Write(new(meta.Utc.AddSeconds(i), i * 1000, 1000, PresentationPath.Rfb));
+        Assert.True(File.Exists(active));
+        Assert.False(File.Exists(newest));
+        string last = Directory.GetFiles(dir.Path, $"session-*-{meta.SessionId:N}-*.jsonl").Order().Last();
+        Assert.True(int.Parse(Path.GetFileNameWithoutExtension(last)[^4..]) >= 2);
+        using var live = new FileStream(last, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(live);
+        Assert.Contains("\"elapsedMs\":8000", reader.ReadToEnd());
+    }
+
+    [Theory]
+    [InlineData(1250)]
+    [InlineData(25)]
+    public void ReportUsesNearestRankAcrossRetainedIntervalsAndExcludesPartialFpsFromPeak(int finalMs)
     {
         var session = new MetricsSummary(new(2, Guid.NewGuid(), DateTimeOffset.UnixEpoch, "test", Guid.NewGuid(), "OS"));
-        void Add(double rtt, int frames, bool final) => session.Samples.Add(new(DateTimeOffset.UnixEpoch, 1250, 1250,
+        void Add(double rtt, int frames, bool final) => session.Samples.Add(new(DateTimeOffset.UnixEpoch,
+            final ? 1250 + finalMs : 1250, final ? finalMs : 1250,
             PresentationPath.Hevc, final ? true : null, rtt, Video: new(Interval: new(60, 60, frames)),
             Audio: new(Interval: new(BufferedP50Ms: rtt), Totals: new(Underruns: 0))));
         Add(10, 30, false);
@@ -229,8 +274,21 @@ public class MetricsRecorderTests
              "rfb":{"paintedUpdates":1,"bytes":1024,"mbps":2.2,"requestToFirstByteP95Ms":3.3},
              "input":{"wheel":{"mouse":{"events":1,"horizontalEvents":2,"horizontalDelta":3,"steps":4},"touchpad":{"events":5,"horizontalEvents":6,"horizontalDelta":7,"steps":8}}}}
             """;
-        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(golden),
-            JsonSerializer.SerializeToNode(sample, MetricsJson.Default.MetricsSample)));
+        var row = JsonSerializer.SerializeToElement(sample, MetricsJson.Default.MetricsSample);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(golden), JsonNode.Parse(row.GetRawText())));
+        AssertFields(row, MetricsJson.Default.MetricsSample, "kind utc elapsedMs intervalMs path final tcpRttMs display media video audio rfb input");
+        var meta = new MetricsMeta(2, Guid.NewGuid(), DateTimeOffset.UnixEpoch, "v2", Guid.NewGuid(), "OS", "GPU");
+        AssertFields(JsonSerializer.SerializeToElement(meta, MetricsJson.Default.MetricsMeta), MetricsJson.Default.MetricsMeta,
+            "kind schema sessionId utc appVersion buildId os gpuAdapter");
         Assert.Equal(sample, JsonSerializer.Deserialize(golden, MetricsJson.Default.MetricsSample));
+    }
+
+    private static void AssertFields(JsonElement record, JsonTypeInfo schema, string allowed)
+    {
+        var expected = allowed.Split(' ').Order().ToArray();
+        Assert.Equal(expected, schema.Properties.Select(p => p.Name).Order());
+        Assert.Equal(expected, record.EnumerateObject().Select(p => p.Name).Order());
+        foreach (string field in new[] { "host", "hostname", "user", "username", "password", "clipboard" })
+            Assert.DoesNotContain($"\"{field}\":", record.GetRawText(), StringComparison.OrdinalIgnoreCase);
     }
 }

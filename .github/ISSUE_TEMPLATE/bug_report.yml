@@ -63,5 +63,7 @@ body:
       label: Connection metrics (optional)
       description: >-
         Turn on Settings → Save connection metrics, reproduce the problem, then click
-        Copy last session summary and paste it here. Metrics hold numeric timing and state only.
+        Copy last session summary and paste it here. Metrics include numeric timing, display
+        dimensions, connection states, app version, OS, GPU name, and a random session ID.
+        They never include host names, user names, screen contents, or credentials.
       render: text

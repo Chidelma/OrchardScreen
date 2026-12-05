@@ -6,8 +6,9 @@ namespace OrchardScreen.Cli;
 
 internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) EnterAt, (int X, int Y) DropAt, bool EncryptedPointer)
 {
-    internal async Task<int> Run(RfbSession session, CancellationToken ct)
+    internal async Task<int> Run(RfbSession session, CancellationToken ct, DropSafety? safety = null)
     {
+        safety ??= DropSafety.Live;
         var nameField = session.ServerNameField;
         Console.WriteLine($"ServerInit name field ({nameField.Length} bytes) hex={Convert.ToHexString(nameField.Span)}");
         foreach (byte opcode in new byte[] { 0x0e, 0x20, 0x22 })
@@ -69,6 +70,7 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
             if (DropAt.X >= bounds.Width || DropAt.Y >= bounds.Height)
                 throw new ArgumentOutOfRangeException(nameof(DropAt), $"Drop outside logical desktop {bounds.Width}x{bounds.Height}.");
             // StartDrag on the Mac synthesizes a press at the current cursor location.
+            await safety.RequireIdleAsync(session.Host, token);
             await Pointer(PointerButtons.None);
             Console.WriteLine($"DropEvent id={dragId} items={sources.Length} enter={EnterAt} drop={DropAt} (pointer {(EncryptedPointer ? "0x10" : "0x05")})");
             await session.SendDragEnterAsync(dragId, sources.Select(s => s.Item).ToArray());
@@ -103,7 +105,7 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
                     continue;
                 }
                 Console.WriteLine($"Uploading {source.Item.Name} entries={entries.Count} bytes={entries.Sum(e => e.Length)}");
-                var result = await session.UploadAsync(directory, entries, ct: token);
+                var result = await safety.UploadAsync(directory, source.Item.Name, source.Item.IsDirectory, verified => session.UploadAsync(verified, entries, ct: token));
                 Console.WriteLine($"{source.Item.Name}: {result.Status} error={result.MacError} final name={result.FinalName} {result.Detail}");
                 token.ThrowIfCancellationRequested();
                 success &= result.Status == UploadStatus.Success;
@@ -123,10 +125,11 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
             }
             finally
             {
+                bool readerFaulted = reader.IsFaulted;
                 await reading.CancelAsync();
                 try { await reader; }
                 // Windows reports a socket read aborted by this cancellation as an IOException.
-                catch (Exception e) when (reading.IsCancellationRequested && e is OperationCanceledException or IOException) { }
+                catch (Exception e) when (!readerFaulted && reading.IsCancellationRequested && e is OperationCanceledException or IOException) { }
                 finally { session.DropReceived -= OnReply; session.DropTargetReceived -= OnTarget; }
             }
         }

@@ -11,7 +11,7 @@ internal static class MediaOffer
     private const int KeyLength = SrtpReceiver.BlobLength;
     private static readonly DateTime NtpEpoch = new(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    // RemoteEndpointInfo strings from the native Screen Sharing.app offer (docs/media-negotiation.md).
+    // RemoteEndpointInfo strings from the native Screen Sharing.app offer.
     private const string Model = "Mac18,5";
     private const string Version = "2260.15.1";
     private const string OsBuild = "26B131";

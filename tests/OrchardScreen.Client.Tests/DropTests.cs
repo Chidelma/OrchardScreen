@@ -147,29 +147,15 @@ public class DropTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        using var client = new TcpClient();
-        await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
-        using var server = await listener.AcceptTcpClientAsync(ct);
-        var stream = server.GetStream();
-        using var peer = new RecordLayer(new byte[16]);
-        byte[] rekey = new byte[36];
-        peer.Install(rekey);
-        byte[] bootstrap = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000" +
-            "0000000100000000000000000000044F");
-        await stream.WriteAsync((byte[])[..bootstrap, ..rekey], ct);
-        await using var session = new RfbSession(new("localhost", "fixture", LogicalWidth: 2, LogicalHeight: 2, RenderWidth: 4, RenderHeight: 4));
-        await session.Initialize(new Transport(client.GetStream(), null), new RecordLayer(new byte[16]), ct);
-        await stream.ReadExactlyAsync(new byte[87], ct);
-        async Task<byte[]> Next()
-        {
-            byte[] prefix = await Type33Server.Read(stream, 2, ct);
-            return peer.Decrypt(await Type33Server.Read(stream, Wire.U16(prefix), ct));
-        }
+        await using var fixture = new ProbePeer();
+        await fixture.Initialize(ct);
+        var session = fixture.Session;
+        var stream = fixture.Stream;
+        var peer = fixture.Records;
+        Task<byte[]> Next() => fixture.Next(ct);
         using var aes = Aes.Create();
         aes.Key = new byte[16];
-        aes.Key = aes.DecryptEcb(rekey.AsSpan(4, 16), PaddingMode.None);
+        aes.Key = aes.DecryptEcb(new byte[16], PaddingMode.None);
         void CheckPointer(byte[] packet, int logicalX, PointerButtons mask, int clicks)
         {
             byte[] expected = Messages.PointerEvent(2 * logicalX, 2, mask);
@@ -183,10 +169,6 @@ public class DropTests
             }
             else Assert.Equal(expected, packet);
         }
-        for (int i = 0; i < 4; i++) await Next(); // session prelude
-        byte[] frame = Convert.FromHexString("000000010000000000020001000000003322110066554400");
-        await stream.WriteAsync(peer.Encrypt(frame), ct);
-
         string path = Path.Combine(Path.GetTempPath(), $"drop {Guid.NewGuid():N}.txt");
         byte[] contents = new byte[FileCopy.ChunkSize + 3];
         new Random(7).NextBytes(contents);
@@ -195,7 +177,7 @@ public class DropTests
         try
         {
             string[] paths = folder == null ? [path] : [path, folder.FullName];
-            var probe = new DropProbe(paths, (0, 1), (1, 1), encryptedPointer).Run(session, cancel.Token);
+            var probe = new DropProbe(paths, (0, 1), (1, 1), encryptedPointer).Run(session, cancel.Token, fixture.Safety);
             Assert.Equal((byte)3, (await Next())[0]); // incremental frame request
             CheckPointer(await Next(), 0, PointerButtons.None, 0);
             byte[] start = await Next();
@@ -230,10 +212,10 @@ public class DropTests
             for (int i = 1; i <= 10; i++)
                 CheckPointer(await Next(), i / 10, PointerButtons.Left, 1);
             CheckPointer(await Next(), 1, PointerButtons.None, 1);
-            const string directory = "/Users/fixture/OrchardScreenDropTest";
-            var destination = new byte[12 + directory.Length];
+            string directory = fixture.WireDirectory;
+            var destination = new byte[12 + System.Text.Encoding.UTF8.GetByteCount(directory)];
             destination[0] = 0x1e;
-            Wire.Put32(destination, 8, (uint)directory.Length);
+            Wire.Put32(destination, 8, (uint)destination.Length - 12);
             System.Text.Encoding.UTF8.GetBytes(directory, destination.AsSpan(12));
             await stream.WriteAsync(peer.Encrypt(destination), ct); // wrong drag ID
             Wire.Put32(destination, 4, dragId);
@@ -257,6 +239,7 @@ public class DropTests
             await stream.WriteAsync(peer.Encrypt(result), ct); // unrelated failure
             Wire.Put32(result, 10, id);
             Wire.Put16(result, 14, 0);
+            File.Copy(path, Path.Combine(fixture.Root, Path.GetFileName(path)));
             await stream.WriteAsync(peer.Encrypt(result), ct);
             if (folder != null)
             {
@@ -269,10 +252,12 @@ public class DropTests
                 Assert.Equal(2, emptyFolder[14]);
                 Assert.Equal(folder.Name, System.Text.Encoding.UTF8.GetString(emptyFolder[0x76..^1]));
                 Assert.Equal(FileCopy.End(folderId), await Next());
+                Directory.CreateDirectory(Path.Combine(fixture.Root, folder.Name));
                 Wire.Put32(result, 10, folderId);
                 await stream.WriteAsync(peer.Encrypt(result), ct);
             }
             Assert.Equal(0, await probe);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root));
         }
         finally { File.Delete(path); folder?.Delete(); }
     }
@@ -281,5 +266,55 @@ public class DropTests
     {
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) =>
             ValueTask.CompletedTask;
+    }
+}
+
+
+// The peer speaks the Mac wire protocol. Its local filesystem is a private fixture on every OS.
+internal sealed class ProbePeer : IAsyncDisposable
+{
+    private readonly TcpClient client = new();
+    private TcpClient server = null!;
+    internal RfbSession Session { get; } = new(new("localhost", "fixture", LogicalWidth: 2, LogicalHeight: 2, RenderWidth: 4, RenderHeight: 4));
+    internal RecordLayer Records { get; } = new(new byte[16]);
+    internal NetworkStream Stream => server.GetStream();
+    internal int Available => server.Available;
+    private readonly DirectoryInfo sandbox = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, $"drop-{Guid.NewGuid():N}"));
+    internal string Root { get; }
+    internal ProbePeer() => Root = sandbox.CreateSubdirectory("OrchardScreenDropTest").FullName;
+    internal string WireDirectory => "/" + Path.GetRelativePath(Path.GetPathRoot(Root)!, Root).Replace(Path.DirectorySeparatorChar, '/');
+    internal DropSafety Safety => new(Root, _ => Task.FromResult(61d));
+
+    internal async Task Initialize(CancellationToken ct)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+        server = await listener.AcceptTcpClientAsync(ct);
+        byte[] rekey = new byte[36];
+        Records.Install(rekey);
+        byte[] bootstrap = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000" +
+            "0000000100000000000000000000044F");
+        await Stream.WriteAsync((byte[])[..bootstrap, ..rekey], ct);
+        await Session.Initialize(new Transport(client.GetStream(), null), new RecordLayer(new byte[16]), ct);
+        await Stream.ReadExactlyAsync(new byte[87], ct);
+        for (int i = 0; i < 4; i++) await Next(ct);
+        byte[] frame = Convert.FromHexString("000000010000000000020001000000003322110066554400");
+        await Stream.WriteAsync(Records.Encrypt(frame), ct);
+    }
+
+    internal async Task<byte[]> Next(CancellationToken ct)
+    {
+        byte[] prefix = await Type33Server.Read(Stream, 2, ct);
+        return Records.Decrypt(await Type33Server.Read(Stream, Wire.U16(prefix), ct));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Session.DisposeAsync();
+        Records.Dispose();
+        server?.Dispose();
+        client.Dispose();
+        sandbox.Delete(true);
     }
 }

@@ -8,6 +8,7 @@ internal static class MediaProbe
     internal static async Task Run(RfbSession session, string? dump, TimeSpan duration, CancellationToken ct)
     {
         FileStream? packets = null;
+        MediaSession? tapped = null;
         // Without media, or once it ends, the session is back on framebuffer updates: time the first full frame.
         long ended = 0;
         var resumed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,7 +32,8 @@ internal static class MediaProbe
             if (dump is not null && media.State == MediaState.Negotiating)
             {
                 packets = File.Create(dump + ".rtp");
-                media.VideoPacketTap = packet => VideoDump.WritePacket(packets, packet);
+                tapped = media;
+                tapped.VideoPacketTap = packet => VideoDump.WritePacket(packets, packet);
             }
             void Changed(MediaState state)
             {
@@ -103,7 +105,11 @@ internal static class MediaProbe
             await reading.CancelAsync();
             try { await reader; }
             catch (OperationCanceledException) when (reading.IsCancellationRequested && !ct.IsCancellationRequested) { }
-            finally { packets?.Dispose(); }
+            finally
+            {
+                if (tapped is not null) tapped.VideoPacketTap = null;
+                packets?.Dispose();
+            }
         }
     }
 }

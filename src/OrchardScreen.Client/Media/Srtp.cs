@@ -5,6 +5,18 @@ using System.Security.Cryptography;
 
 namespace OrchardScreen.Client;
 
+internal static class RtpSequence
+{
+    /// <summary>RFC 3711 §3.3.1: the rollover counter that puts seq closest to the highest index.</summary>
+    internal static uint EstimateRoc(ulong highest, ushort seq)
+    {
+        uint roc = (uint)(highest >> 16);
+        ushort last = (ushort)highest;
+        if (last < 0x8000) return seq - last > 0x8000 && roc > 0 ? roc - 1 : roc;
+        return last - 0x8000 > seq ? roc + 1 : roc;
+    }
+}
+
 /// <summary>Receiving side of one SRTP key blob (§10.5): AES-256 counter mode, HMAC-SHA1 with an 80-bit
 /// tag, RFC 3711 key derivation with a key derivation rate of 0. Tracks the rollover counter and drops
 /// repeated RTP packets per SSRC. Use each receiver on a single thread.</summary>
@@ -73,14 +85,7 @@ internal sealed class SrtpReceiver : IDisposable
     {
         private ulong highest = index, window = 1;
 
-        /// <summary>RFC 3711 §3.3.1: the ROC that puts seq closest to the highest index.</summary>
-        internal uint EstimateRoc(ushort seq)
-        {
-            uint roc = (uint)(highest >> 16);
-            ushort last = (ushort)highest;
-            if (last < 0x8000) return seq - last > 0x8000 && roc > 0 ? roc - 1 : roc;
-            return last - 0x8000 > seq ? roc + 1 : roc;
-        }
+        internal uint EstimateRoc(ushort seq) => RtpSequence.EstimateRoc(highest, seq);
 
         internal bool Accept(ulong index)
         {

@@ -82,6 +82,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             return (mode.LogicalWidth, mode.LogicalHeight);
         }
     }
+    internal string Host => options.Host;
     internal ReadOnlyMemory<byte> ServerNameField { get; private set; }
     public bool CanReceiveFiles => ServerNameField.Length >= 22 && (ServerNameField.Span[6 + 0x20 / 8] & 0xa0) == 0xa0;
     public event Action<uint, string>? DropTargetReceived;

@@ -86,7 +86,7 @@ internal static class Program
                         if (!uint.TryParse(Value(), out rotations) || rotations is not (0 or 7))
                             throw new ArgumentException("Expected --rotations 0 or 7.");
                         break;
-                    default: throw new ArgumentException($"Unknown option {option}. {Usage}");
+                    default: throw UnknownOption(option, Usage);
                 }
             }
             if (string.IsNullOrWhiteSpace(user)) throw new ArgumentException($"Missing --user. {Usage}");
@@ -103,11 +103,9 @@ internal static class Program
             else if (dropAt.HasValue || enterAt.HasValue || encryptedPointer.HasValue)
                 throw new ArgumentException("--drop-at, --enter-at and --pointer require --probe-drop.");
             if (promise && (challengeOnly || probeInput || drop != null || watch > 0 ||
-                probeMedia > 0 || trace || local != null || !OperatingSystem.IsMacOS() ||
-                !System.Net.IPAddress.TryParse(args[0], out var target) || !System.Net.IPAddress.IsLoopback(target)))
+                probeMedia > 0 || trace || local != null))
                 throw new ArgumentException("--probe-promise requires a macOS loopback IP and a dedicated session.");
-            if (probeInput && (challengeOnly || !OperatingSystem.IsMacOS() ||
-                !System.Net.IPAddress.TryParse(args[0], out var address) || !System.Net.IPAddress.IsLoopback(address)))
+            if (probeInput && challengeOnly)
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
             if (watch > 0 && (challengeOnly || probeInput))
                 throw new ArgumentException("--watch requires a full session and no probe.");
@@ -144,6 +142,17 @@ internal static class Program
         }
     }
 
+    internal static ArgumentException UnknownOption(string option, string usage)
+    {
+        if (!option.StartsWith('-')) return new($"Unexpected argument. {usage}");
+        int end = option.IndexOfAny(['=', ':']);
+        return new($"Unknown option {(end < 0 ? option : option[..end])}. {usage}");
+    }
+
+    internal static string RequireEnvironmentPassword() =>
+        Environment.GetEnvironmentVariable("ORCHARDSCREEN_PASSWORD") is { Length: > 0 } password
+            ? password : throw new IOException("Live probes require a nonempty ORCHARDSCREEN_PASSWORD.");
+
     internal static async ValueTask<string?> Password(CancellationToken ct)
     {
         if (Environment.GetEnvironmentVariable("ORCHARDSCREEN_PASSWORD") is string value) return value;
@@ -173,7 +182,7 @@ internal static class Program
         if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); Console.WriteLine(Relay.Usage); Console.WriteLine(VideoDump.Usage); Console.WriteLine(MetricsCommand.Usage); return 0; }
         try
         {
-            if (args is ["relay", .. var rest]) return await Relay.Run(rest, Password);
+            if (args is ["relay", .. var rest]) return await Relay.Run(rest, _ => ValueTask.FromResult<string?>(RequireEnvironmentPassword()));
             if (args is ["depacketize", .. var files]) return VideoDump.Replay(files);
             if (args is ["metrics", .. var options])
             {
@@ -181,6 +190,9 @@ internal static class Program
                 return 0;
             }
             var a = Arguments.Parse(args);
+            string? livePassword = a.ProbeInput || a.ProbePromise || a.Drop != null || a.ProbeMedia > 0 || a.Watch > 0 || a.Resize.HasValue
+                ? RequireEnvironmentPassword() : null;
+            if (a.ProbeInput || a.ProbePromise || a.Drop != null) LiveSafety.RequireLocalMac(a.Connection.Host);
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
             Console.CancelKeyPress += interrupt;
@@ -199,10 +211,10 @@ internal static class Program
             {
                 if (a.ProbePromise)
                 {
-                    await new PromiseProbe(session).Run(cancel.Token);
+                    await new PromiseProbe(session).Run(livePassword!, cancel.Token);
                     return 0;
                 }
-                await session.ConnectAsync(a.ChallengeOnly ? _ => ValueTask.FromResult<string?>(null) : Password, cancel.Token);
+                await session.ConnectAsync(a.ChallengeOnly || livePassword != null ? _ => ValueTask.FromResult(livePassword) : Password, cancel.Token);
                 if (a.ProbeInput)
                 {
                     await InputProbe.Run(session, cancel.Token);

@@ -128,9 +128,9 @@ internal sealed class FileUpload(uint id, Func<byte[], ValueTask> write,
             try
             {
                 await Send(FileCopy.Stop(id)).ConfigureAwait(false);
-                if (failure.Status == UploadStatus.TimedOut) return failure;
                 var stopped = await done.Task.WaitAsync(stopTimeout).ConfigureAwait(false);
-                if (stopped.Status == UploadStatus.Disconnected) return stopped;
+                if (stopped.Status == UploadStatus.Disconnected && failure.Status != UploadStatus.TimedOut) return stopped;
+                failure = failure with { FinalName = stopped.FinalName };
             }
             catch (TimeoutException) { }
             catch (Exception) when (done.Task.IsCompleted) { return await ReceiverResult(); }

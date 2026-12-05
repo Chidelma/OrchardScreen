@@ -22,27 +22,10 @@ internal sealed class PromiseProbe(RfbSession session)
 
     private void Log(string message) => Console.WriteLine($"{clock.Elapsed.TotalSeconds,8:F3}s {message}");
 
-    private static Process Start(string executable, params string[] arguments)
-    {
-        var info = new ProcessStartInfo(executable)
-        {
-            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
-        };
-        info.Environment.Remove("ORCHARDSCREEN_PASSWORD");
-        foreach (var arg in arguments) info.ArgumentList.Add(arg);
-        return Process.Start(info) ?? throw new IOException($"Could not start {executable}");
-    }
-
     private async Task Idle(string step, CancellationToken ct, bool quiet = false)
     {
-        using var ioreg = Start("/usr/sbin/ioreg", "-r", "-c", "IOHIDSystem", "-d", "1");
-        var text = await ioreg.StandardOutput.ReadToEndAsync(ct);
-        await ioreg.WaitForExitAsync(ct);
-        var matches = Regex.Matches(text, @"""HIDIdleTime""\s*=\s*(\d+)");
-        if (ioreg.ExitCode != 0 || matches.Count == 0) throw new IOException("Cannot determine HIDIdleTime.");
-        double seconds = matches.Min(m => ulong.Parse(m.Groups[1].Value) / 1e9);
-        if (!quiet || seconds <= 60) Log($"{step}, HIDIdleTime={seconds:F2}s");
-        if (seconds <= 60) throw new IOException("HIDIdleTime must exceed 60s; stopped.");
+        double seconds = await LiveSafety.RequireMacIdleAsync(ct);
+        if (!quiet) Log($"{step}, HIDIdleTime={seconds:F2}s");
     }
 
     private async Task<string> Command(Process guardian, string command, CancellationToken ct)
@@ -56,11 +39,9 @@ internal sealed class PromiseProbe(RfbSession session)
         return reply;
     }
 
-    internal async Task Run(CancellationToken ct)
+    internal async Task Run(string password, CancellationToken ct)
     {
         await Idle("1 handshake", ct);
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ORCHARDSCREEN_PASSWORD")))
-            throw new IOException("ORCHARDSCREEN_PASSWORD is missing.");
         session.ClipboardHeader += (outgoing, header) =>
             Log($"{(outgoing ? "C→S" : "S→C")} {Convert.ToHexString(header.Span)}");
         using var steps = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -80,7 +61,7 @@ internal sealed class PromiseProbe(RfbSession session)
 
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         handshake.CancelAfter(TimeSpan.FromSeconds(15));
-        await session.ConnectAsync(_ => ValueTask.FromResult(Environment.GetEnvironmentVariable("ORCHARDSCREEN_PASSWORD")), handshake.Token);
+        await session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), handshake.Token);
 
         using var reading = new CancellationTokenSource();
 
@@ -100,7 +81,7 @@ internal sealed class PromiseProbe(RfbSession session)
         {
             await frame.Task.WaitAsync(TimeSpan.FromSeconds(12), steps.Token);
             await Task.Delay(4500, steps.Token);
-            using var guardian = Start("/usr/bin/swift", Helper);
+            using var guardian = LiveSafety.StartSanitizedProcess("/usr/bin/swift", Helper);
             try
             {
                 await Idle("2 save and enable monitoring", steps.Token);
@@ -362,8 +343,8 @@ internal sealed class PromiseProbe(RfbSession session)
         var start = clock.Elapsed;
         var demand = new TaskCompletionSource<ClipboardReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         pendingRead = demand;
-        using var helper = image == null ? Start("/usr/bin/swift", Helper, "read", type, Marker)
-            : Start("/usr/bin/swift", Helper, "read-base64", type, Convert.ToBase64String(image), imageMarker!);
+        using var helper = image == null ? LiveSafety.StartSanitizedProcess("/usr/bin/swift", Helper, "read", type, Marker)
+            : LiveSafety.StartSanitizedProcess("/usr/bin/swift", Helper, "read-base64", type, Convert.ToBase64String(image), imageMarker!);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(60));
         var completed = helper.StandardOutput.ReadToEndAsync(limit.Token);

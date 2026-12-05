@@ -22,7 +22,6 @@ internal static class InputProbe
     [DllImport(CoreGraphics)] private static extern nint CGEventCreateKeyboardEvent(nint source, ushort key,
         [MarshalAs(UnmanagedType.I1)] bool down);
     [DllImport(CoreGraphics)] private static extern void CGEventPost(uint tap, nint e);
-    [DllImport(CoreGraphics)] private static extern double CGEventSourceSecondsSinceLastEventType(int state, uint type);
     [DllImport(CoreGraphics)] private static extern ulong CGEventSourceFlagsState(int state);
     [DllImport(CoreGraphics)] [return: MarshalAs(UnmanagedType.I1)]
     private static extern bool CGEventSourceButtonState(int state, uint button);
@@ -61,7 +60,7 @@ internal static class InputProbe
         return true;
     }
 
-    internal static async Task Run(RfbSession session, CancellationToken ct)
+    internal static async Task Run(RfbSession session, CancellationToken ct, Func<CancellationToken, Task<double>>? readIdle = null)
     {
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using (var startup = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -80,13 +79,12 @@ internal static class InputProbe
         {
             // Live Mac: input sent within about 1.8 s of the first frame is dropped.
             await Task.Delay(TimeSpan.FromSeconds(2.5), ct);
+            double idle = await LiveSafety.RequireMacIdleAsync(ct, readIdle);
             var bounds = CGDisplayBounds(CGMainDisplayID());
             var input = session.InputSize;
             if (CGGetActiveDisplayList(0, 0, out uint count) != 0 || count != 1 ||
                 bounds.Origin != default || bounds.Width != input.Width || bounds.Height != input.Height)
                 throw new IOException("Input probe requires one display with matching local and remote logical bounds.");
-            double idle = CGEventSourceSecondsSinceLastEventType(CombinedSession, uint.MaxValue);
-            if (idle < 2) throw new IOException("Input probe stopped because the desktop is receiving other input.");
             Console.WriteLine($"Desktop idle for {idle:F1}s before probing");
             RequireReleasedInput();
 
@@ -97,9 +95,10 @@ internal static class InputProbe
         }
         finally
         {
+            bool readerFaulted = reader.IsFaulted;
             await reading.CancelAsync();
             try { await reader; }
-            catch (OperationCanceledException) when (reading.IsCancellationRequested) { }
+            catch (Exception e) when (!readerFaulted && reading.IsCancellationRequested && e is OperationCanceledException or IOException) { }
         }
     }
 

@@ -8,6 +8,13 @@ public class SrtpTests
     private static readonly byte[] MasterKey = Convert.FromHexString("f0f04914b513f2763a1b1fa130f10e2998f6f6e43e4309d1e622a0e332b9f1b6");
     private static readonly byte[] MasterSalt = Convert.FromHexString("3b04803de51ee7c96423ab5b78d2");
 
+    [Theory]
+    [InlineData(0x0000_ffffUL, (ushort)0x0000, 1u)]
+    [InlineData(0x0001_0000UL, (ushort)0xffff, 0u)]
+    [InlineData(0x0000_0000UL, (ushort)0xffff, 0u)]
+    public void EstimatesRolloverAcrossSequenceBoundary(ulong highest, ushort sequence, uint roc) =>
+        Assert.Equal(roc, RtpSequence.EstimateRoc(highest, sequence));
+
     [Fact]
     public void Rfc6188Section72KeyDerivation()
     {
@@ -106,6 +113,17 @@ public class SrtpTests
         Assert.True(receiver.UnprotectRtp(Protect(10, 0, 3, [10]), out _, out _).IsEmpty);
         Assert.False(receiver.UnprotectRtp(Protect(100, 0, 3, [100]), out _, out _).IsEmpty);
         Assert.True(receiver.UnprotectRtp(Protect(20, 0, 3, [20]), out _, out _).IsEmpty);
+    }
+
+    [Fact]
+    public void ReplayWindowAcceptsAge63AndRejectsAge64()
+    {
+        using var receiver = new SrtpReceiver([.. MasterKey, .. MasterSalt]);
+        Assert.False(receiver.UnprotectRtp(Protect(100, 0, 3, [1]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(37, 0, 3, [2]), out _, out _).IsEmpty);
+        Assert.True(receiver.UnprotectRtp(Protect(36, 0, 3, [3]), out bool authenticated, out ulong index).IsEmpty);
+        Assert.True(authenticated);
+        Assert.Equal(36UL, index);
     }
 
     [Theory]

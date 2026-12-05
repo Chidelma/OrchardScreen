@@ -23,7 +23,7 @@ internal static class MetricsReader
         {
             FileStream stream;
             try { stream = new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-            catch (FileNotFoundException) when (directory) { continue; }
+            catch (IOException) when (directory) { continue; }
             using var reader = new StreamReader(stream);
             MetricsSummary? current = null;
             while (reader.ReadLine() is { } line)

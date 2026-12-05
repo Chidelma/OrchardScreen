@@ -24,6 +24,8 @@ jobs:
       - run: dotnet test
       - if: runner.os == 'Linux'
         run: |
+          node --test scripts/repo-guard.test.mjs
+          node scripts/repo-guard.mjs
           node --test scripts/release-changelog.test.mjs
           node scripts/release-changelog.mjs --verify --manifest Directory.Build.props
       - if: runner.os == 'Windows'

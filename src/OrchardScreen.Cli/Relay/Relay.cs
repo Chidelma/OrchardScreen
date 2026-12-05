@@ -28,23 +28,28 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
                 case "--user": user = Value(); break;
                 case "--capture": path = Value(); break;
                 case "--media-keys": keyPath = Value(); break;
-                default: throw new ArgumentException($"Unknown option {option}. {Usage}");
+                default: throw Program.UnknownOption(option, Usage);
             }
         }
         if (listen is null || upstream is null || string.IsNullOrWhiteSpace(user) || path is null) throw new ArgumentException(Usage);
+        if (keyPath != null && string.Equals(CanonicalPath(path), CanonicalPath(keyPath), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("--media-keys must differ from --capture.");
         if (!IsLocal(listen.Address) || !IsLocal(upstream.Address))
             throw new ArgumentException("--listen and --upstream must both be addresses of this machine.");
 
         using var cancel = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
         string password = await getPassword(cancel.Token) ?? throw new OperationCanceledException("No password.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        if (keyPath != null && Path.GetDirectoryName(Path.GetFullPath(keyPath)) is { Length: > 0 } keyDir)
+            Directory.CreateDirectory(keyDir);
         using var capture = new Capture(path, keyPath);
         using var rsa = LoadKey(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "relay-rsa.pem"));
         var relay = new Relay(upstream, user, password, capture, rsa);
         var listener = new TcpListener(listen);
         listener.Start();
         capture.Event(0, $"listening on {listen}, upstream {upstream}, capture {Path.GetFullPath(path)}");
+        ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        Console.CancelKeyPress += interrupt;
         try
         {
             for (int conn = 1; ; conn++)
@@ -54,7 +59,7 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
             }
         }
         catch (OperationCanceledException) { return 0; }
-        finally { listener.Stop(); }
+        finally { Console.CancelKeyPress -= interrupt; listener.Stop(); }
     }
 
     /// <summary>Screen Sharing.app caches a server's RSA key per address and later skips the key request,
@@ -71,6 +76,28 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
             writer.Write(rsa.ExportRSAPrivateKeyPem());
         }
         return rsa;
+    }
+
+    private static string CanonicalPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        var tail = new Stack<string>();
+        string? probe = full;
+        while (!string.IsNullOrEmpty(probe) && !File.Exists(probe) && !Directory.Exists(probe) &&
+            new FileInfo(probe).LinkTarget is null)
+        {
+            string? parent = Path.GetDirectoryName(probe);
+            if (parent is null || parent == probe) break;
+            tail.Push(Path.GetFileName(probe));
+            probe = parent;
+        }
+        string resolved = probe ?? full;
+        if (File.Exists(resolved) || new FileInfo(resolved).LinkTarget is not null)
+            resolved = File.ResolveLinkTarget(resolved, returnFinalTarget: true)?.FullName ?? resolved;
+        else if (Directory.Exists(resolved))
+            resolved = Directory.ResolveLinkTarget(resolved, returnFinalTarget: true)?.FullName ?? resolved;
+        while (tail.TryPop(out string? part)) resolved = Path.Combine(resolved, part);
+        return Path.GetFullPath(resolved);
     }
 
     private static bool IsLocal(IPAddress address) => IPAddress.IsLoopback(address) ||

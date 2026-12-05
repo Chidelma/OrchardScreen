@@ -9,15 +9,31 @@ namespace OrchardScreen.Cli;
 // always logged in full; larger ones only until the direction's HexBudget is spent. With a key file,
 // each offer's key blobs are also written there, labelled, so a packet capture of that session can be
 // decrypted; the JSON Lines capture stays redacted.
-internal sealed class Capture(string path, string? keyPath = null) : IDisposable
+internal sealed class Capture : IDisposable
 {
     internal const int KeyLength = 46;
     private const int SmallRecord = 4096;
     private const long HexBudget = 8L << 20;
-    private readonly StreamWriter writer = new(path, append: true) { AutoFlush = true };
+    private readonly StreamWriter writer;
+    private readonly StreamWriter? keyWriter;
     private readonly Lock gate = new();
     private readonly List<byte[]> keys = [];
     private readonly Dictionary<string, long> hexBytes = [];
+
+    internal Capture(string path, string? keyPath = null)
+    {
+        writer = OpenAppend(path);
+        if (keyPath is null) return;
+        try { keyWriter = OpenAppend(keyPath); }
+        catch
+        {
+            writer.Dispose();
+            throw;
+        }
+    }
+
+    private static StreamWriter OpenAppend(string path) =>
+        new(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
 
     internal void Event(int conn, string text)
     {
@@ -65,8 +81,7 @@ internal sealed class Capture(string path, string? keyPath = null) : IDisposable
             if (offset + KeyLength <= body.Length && body.Slice(offset, KeyLength).IndexOfAnyExcept((byte)0) >= 0)
             {
                 keys.Add(body.Slice(offset, KeyLength).ToArray());
-                if (keyPath is not null)
-                    File.AppendAllText(keyPath, $"{{\"t\":\"{DateTimeOffset.Now:O}\",\"key\":\"{label}\",\"hex\":\"{Convert.ToHexStringLower(body.Slice(offset, KeyLength))}\"}}\n");
+                keyWriter?.WriteLine($"{{\"t\":\"{DateTimeOffset.Now:O}\",\"key\":\"{label}\",\"hex\":\"{Convert.ToHexStringLower(body.Slice(offset, KeyLength))}\"}}");
             }
     }
 
@@ -88,6 +103,7 @@ internal sealed class Capture(string path, string? keyPath = null) : IDisposable
         lock (gate)
         {
             foreach (var key in keys) Array.Clear(key);
+            keyWriter?.Dispose();
             writer.Dispose();
         }
     }

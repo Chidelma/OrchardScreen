@@ -61,10 +61,12 @@ internal sealed class MetricsSegmentWriter(string directory, MetricsMeta meta, l
             long length = file.Length;
             try
             {
+                // Unix allows unlinking an open segment. Hold the exclusive share lock through deletion.
+                using var exclusive = OperatingSystem.IsWindows() ? null : file.Open(FileMode.Open, FileAccess.Read, FileShare.None);
                 file.Delete();
                 total -= length;
             }
-            catch (IOException) { } // Windows keeps a segment while a viewer has it open.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

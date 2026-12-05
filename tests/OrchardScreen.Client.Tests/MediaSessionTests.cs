@@ -9,6 +9,47 @@ public class MediaSessionTests
     private static byte[] VideoKey(byte[] offer) =>
         offer.AsSpan(0x80 + Wire.U16(offer, 0x0a) + 46, 46).ToArray();
 
+    [Fact(Timeout = 5000)]
+    public async Task DetachingVideoPacketTapWaitsForCallbackAndSkipsLaterPackets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var media = new MediaSession(IPAddress.Loopback, 0, 0);
+        var key = VideoKey(media.CreateOffer());
+        using var peer = new UdpClient(AddressFamily.InterNetwork);
+        async Task Send(byte seq) =>
+            await peer.SendAsync(SrtpSender.Protect(key, seq, 0, 20, [0x28, 1, 0, seq, 1], true),
+                media.LocalVideoEndPoint, ct);
+
+        int callbacks = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        media.VideoPacketTap = _ =>
+        {
+            Interlocked.Increment(ref callbacks);
+            entered.TrySetResult();
+            release.Wait();
+        };
+        media.Answered(Stopwatch.GetTimestamp(), 20);
+        var detach = new Thread(() => media.VideoPacketTap = null) { IsBackground = true };
+        try
+        {
+            await Send(1);
+            await entered.Task.WaitAsync(ct);
+            detach.Start();
+            // The setter is the thread's only operation. Observe it blocked or finished before releasing the tap.
+            while (detach.IsAlive && !detach.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin))
+                await Task.Yield();
+            Assert.True(detach.IsAlive, "Detaching returned while the callback was still running.");
+        }
+        finally { release.Set(); }
+
+        Assert.True(detach.Join(TimeSpan.FromSeconds(1)));
+        await Send(2);
+        Assert.Equal(1, (await media.Video.ReadAsync(ct)).Don);
+        Assert.Equal(2, (await media.Video.ReadAsync(ct)).Don);
+        Assert.Equal(1, callbacks);
+    }
+
     [Theory(Timeout = 5000)]
     [InlineData(null)] // Established stream with no display change
     [InlineData(0)]    // 0x1d is in flight
