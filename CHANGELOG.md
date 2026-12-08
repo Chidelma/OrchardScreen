@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Multiple Mac displays**: When the Mac has more than one display, such as an external monitor or another app's virtual display, clicks, scrolling, and dropped files in HEVC video now land where you point. Before, they were stretched across all the Mac's displays and missed. After a resize from **Match window**, the old picture ignores clicks until the new one appears.
+
 ## [0.2.1] - 2026-12-05
 
 Gets HEVC video back automatically after packet loss.

@@ -39,32 +39,38 @@ internal readonly record struct PixelFormat(byte Bits, bool TrueColour, bool Big
 
 internal static class Metadata
 {
-    internal static Rectangle Bounds(ReadOnlySpan<byte> b) => new(Wire.U16(b), Wire.U16(b, 2), Wire.U16(b, 4), Wire.U16(b, 6));
+    private static Rectangle DisplayBounds(ReadOnlySpan<byte> data)
+    {
+        int top = BinaryPrimitives.ReadInt16BigEndian(data), left = BinaryPrimitives.ReadInt16BigEndian(data[2..]);
+        return new(left, top, BinaryPrimitives.ReadInt16BigEndian(data[6..]) - left,
+            BinaryPrimitives.ReadInt16BigEndian(data[4..]) - top);
+    }
 
     internal static DisplayLayout Layout(ReadOnlySpan<byte> b, Rectangle header)
     {
         // Input excludes the length prefix. §8.4 describes two geometry leaders.
         if (b.Length < 10) throw new InvalidDataException("Short display layout.");
-        var fields = new Fields(b);
-        ushort version = fields.Word();
+        ushort version = Wire.U16(b);
         if (version != 5) throw new InvalidDataException($"Unsupported display layout version {version}.");
         int lw = Wire.U16(b, 2), lh = Wire.U16(b, 4), bw = Wire.U16(b, 6), bh = Wire.U16(b, 8);
         // The live geometry leader precedes the optional display records. A scaled RFB
         // view can have fewer backing pixels than logical points. The provider form
         // instead starts with a display ID (including the 0xffffffff sentinel) and flags.
-        if (lw is > 0 and < 65535 && lh is > 0 and < 65535 && bw > 0 && bh > 0)
+        bool live = lw is > 0 and < 65535 && lh is > 0 and < 65535 && bw > 0 && bh > 0;
+        int leader = live ? 10 : 2;
+        if (live && b.Length < leader + 10)
             return new(lw, lh, bw, bh, uint.MaxValue, 0, []);
 
-        uint current = fields.Dword(), flags = fields.Dword();
-        _ = fields.Word();
+        uint current = Wire.U32(b, leader), flags = Wire.U32(b, leader + 4);
         var displays = new List<DisplayInfo>();
-        var records = b[12..];
+        var records = b[Math.Min(leader + 10, b.Length)..];
         while (records.Length >= 56)
         {
-            displays.Add(new(Wire.U32(records, 16), Bounds(records[20..]), Bounds(records[28..]), Wire.U32(records, 36)));
+            displays.Add(new(Wire.U32(records, 16), DisplayBounds(records[20..]), DisplayBounds(records[28..]), Wire.U32(records, 36)));
             records = records[56..];
         }
-        if (displays.Count == 0) throw new InvalidDataException("Display layout has no complete display records.");
+        if (live) return new(lw, lh, bw, bh, current, flags, displays.AsReadOnly());
+        if (displays.Count == 0) return new(header.Width, header.Height, header.Width, header.Height, current, flags, []);
         var main = displays.Find(d => d.Id == current) ?? displays.Find(d => (d.Flags & 1) != 0) ?? displays[0];
         var logical = main.GlobalBounds;
         var backing = main.ScaledBounds;

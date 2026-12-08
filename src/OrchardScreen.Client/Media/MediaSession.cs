@@ -165,9 +165,9 @@ public sealed class MediaSession : IDisposable
         }
     }
 
-    internal void SetInitialLayout(DisplayLayout layout)
+    internal void SetCanvasSize((int Width, int Height) size)
     {
-        lock (statsLock) pictures.Layout = layout;
+        lock (statsLock) pictures.CanvasSize = size;
     }
 
     private byte[] PrepareOffer(bool retainForReuse)
@@ -195,7 +195,7 @@ public sealed class MediaSession : IDisposable
         }
     }
 
-    internal byte[]? BeginReoffer(DisplayLayout layout, bool reuseOffer = false)
+    internal byte[]? BeginReoffer((int Width, int Height) canvasSize, bool reuseOffer = false)
     {
         lock (lifecycle)
         lock (statsLock)
@@ -205,7 +205,7 @@ public sealed class MediaSession : IDisposable
                 throw new InvalidOperationException("The initial media offer was not retained for a reuse experiment.");
             reofferPending = true;
             offerSentAt = null;
-            pictures.StartStream(layout, reuseOffer);
+            pictures.StartStream(canvasSize, reuseOffer);
             audio.AllowSourceChange();
             feedbackPeer = null;
             reportedRateKbps = null;

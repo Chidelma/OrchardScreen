@@ -15,6 +15,30 @@ public class RenderTests
         reduction == 1 ? coordinate % 2 == 0 : coordinate % 4 == coordinate / 4;
 
     [Fact]
+    public void ACanvasOutlivingItsDisplayResizeStopsTakingInput()
+    {
+        var layout = new DisplayLayout(3626, 1200, 7252, 2400, uint.MaxValue, 0, new DisplayInfo[]
+        {
+            new(81, new(0, 0, 1706, 1066), new(0, 0, 3412, 2132), 1),
+            new(89, new(1706, 0, 1920, 1200), new(3412, 0, 3840, 2400), 0)
+        });
+        var shown = layout.SessionRegion(81, null);
+        // Match window made display 81 narrower. The old 3412x2132 picture is still on screen.
+        var resized = layout with { Displays = new DisplayInfo[]
+        {
+            layout.Displays[0] with { GlobalBounds = new(0, 0, 1600, 1066), ScaledBounds = new(0, 0, 3200, 2132) },
+            layout.Displays[1] with { GlobalBounds = new(1600, 0, 1920, 1200), ScaledBounds = new(3200, 0, 3840, 2400) }
+        } };
+        var region = RenderLoop.CanvasRegion(resized.SessionRegion(81, null), (3412, 2132), shown);
+        Assert.Equal(shown, region);
+        Assert.False(resized.StillMaps(region));
+        // The new canvas takes the new region.
+        Assert.Equal(resized.SessionRegion(81, null), RenderLoop.CanvasRegion(resized.SessionRegion(81, null), (3200, 2132), shown));
+        // A layout resent with the same geometry keeps input flowing on the same canvas.
+        Assert.True(layout.StillMaps(RenderLoop.CanvasRegion(layout.SessionRegion(81, null), (3412, 2132), shown)));
+    }
+
+    [Fact]
     public void WarpPreservesFineRgbLinesAtQuarterSize()
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");

@@ -1,9 +1,33 @@
+using OrchardScreen.Client;
 using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Viewer.Tests;
 
 public class ViewportTests
 {
+    [Fact]
+    public void PresentedCanvasMapsTheVisiblePointUntilItsDisplayMoves()
+    {
+        var layout = new DisplayLayout(3626, 1200, 7252, 2400, uint.MaxValue, 0,
+            [new(81, new(0, 0, 1706, 1066), new(0, 0, 3412, 2132), 1),
+             new(89, new(1706, 0, 1920, 1200), new(3412, 0, 3840, 2400), 0)]);
+        var region = layout.PresentedRegion((3412, 2132));
+        var view = Viewport.Create(new(3412, 2132, 1, 1), region, ScaleMode.Actual, 0, 0, region.PixelSize);
+        Assert.True(view.Map(1191, 2038, false, out int x, out int y));
+        Assert.Equal((595, 1019), (x, y));
+        Assert.Equal((1190, 2038), region.PointerPixels(x, y));
+        // A resent layout with the same geometry, or a video recovery, keeps the mapping usable.
+        Assert.True(layout with { Displays = [.. layout.Displays] } is var resent && resent.StillMaps(view.Region));
+        // The display grew or moved: the old picture no longer says where a click lands.
+        Assert.False((layout with { Displays = [layout.Displays[0] with { ScaledBounds = new(0, 0, 3840, 2160) }, layout.Displays[1]] })
+            .StillMaps(view.Region));
+        Assert.False((layout with { Displays = [layout.Displays[0] with { ScaledBounds = new(3840, 0, 3412, 2132) },
+            layout.Displays[1] with { ScaledBounds = new(0, 0, 3840, 2400) }] }).StillMaps(view.Region));
+        Assert.False((layout with { Displays = [] }).StillMaps(view.Region));
+        Assert.True(layout.StillMaps(layout.FramebufferRegion));
+        Assert.False(layout.StillMaps(default));
+    }
+
     [Fact]
     public void FitAndInputSharePhysicalLetterboxWithNonSquareDpi()
     {

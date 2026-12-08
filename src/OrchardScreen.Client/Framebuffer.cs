@@ -7,8 +7,58 @@ public readonly record struct Rectangle(int X, int Y, int Width, int Height);
 public sealed record FrameUpdate(Framebuffer Framebuffer, IReadOnlyList<Rectangle> Regions);
 public sealed record CursorShape(uint Id, Rectangle Geometry, ReadOnlyMemory<byte> Bgra);
 public sealed record DisplayInfo(uint Id, Rectangle GlobalBounds, Rectangle ScaledBounds, uint Flags);
+public readonly record struct PresentationRegion(Rectangle Pixels, int LogicalWidth, int LogicalHeight, uint? DisplayId = null)
+{
+    public (int Width, int Height) LogicalSize => (LogicalWidth, LogicalHeight);
+    public (int Width, int Height) PixelSize => (Pixels.Width, Pixels.Height);
+
+    internal (int X, int Y) PointerPixels(int x, int y)
+    {
+        if ((uint)x >= LogicalWidth) throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= LogicalHeight) throw new ArgumentOutOfRangeException(nameof(y));
+        return (Pixels.X + (int)((long)x * Pixels.Width / LogicalWidth),
+            Pixels.Y + (int)((long)y * Pixels.Height / LogicalHeight));
+    }
+}
+
 public sealed record DisplayLayout(int LogicalWidth, int LogicalHeight, int Width, int Height,
-    uint CurrentDisplay, uint Flags, IReadOnlyList<DisplayInfo> Displays);
+    uint CurrentDisplay, uint Flags, IReadOnlyList<DisplayInfo> Displays)
+{
+    public PresentationRegion FramebufferRegion => new(new(0, 0, Width, Height), LogicalWidth, LogicalHeight);
+
+    public PresentationRegion PresentedRegion((int Width, int Height)? canvas) =>
+        canvas is { } size ? Region(Matching(size)) : FramebufferRegion;
+
+    internal PresentationRegion SessionRegion(uint? displayId, (int Width, int Height)? canvas) =>
+        Region(Find(displayId) ?? (canvas is { } size ? Matching(size) : null) ?? Displays.FirstOrDefault(display => (display.Flags & 1) != 0));
+
+    /// <summary>Whether input mapped through <paramref name="region"/> still reaches the same place in this layout.</summary>
+    public bool StillMaps(PresentationRegion region) =>
+        region.LogicalWidth > 0 && (region.DisplayId is { } id ? Find(id) is { } display && Region(display) == region : FramebufferRegion == region);
+
+    private DisplayInfo? Find(uint? id) => id.HasValue ? Displays.FirstOrDefault(display => display.Id == id) : null;
+
+    private DisplayInfo? Matching((int Width, int Height) size)
+    {
+        DisplayInfo? first = null;
+        foreach (var display in Displays)
+        {
+            if ((display.ScaledBounds.Width, display.ScaledBounds.Height) != size) continue;
+            if ((display.Flags & 1) != 0) return display;
+            first ??= display;
+        }
+        return first;
+    }
+
+    private PresentationRegion Region(DisplayInfo? display)
+    {
+        if (display is null) return FramebufferRegion;
+        var pixels = display.ScaledBounds;
+        return new(pixels with { X = pixels.X - Displays.Min(item => item.ScaledBounds.X),
+            Y = pixels.Y - Displays.Min(item => item.ScaledBounds.Y) },
+            display.GlobalBounds.Width, display.GlobalBounds.Height, display.Id);
+    }
+}
 
 public sealed class Framebuffer
 {

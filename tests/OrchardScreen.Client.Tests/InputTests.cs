@@ -92,6 +92,40 @@ public class InputTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 3840)]
+    public async Task PresentedDisplayMapsPointerDragAndScrollOnTheWire(bool secondaryOnLeft, int offset)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        byte[] wrap = new byte[16], rekey = new byte[36];
+        var payload = secondaryOnLeft ? FrameTests.LeftDisplayLayout() : FrameTests.CombinedLayout();
+        using var peer = new RecordLayer(wrap);
+        peer.Install(rekey);
+        byte[] bootstrap = Convert.FromHexString("000200012018000100FF00FF00FF100800000000000000000000000100000000000000000000044F");
+        byte[] update = [.. Convert.FromHexString("000000010000000000000000000004510084"), .. payload];
+        using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
+        await session.ReadMessageAsync(ct);
+        var region = session.DesktopLayout.PresentedRegion((3412, 2132));
+        Assert.Equal(81u, region.DisplayId);
+        await session.SendPointerAsync(595, 1019, PointerButtons.None, ct, region);
+        await session.SendPointerAsync(1265, 1147, PointerButtons.None, ct);
+        await session.SendDragPointerAsync(595, 1019, PointerButtons.Left, ct, region);
+        await session.SendScrollAsync(1705, 1019, PointerButtons.Left, 0, 1, ScrollUnit.Pixels, true, ct, region);
+        var events = stream.DecryptSent(peer).TakeLast(7).ToArray();
+        Assert.Equal($"0500{offset + 1190:X4}07F6", events[0]);
+        Assert.Equal("050009E208F6", events[1]);
+        using var aes = Aes.Create();
+        aes.Key = wrap;
+        aes.Key = aes.DecryptEcb(rekey.AsSpan(4, 16), PaddingMode.None);
+        var drag = aes.DecryptEcb(Convert.FromHexString(events[2]).AsSpan(2), PaddingMode.None);
+        Assert.Equal($"01{offset + 1190:X4}07F6", Convert.ToHexString(drag.AsSpan(11)));
+        Assert.Equal(Convert.ToHexString(Messages.ScrollEvent(offset + 3410, 2038, 0, 1, true, continuous: true)), events[3]);
+        Assert.Equal(new[] { $"0501{offset + 3410:X4}07F6", $"0501{offset + 3408:X4}07F6", $"0501{offset + 3410:X4}07F6" }, events[4..]);
+    }
+
     [Theory(Timeout = 5000)]
     [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, false, 10, 20, 256, 256, 0, -2, "")]
     [InlineData(PointerButtons.Left | PointerButtons.ScrollDown, true, 10, 20, 256, 256, 0, -2, "01@10,20 01@11,20 01@10,20")]
@@ -167,9 +201,9 @@ public class InputTests
             RenderWidth: 3840, RenderHeight: 2160));
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
 
-        Assert.Equal((1920, 1080), session.InputSize);
+        Assert.Equal((1920, 1080), session.DesktopLayout.FramebufferRegion.LogicalSize);
         (int Width, int Height)? sizeAtLayout = null;
-        session.LayoutChanged += _ => sizeAtLayout = session.InputSize;
+        session.LayoutChanged += _ => sizeAtLayout = session.DesktopLayout.FramebufferRegion.LogicalSize;
         await session.SendPointerAsync(1919, 1079, PointerButtons.Left, ct);
         await session.SendScrollAsync(1919, 1079, PointerButtons.ScrollDown, 1, ct);
 

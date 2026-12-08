@@ -159,7 +159,7 @@ internal sealed class VideoFeed : IDisposable
                         {
                             // A queued picture carries the geometry of its offer. The session's current
                             // framebuffer can already belong to a later layout when decoding catches up.
-                            var backing = unit.Layout is { } layout ? (layout.Width, layout.Height) : initialSize;
+                            var backing = unit.CanvasSize ?? initialSize;
                             strips?.Dispose();
                             strips = new(backing.Width, backing.Height);
                             size = shape;

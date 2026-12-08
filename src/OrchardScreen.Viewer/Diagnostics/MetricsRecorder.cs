@@ -27,7 +27,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
     private string? gpuAdapter;
     private Task? closing;
     private PresentationPath path;
-    private MetricSize? canvas;
+    private MetricSize? canvas, presentedInput;
     private DecoderMetrics? decoder;
     private long? decodeFailures;
     private Func<AudioPlaybackSnapshot?>? samplePlayback;
@@ -36,7 +36,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
 
     /// <summary>Connection values read together; ages of packet timestamps are taken at <paramref name="Read"/>.</summary>
     private readonly record struct ConnectionState(MediaSnapshot? Media, double? TcpRttMs, MetricSize? Backing,
-        MetricSize Input, long Read);
+        long Read);
     // After a write fails, producers stop accumulating and no further rows are written.
     private volatile bool failed;
 
@@ -137,12 +137,14 @@ internal sealed class MetricsRecorder : IAsyncDisposable
         lock (recording) interval.Decoded.Add(Ms(arrived, completed));
     }
 
-    public void RecordFramePresented((int Width, int Height)? hevcCanvas, ReadOnlySpan<long> stripArrivals, long submitted)
+    public void RecordFramePresented((int Width, int Height)? hevcCanvas, PresentationRegion region, ReadOnlySpan<long> stripArrivals, long submitted)
     {
         if (failed) return;
         lock (recording)
         {
             path = hevcCanvas.HasValue ? PresentationPath.Hevc : PresentationPath.Rfb;
+            if (presentedInput?.Width != region.LogicalWidth || presentedInput.Height != region.LogicalHeight)
+                presentedInput = new(region.LogicalWidth, region.LogicalHeight);
             if (hevcCanvas is not { } size) return;
             if (canvas?.Width != size.Width || canvas.Height != size.Height) canvas = new(size.Width, size.Height);
             int before = interval.Presented.Count;
@@ -212,9 +214,8 @@ internal sealed class MetricsRecorder : IAsyncDisposable
     private ConnectionState ReadConnection()
     {
         var fb = session.Framebuffer;
-        var input = session.InputSize;
         return new(ConnectionMedia(), session.GetTcpRoundTripTimeMs(), fb is null ? null : new(fb.Width, fb.Height),
-            new(input.Width, input.Height), Stopwatch.GetTimestamp());
+            Stopwatch.GetTimestamp());
     }
 
     private async Task RunAsync()
@@ -249,7 +250,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
             double ms = clock.GetElapsedTime(previous, now).TotalMilliseconds;
             Interval taken;
             PresentationPath displayPath;
-            MetricSize? hevc;
+            MetricSize? hevc, input;
             DecoderMetrics? backend;
             long? failures;
             Func<AudioPlaybackSnapshot?>? playback;
@@ -259,6 +260,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
                 (taken, interval) = (interval, new());
                 (displayPath, hevc, backend, failures, playback) = (path, canvas, decoder, decodeFailures, samplePlayback);
                 adapter = gpuAdapter;
+                input = presentedInput;
             }
             // The device can be recreated on another adapter; each change starts a new meta row.
             if (adapter != meta.GpuAdapter)
@@ -268,7 +270,7 @@ internal sealed class MetricsRecorder : IAsyncDisposable
             }
             var sample = new MetricsSample(clock.GetUtcNow(), Round(clock.GetElapsedTime(started, now).TotalMilliseconds),
                 Round(ms), displayPath, final ? true : null, Round(connection.TcpRttMs),
-                new(connection.Backing, connection.Input, hevc),
+                new(connection.Backing, input, hevc),
                 media is { } m ? new(m.State.ToString(), m.EndReason?.ToString()) : null,
                 Video(media, backend, taken, displayPath, ms, connection.Read), Audio(media?.Stats, playback?.Invoke(), failures, taken),
                 taken.Painted == 0 ? null : new(taken.Painted, taken.RfbBytes, Mbps(taken.RfbBytes, ms), P95(taken.Requested)),

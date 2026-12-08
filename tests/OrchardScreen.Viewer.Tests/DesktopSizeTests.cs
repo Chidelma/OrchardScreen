@@ -1,9 +1,25 @@
+using OrchardScreen.Client;
 using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Viewer.Tests;
 
 public class DesktopSizeTests
 {
+    [Fact]
+    public async Task MatchWindowConfirmsTheSessionDisplayInsteadOfTheCombinedDesktop()
+    {
+        var layout = new DisplayLayout(3626, 1200, 7252, 2400, uint.MaxValue, 0,
+            [new(89, new(1706, 0, 1920, 1200), new(3412, 0, 3840, 2400), 0),
+             new(81, new(0, 0, 1706, 1066), new(0, 0, 3412, 2132), 1)]);
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        var desired = new DesktopSize(3412, 2132, 1706, 1066);
+        var resolution = new WindowResolution(default) { Desired = desired };
+        resolution.Confirm(DesktopSize.From(session.SessionDisplay(layout)));
+        Assert.Equal(desired, resolution.Current);
+        Assert.Null(resolution.TakeRequest(false));
+        Assert.Equal(new DesktopSize(3840, 2400, 1920, 1200), DesktopSize.From(layout.SessionRegion(89, null)));
+    }
+
     [Theory]
     [InlineData(1572, 896, 1.5, 3144, 1792, 1572, 896)]
     [InlineData(1573, 897, 2.0, 3144, 1792, 1572, 896)]

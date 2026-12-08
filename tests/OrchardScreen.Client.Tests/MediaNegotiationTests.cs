@@ -225,7 +225,7 @@ public class MediaNegotiationTests
         await session.SetDisplaySizeAsync(4, 2, 2, 1, ct);
         Assert.Equal(Messages.DynamicDisplayConfiguration(new(4, 2, 2, 1)), await fixture.Next());
         await fixture.Update(0x451, geometry);
-        Assert.Equal((2, 1), session.InputSize);
+        Assert.Equal((2, 1), session.DesktopLayout.FramebufferRegion.LogicalSize);
         Assert.Equal((4, 2), (session.Framebuffer.Width, session.Framebuffer.Height));
         Assert.Equal(Messages.AutoUpdate(4, 2), await fixture.Next());
         Assert.Equal(Messages.FrameRequest(4, 2), await fixture.Next());
@@ -422,7 +422,76 @@ public class MediaNegotiationTests
             media.LocalVideoEndPoint, ct);
         var unit = await media.Video.ReadAsync(ct);
         Assert.Equal(0, unit.Generation);
-        Assert.Same(fixture.Session.Layout, unit.Layout);
+        Assert.Equal((1920, 1080), unit.CanvasSize);
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CombinedLayoutReoffersOnlyWhenTheCapturedDisplayChangesSize(bool layoutFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = FrameTests.CombinedLayout();
+        async Task Layout()
+        {
+            await fixture.Update(0x451, layout);
+            Assert.Equal(Messages.AutoUpdate(7252, 2400), await fixture.Next());
+            Assert.Equal(Messages.FrameRequest(7252, 2400), await fixture.Next());
+        }
+        if (layoutFirst) await Layout();
+        await fixture.Media(Announcement());
+        byte[] offer = await fixture.Next();
+        await fixture.Media(MediaAnswerTests.Answer(Convert.FromHexString("2A0620D41A28D410")));
+        if (!layoutFirst) await Layout();
+        await fixture.AssertNoQueuedRequests();
+        var media = fixture.Session.Media!;
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        async Task<VideoAccessUnit> Picture(uint source)
+        {
+            byte[] key = offer.AsSpan(0x80 + Wire.U16(offer, 0x0a) + 46, 46).ToArray();
+            await mac.SendAsync(SrtpSender.Protect(key, 6, 0, source,
+                [0x60, 1, 0, 8, 0, 3, 0x40, 1, 1, 0, 3, 0x42, 1, 1, 0, 3, 0x44, 1, 1], marker: false), media.LocalVideoEndPoint, ct);
+            await mac.SendAsync(SrtpSender.Protect(key, 7, 0, source, [0x28, 1, 0, 8, 1], marker: true), media.LocalVideoEndPoint, ct);
+            return await media.Video.ReadAsync(ct);
+        }
+        Assert.Equal((3412, 2132), (await Picture(20)).CanvasSize);
+        Wire.Put32(layout, 20 + 36, 0);
+        Wire.Put32(layout, 20 + 56 + 36, 1);
+        await Layout();
+        await fixture.AssertNoQueuedRequests();
+        Assert.Equal(81u, fixture.Session.SessionDisplay(fixture.Session.DesktopLayout).DisplayId);
+        // 89 is now the main display. Were it also 3412x2132, the canvas would still be 81's.
+        var desktop = fixture.Session.DesktopLayout;
+        var lookalike = desktop with { Displays = [desktop.Displays[0], desktop.Displays[1] with { ScaledBounds = new(3412, 0, 3412, 2132) }] };
+        Assert.Equal(89u, lookalike.PresentedRegion((3412, 2132)).DisplayId);
+        Assert.Equal(81u, fixture.Session.PresentedVideoRegion(lookalike, (3412, 2132)).DisplayId);
+        Wire.Put16(layout, 20 + 26, 1600);
+        Wire.Put16(layout, 20 + 34, 3200);
+        await Layout();
+        offer = await fixture.Next();
+        Assert.Equal(0x1c, offer[0]);
+        await fixture.Media(Answer);
+        Assert.Equal((3200, 2132), (await Picture(40)).CanvasSize);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task LayoutWithoutGeometryStillRearmsAndKeepsTheDesktop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct);
+        await fixture.Layout();
+        var desktop = fixture.Session.DesktopLayout;
+        var changes = 0;
+        fixture.Session.LayoutChanged += _ => changes++;
+        // Provider form with no complete display record, in a zero-sized rectangle.
+        await fixture.Update(0x451, [0, 5, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 1]);
+        Assert.Equal(Messages.AutoUpdate(2, 1), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(2, 1), await fixture.Next());
+        Assert.Same(desktop, fixture.Session.DesktopLayout);
+        Assert.Equal(0, changes);
+        Assert.False(fixture.Session.DisplayRequestPending);
     }
 
     [Fact(Timeout = 5000)]

@@ -8,12 +8,14 @@ namespace OrchardScreen.Windows.Input;
 internal sealed class InputSender : IDisposable
 {
     private readonly RfbSession session;
+    private readonly Func<PresentationRegion> presentedRegion;
     private readonly Task worker;
     public InputQueue Queue { get; }
 
-    public InputSender(RfbSession session)
+    public InputSender(RfbSession session, Func<PresentationRegion> presentedRegion)
     {
         this.session = session;
+        this.presentedRegion = presentedRegion;
         Queue = new();
         worker = Task.Run(Send);
     }
@@ -27,23 +29,17 @@ internal sealed class InputSender : IDisposable
                 var m = await Queue.Next().ConfigureAwait(false);
                 if (m.Kind == InputKind.End) return;
                 if (m.Kind == InputKind.Key) await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
+                else if (m.Kind == InputKind.DragCancel) await session.SendDragCancelAsync(m.DragId).ConfigureAwait(false);
+                // A plain move from a superseded picture is dropped. Button, wheel and drag events still go out
+                // where the user aimed in the picture they saw, so a press already sent always gets its release.
+                else if (m.Region.LogicalWidth <= 0 || m.Kind == InputKind.Move && m.Region != presentedRegion()) continue;
                 else if (m.Kind == InputKind.DragEnter)
                 {
                     // Too many names for one pasteboard: the drag doesn't start, and the drop times out as not accepted.
                     try { await session.SendDragEnterAsync(m.DragId, m.Items).ConfigureAwait(false); }
                     catch (ArgumentException) { }
                 }
-                else if (m.Kind == InputKind.DragCancel) await session.SendDragCancelAsync(m.DragId).ConfigureAwait(false);
-                else
-                {
-                    var input = session.InputSize;
-                    try { await SendPointer(m, input).ConfigureAwait(false); }
-                    // The Mac changed its logical input bounds after this event was clamped.
-                    catch (ArgumentOutOfRangeException) when (session.InputSize != input)
-                    {
-                        await SendPointer(m, session.InputSize).ConfigureAwait(false);
-                    }
-                }
+                else await SendPointer(m).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException)
@@ -52,13 +48,12 @@ internal sealed class InputSender : IDisposable
         }
     }
 
-    private ValueTask SendPointer(InputMessage m, (int Width, int Height) input)
+    private ValueTask SendPointer(InputMessage m)
     {
-        int x = Math.Clamp(m.X, 0, input.Width - 1), y = Math.Clamp(m.Y, 0, input.Height - 1);
-        if (m.Kind == InputKind.DragMove) return session.SendDragPointerAsync(x, y, m.Buttons);
+        if (m.Kind == InputKind.DragMove) return session.SendDragPointerAsync(m.X, m.Y, m.Buttons, region: m.Region);
         if (m.Kind == InputKind.Wheel)
-            return session.SendScrollAsync(x, y, m.Buttons, m.Scroll.X, m.Scroll.Y, m.Scroll.Unit, m.RefreshDragPosition);
-        return session.SendPointerAsync(x, y, m.Buttons);
+            return session.SendScrollAsync(m.X, m.Y, m.Buttons, m.Scroll.X, m.Scroll.Y, m.Scroll.Unit, m.RefreshDragPosition, region: m.Region);
+        return session.SendPointerAsync(m.X, m.Y, m.Buttons, region: m.Region);
     }
 
     public void Dispose()

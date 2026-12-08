@@ -212,23 +212,30 @@ public sealed partial class ViewerWindow : Window
     {
         displaySession = session;
         resolution = new(desktop);
-        if (session.Layout is { } initial) resolution.Confirm(DesktopSize.From(initial));
+        void Confirm(DisplayLayout layout) => resolution.Confirm(DesktopSize.From(session.SessionDisplay(layout)));
+        if (session.Layout is { } initial) Confirm(initial);
         void Dispatch(Action action) => DispatcherQueue.TryEnqueue(() => { if (session == displaySession) action(); });
         void LayoutChanged(DisplayLayout layout) => Dispatch(() =>
         {
-            resolution.Confirm(DesktopSize.From(layout));
+            Confirm(layout);
             SendResize();
         });
         MediaSession? observed = null;
         void Settled() => Dispatch(SendResize);
-        void StateChanged(MediaState state) => Settled();
+        // Media decides which display this session owns. Its answer can arrive before the UI subscribes.
+        void Reconfirm()
+        {
+            if (!session.DisplayRequestPending && session.Layout is { } current) Confirm(current);
+            SendResize();
+        }
+        void StateChanged(MediaState state) => Dispatch(Reconfirm);
         void MediaStarted(MediaSession media) => Dispatch(() =>
         {
             if (session.Media != media || ReferenceEquals(observed, media)) return;
             if (observed is not null) observed.StateChanged -= StateChanged;
             observed = media;
             media.StateChanged += StateChanged;
-            SendResize();
+            Reconfirm();
         });
         session.LayoutChanged += LayoutChanged;
         session.MediaStarted += MediaStarted;
@@ -247,7 +254,7 @@ public sealed partial class ViewerWindow : Window
     private void DetachDisplay()
     {
         resizeTimer.Stop();
-        if (displaySession?.Layout is { } last) resolution.Confirm(DesktopSize.From(last));
+        if (displaySession?.Layout is { } last) resolution.Confirm(DesktopSize.From(displaySession.SessionDisplay(last)));
         displaySession = null;
         detachDisplayEvents?.Invoke();
         detachDisplayEvents = null;

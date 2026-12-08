@@ -18,10 +18,32 @@ public sealed partial class RfbSession
     private Task? framebufferResume;
     private byte[]? firstAnnouncement;
     private bool reofferRequested;
-    private DisplayLayout? offeredLayout; // Geometry associated with the most recent offer on the reader.
+    private PresentationRegion offeredRegion; // Written by the reader and by retries; guarded by lifetime.
+    private PresentationRegion OfferedRegion
+    {
+        get { lock (lifetime) return offeredRegion; }
+        set { lock (lifetime) offeredRegion = value; }
+    }
+    // The display the current media session captures. Canvas is the size its answer confirmed.
+    private sealed record VideoTarget(uint? DisplayId, (int Width, int Height)? Canvas);
+    private volatile VideoTarget? videoTarget;
     private readonly byte[] headerScratch = new byte[16];
     private readonly byte[] pixelScratch = new byte[65536];
     private readonly byte[] compressedScratch = new byte[65536];
+
+    private PresentationRegion VideoRegion(DisplayLayout layout)
+    {
+        var target = videoTarget;
+        return layout.SessionRegion(target?.DisplayId, target?.Canvas);
+    }
+
+    /// <summary>The region a decoded video canvas of this size shows. Prefers the display the session already
+    /// identified, so a same-sized display elsewhere in the layout does not take over the input.</summary>
+    public PresentationRegion PresentedVideoRegion(DisplayLayout layout, (int Width, int Height) canvas) =>
+        videoTarget is { DisplayId: { } id } ? layout.SessionRegion(id, canvas) : layout.PresentedRegion(canvas);
+
+    public PresentationRegion SessionDisplay(DisplayLayout layout) => media is { State: MediaState.Active or MediaState.Negotiating }
+        ? VideoRegion(layout) : layout.SessionRegion(null, null);
 
     private async Task Negotiate(Transport io, CancellationToken ct)
     {
@@ -102,10 +124,18 @@ public sealed partial class RfbSession
             var answer = MediaAnswer.Parse(payload);
             Report($"Media answer: video SSRC={answer?.VideoSsrc} canvas={answer?.CanvasSize}");
             var answering = media;
-            if (answering is { State: MediaState.Negotiating } starting && offeredLayout is { } initial &&
+            if (answering is not null && (answering.State == MediaState.Negotiating || answering.ReofferPending) &&
                 answer?.CanvasSize is { } canvas)
-                starting.SetInitialLayout(inputLayout is { } confirmed && (confirmed.Width, confirmed.Height) == canvas
-                    ? confirmed : initial with { Width = canvas.Width, Height = canvas.Height });
+            {
+                var confirmed = DesktopLayout.PresentedRegion(canvas);
+                // The answer only gives a size. Keep the display this offer was for whenever it is consistent.
+                var displayId = OfferedRegion is { DisplayId: { } offeredId } offered &&
+                    (answering.ReofferPending || offered.PixelSize == canvas) ? offeredId : (uint?)null;
+                var target = new VideoTarget(displayId ?? confirmed.DisplayId, canvas);
+                videoTarget = target;
+                if (confirmed.DisplayId.HasValue && confirmed.DisplayId == target.DisplayId) OfferedRegion = confirmed;
+                answering.SetCanvasSize(canvas);
+            }
             answering?.Answered(Stopwatch.GetTimestamp(), answer?.VideoSsrc);
             await ReofferIfChanged(ct);
             return;
@@ -145,9 +175,10 @@ public sealed partial class RfbSession
             if (created.State == MediaState.Negotiating)
             {
                 firstAnnouncement ??= payload;
-                if (inputLayout is { } layout) created.SetInitialLayout(layout);
-                offeredLayout = inputLayout ?? new(InitialMode.LogicalWidth, InitialMode.LogicalHeight,
-                    InitialMode.RenderWidth, InitialMode.RenderHeight, uint.MaxValue, 0, []);
+                // A retry offers the previously captured display again, but only its answer confirms it.
+                videoTarget = videoTarget?.DisplayId is { } previous ? new(previous, null) : null;
+                offeredRegion = VideoRegion(DesktopLayout);
+                if (displayLayout is not null) created.SetCanvasSize(offeredRegion.PixelSize);
                 offer = created.CreateOffer(Probe.ReuseOffer);
             }
             media = created;
@@ -189,12 +220,13 @@ public sealed partial class RfbSession
     private async ValueTask ReofferIfChanged(CancellationToken ct)
     {
         if (media is not { State: MediaState.Active, ReofferPending: false } active ||
-            inputLayout is not { } layout || offeredLayout is not { } previous) return;
-        if (!reofferRequested && (layout.Width, layout.Height, layout.LogicalWidth, layout.LogicalHeight) ==
-            (previous.Width, previous.Height, previous.LogicalWidth, previous.LogicalHeight)) return;
-        var offer = active.BeginReoffer(layout, Probe.ReuseOffer);
+            displayLayout is not { } layout) return;
+        var region = VideoRegion(layout);
+        var offered = OfferedRegion;
+        if (!reofferRequested && region.PixelSize == offered.PixelSize && region.LogicalSize == offered.LogicalSize) return;
+        var offer = active.BeginReoffer(region.PixelSize, Probe.ReuseOffer);
         if (offer is null) return;
-        offeredLayout = layout;
+        OfferedRegion = region;
         reofferRequested = false;
         try
         {
@@ -443,7 +475,7 @@ public sealed partial class RfbSession
         {
             long rectangle = io.Received;
             await io.ReadAsync(headerScratch.AsMemory(0, 12), ct);
-            var area = Metadata.Bounds(headerScratch);
+            var area = new Rectangle(Wire.U16(headerScratch), Wire.U16(headerScratch, 2), Wire.U16(headerScratch, 4), Wire.U16(headerScratch, 6));
             uint encoding = Wire.U32(headerScratch, 8);
             string name = $"encoding 0x{encoding:x}";
             Count(name);
@@ -467,18 +499,29 @@ public sealed partial class RfbSession
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
                     var layout = Metadata.Layout(await Blob16(ct), area);
-                    if (layout.LogicalWidth > 0 && layout.LogicalHeight > 0)
+                    // A layout without usable geometry still rearms and settles requests below.
+                    bool adopted = layout is { Width: > 0, Height: > 0, LogicalWidth: > 0, LogicalHeight: > 0 };
+                    if (adopted)
                     {
-                        inputLayout = layout;
+                        displayLayout = layout;
+                        // An answer that arrived before the first layout is bound to its display now.
+                        if (media is { State: MediaState.Negotiating or MediaState.Active } &&
+                            videoTarget is { DisplayId: null, Canvas: { } answerCanvas } target &&
+                            layout.PresentedRegion(answerCanvas) is { DisplayId: not null } confirmed)
+                        {
+                            videoTarget = target with { DisplayId = confirmed.DisplayId };
+                            OfferedRegion = confirmed;
+                        }
                         if (media is { State: MediaState.Negotiating } starting)
-                            starting.SetInitialLayout(layout);
+                            starting.SetCanvasSize(VideoRegion(layout).PixelSize);
+                        if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
+                        {
+                            framebuffer = new(layout.Width, layout.Height);
+                            regions.Clear();
+                        }
                     }
-                    if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
-                    {
-                        framebuffer = new(layout.Width, layout.Height);
-                        regions.Clear();
-                    }
-                    Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}");
+                    Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}" +
+                        string.Concat(layout.Displays.Select(display => $" [id={display.Id} global={display.GlobalBounds} scaled={display.ScaledBounds} flags=0x{display.Flags:x}]")));
                     // Decide which request this layout answers before awaiting: a request sent during
                     // the rearm belongs to a later layout.
                     bool initialLayout = initialLayoutPending;
@@ -495,7 +538,7 @@ public sealed partial class RfbSession
                         lock (lifetime) initialLayoutPending = false;
                     }
                     else if (requestedLayout) TakeDisplayRequest();
-                    LayoutChanged?.Invoke(layout);
+                    if (adopted) LayoutChanged?.Invoke(layout);
                     MediaOrDisplaySettled?.Invoke();
                     break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;

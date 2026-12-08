@@ -6,6 +6,50 @@ namespace OrchardScreen.Client.Tests;
 
 public class FrameTests
 {
+    internal static byte[] CombinedLayout() => Convert.FromHexString(
+        "00050E2A04B01C540960FFFFFFFF000000050002" +
+        "3FF000000000000040000000000000000000005100000000042A06AA0000000008540D54000000012020000100FF00FF00FF100800000000" +
+        "3FF0000000000000400000000000000000000059000006AA04B00E2A00000D5409601C54000000002020000100FF00FF00FF100800000000");
+
+    [Fact]
+    public void CombinedLiveLayoutIncludesBothQuickDrawRectangles()
+    {
+        var layout = Metadata.Layout(CombinedLayout(), default);
+        Assert.Equal((3626, 1200, 7252, 2400), (layout.LogicalWidth, layout.LogicalHeight, layout.Width, layout.Height));
+        Assert.Collection(layout.Displays,
+            first => Assert.Equal(new DisplayInfo(81, new(0, 0, 1706, 1066), new(0, 0, 3412, 2132), 1), first),
+            second => Assert.Equal(new DisplayInfo(89, new(1706, 0, 1920, 1200), new(3412, 0, 3840, 2400), 0), second));
+    }
+
+    internal static byte[] LeftDisplayLayout()
+    {
+        var payload = CombinedLayout();
+        Convert.FromHexString("0000F88004B000000000F10009600000").CopyTo(payload, 20 + 56 + 20);
+        return payload;
+    }
+
+    [Fact]
+    public void NegativeDisplayOriginsAreRelativeToTheMergedFramebuffer()
+    {
+        var layout = Metadata.Layout(LeftDisplayLayout(), default);
+        Assert.Equal(new(-1920, 0, 1920, 1200), layout.Displays[1].GlobalBounds);
+        Assert.Equal(new(-3840, 0, 3840, 2400), layout.Displays[1].ScaledBounds);
+        Assert.Equal(new(3840, 0, 3412, 2132), layout.PresentedRegion((3412, 2132)).Pixels);
+        Assert.Equal(new(0, 0, 3840, 2400), layout.PresentedRegion((3840, 2400)).Pixels);
+        Assert.Equal(layout.FramebufferRegion, layout.PresentedRegion((1, 1)));
+    }
+
+    [Fact]
+    public void MatchingCanvasesPreferPrimaryThenRecordOrder()
+    {
+        var layout = Metadata.Layout(CombinedLayout(), default);
+        var first = layout.Displays[0] with { Flags = 0 };
+        var second = first with { Id = 89, Flags = 1 };
+        Assert.Equal(89u, (layout with { Displays = [first, second] }).PresentedRegion((3412, 2132)).DisplayId);
+        Assert.Equal(81u, (layout with { Displays = [first, second with { Flags = 0 }] }).PresentedRegion((3412, 2132)).DisplayId);
+        Assert.Single(Metadata.Layout(CombinedLayout().AsSpan(0, 100), default).Displays);
+    }
+
     [Fact]
     public void LiveScaledLayoutCanHaveFewerBackingPixelsThanLogicalPoints()
     {
@@ -14,6 +58,7 @@ public class FrameTests
             "00000042000000000438078000000000038C064E000000012020000100FF00FF00FF100800000000");
         var layout = Metadata.Layout(payload, default);
         Assert.Equal((1920, 1080, 1614, 908), (layout.LogicalWidth, layout.LogicalHeight, layout.Width, layout.Height));
+        Assert.Equal(new DisplayInfo(0x42, new(0, 0, 1920, 1080), new(0, 0, 1614, 908), 1), Assert.Single(layout.Displays));
     }
 
     [Fact]
@@ -23,8 +68,8 @@ public class FrameTests
         // including the sentinel and the unused eight-byte suffix of §8.4.
         byte[] layout = Convert.FromHexString(
             "0005FFFFFFFF020000000001" +
-            "3FF00000000000003FF0000000000000000000110000000007800438000000000F000870000000012018000100FF00FF00FF100800000000" +
-            "3FF00000000000003FF00000000000000000001207800000078004380F0000000F000870000000002018000100FF00FF00FF100800000000" +
+            "3FF00000000000003FF00000000000000000001100000000043807800000000008700F00000000012018000100FF00FF00FF100800000000" +
+            "3FF00000000000003FF0000000000000000000120000078004380F0000000F0008701E00000000002018000100FF00FF00FF100800000000" +
             "0000000000000000");
         var display = Metadata.Layout(layout, default);
         Assert.Equal((1920, 1080, 3840, 2160), (display.LogicalWidth, display.LogicalHeight, display.Width, display.Height));

@@ -241,11 +241,11 @@ public class MediaSessionTests
         await Audio(first, 33, 10);
         Assert.Equal((ushort)10, (await media.Audio.ReadAsync(ct)).Sequence);
 
-        var layout = new DisplayLayout(1572, 896, 3144, 1792, 0, 0, []);
-        var second = Assert.IsType<byte[]>(media.BeginReoffer(layout, reuse));
+        var canvas = (3144, 1792);
+        var second = Assert.IsType<byte[]>(media.BeginReoffer(canvas, reuse));
         Assert.Equal(reuse, first.SequenceEqual(second));
         Assert.True(media.ReofferPending);
-        Assert.Null(media.BeginReoffer(layout, reuse));
+        Assert.Null(media.BeginReoffer(canvas, reuse));
         media.OfferSent(Stopwatch.GetTimestamp());
         await Audio(first, 33, 11);
         Assert.Equal((ushort)11, (await media.Audio.ReadAsync(ct)).Sequence);
@@ -262,7 +262,7 @@ public class MediaSessionTests
         await Send(second, 70, 3, [0x28, 1, 0, 61, 99]);
         var idr = await media.Video.ReadAsync(ct);
         Assert.Equal((1, 0, (ushort)61), (idr.Generation, idr.Strip, idr.Don));
-        Assert.Same(layout, idr.Layout);
+        Assert.Equal(canvas, idr.CanvasSize);
         Assert.Equal(Convert.FromHexString("0000000140012A0000000142012A0000000144012A00000001280163"), idr.Data);
         for (ushort strip = 1; strip < 4; strip++)
         {
@@ -317,7 +317,7 @@ public class MediaSessionTests
         await Audio(first, 33, 1);
         Assert.Equal(33u, (await media.Audio.ReadAsync(ct)).Ssrc);
 
-        var second = Assert.IsType<byte[]>(media.BeginReoffer(new(1572, 896, 3144, 1792, 0, 0, [])));
+        var second = Assert.IsType<byte[]>(media.BeginReoffer((3144, 1792)));
         media.OfferSent(Stopwatch.GetTimestamp());
         // An old-key source switch before the new key arrives consumes audioSourceMayChange.
         await Audio(first, 34, 2);
@@ -335,7 +335,7 @@ public class MediaSessionTests
         using var media = new MediaSession(IPAddress.Loopback, 0, 0);
         media.CreateOffer();
         media.Answered(Stopwatch.GetTimestamp());
-        Assert.NotNull(media.BeginReoffer(new(100, 100, 200, 200, 0, 0, [])));
+        Assert.NotNull(media.BeginReoffer((200, 200)));
         media.OfferSent(Stopwatch.GetTimestamp() - 11 * Stopwatch.Frequency);
         await Assert.ThrowsAsync<IOException>(() => media.Video.Completion.WaitAsync(TestContext.Current.CancellationToken));
         media.Answered(Stopwatch.GetTimestamp());

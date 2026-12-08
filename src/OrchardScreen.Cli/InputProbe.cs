@@ -81,7 +81,7 @@ internal static class InputProbe
             await Task.Delay(TimeSpan.FromSeconds(2.5), ct);
             double idle = await LiveSafety.RequireMacIdleAsync(ct, readIdle);
             var bounds = CGDisplayBounds(CGMainDisplayID());
-            var input = session.InputSize;
+            var input = session.DesktopLayout.FramebufferRegion.LogicalSize;
             if (CGGetActiveDisplayList(0, 0, out uint count) != 0 || count != 1 ||
                 bounds.Origin != default || bounds.Width != input.Width || bounds.Height != input.Height)
                 throw new IOException("Input probe requires one display with matching local and remote logical bounds.");

@@ -70,18 +70,11 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
 
     private volatile MediaSession? media;
     private volatile Framebuffer framebuffer = null!;
-    private volatile DisplayLayout? inputLayout;
+    private volatile DisplayLayout? displayLayout;
+    private readonly DisplayLayout requestedLayout = new(options.LogicalWidth, options.LogicalHeight,
+        options.RenderWidth ?? options.LogicalWidth, options.RenderHeight ?? options.LogicalHeight, uint.MaxValue, 0, []);
     public Framebuffer Framebuffer => framebuffer;
-    /// <summary>Logical desktop bounds for pointer and scroll events. ServerInit describes the
-    /// framebuffer before the Mac applies our display request. A subsequent layout can refine it.</summary>
-    public (int Width, int Height) InputSize
-    {
-        get
-        {
-            var mode = InputMode;
-            return (mode.LogicalWidth, mode.LogicalHeight);
-        }
-    }
+    public DisplayLayout DesktopLayout => displayLayout ?? requestedLayout;
     internal string Host => options.Host;
     internal ReadOnlyMemory<byte> ServerNameField { get; private set; }
     public bool CanReceiveFiles => ServerNameField.Length >= 22 && (ServerNameField.Span[6 + 0x20 / 8] & 0xa0) == 0xa0;
@@ -99,7 +92,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<UpdateStats>? UpdateMeasured;
     public MediaSession? Media => media;
     public bool MediaRequested => options.Media;
-    public DisplayLayout? Layout => inputLayout;
+    public DisplayLayout? Layout => displayLayout;
     /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
     public double? GetTcpRoundTripTimeMs() =>
         ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
@@ -141,9 +134,6 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
 
     private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
         options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
-
-    private Messages.Mode InputMode => inputLayout is { } layout
-        ? new(layout.Width, layout.Height, layout.LogicalWidth, layout.LogicalHeight) : InitialMode;
 
     /// <summary>Sends a dynamic display descriptor. LayoutChanged supplies the geometry accepted by the Mac.</summary>
     public async ValueTask SetDisplaySizeAsync(int renderWidth, int renderHeight, int logicalWidth, int logicalHeight,
@@ -203,10 +193,10 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
 
     /// <summary>Send logical desktop coordinates and the complete button state.
     /// A scroll direction in the mask adds a one-point scroll at that position.</summary>
-    public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
+    public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default, PresentationRegion? region = null)
     {
         EnsureReady();
-        (x, y) = PointerPixels(x, y, InputMode);
+        (x, y) = (region ?? DesktopLayout.FramebufferRegion).PointerPixels(x, y);
         var pointer = Messages.PointerEvent(x, y, buttons & ~WheelDirections);
         int dx = (buttons.HasFlag(PointerButtons.ScrollRight) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollLeft) ? 1 : 0);
         int dy = (buttons.HasFlag(PointerButtons.ScrollUp) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollDown) ? 1 : 0);
@@ -214,24 +204,24 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         return io.Send("PointerEvent", pointer, ct, ("ScrollEvent", Messages.ScrollEvent(x, y, -dx, dy, pixels: true)));
     }
 
-    public ValueTask SendDragPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default)
+    public ValueTask SendDragPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default, PresentationRegion? region = null)
     {
         EnsureReady();
         if (buttons is not (PointerButtons.None or PointerButtons.Left)) throw new ArgumentOutOfRangeException(nameof(buttons));
-        (x, y) = PointerPixels(x, y, InputMode);
+        (x, y) = (region ?? DesktopLayout.FramebufferRegion).PointerPixels(x, y);
         return io.SendEncryptedPointer(x, y, buttons, ct);
     }
 
     /// <summary>Scroll the given number of points in the direction specified by the mask.</summary>
-    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default)
-        => SendScrollAsync(x, y, buttons, steps, refreshDragPosition: false, ct);
+    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, CancellationToken ct = default, PresentationRegion? region = null)
+        => SendScrollAsync(x, y, buttons, steps, refreshDragPosition: false, ct, region);
 
-    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, bool refreshDragPosition, CancellationToken ct)
+    public ValueTask SendScrollAsync(int x, int y, PointerButtons buttons, int steps, bool refreshDragPosition, CancellationToken ct, PresentationRegion? region = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
         var (dx, dy) = ScrollDirection(buttons, steps);
         return SendScroll(x, y, buttons & ~WheelDirections, dx, dy, ScrollUnit.Pixels, refreshDragPosition,
-            setButtons: true, ct);
+            setButtons: true, ct, region ?? DesktopLayout.FramebufferRegion);
     }
 
     private static (int X, int Y) ScrollDirection(PointerButtons buttons, int steps) => (buttons & WheelDirections) switch
@@ -246,19 +236,18 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     /// <summary>Send one two-axis scroll at a logical desktop position. Positive X scrolls right and
     /// positive Y scrolls up. The held buttons describe the current drag. The scroll preserves them.</summary>
     public ValueTask SendScrollAsync(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
-        bool refreshDragPosition = false, CancellationToken ct = default)
-        => SendScroll(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons: false, ct);
+        bool refreshDragPosition = false, CancellationToken ct = default, PresentationRegion? region = null)
+        => SendScroll(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons: false, ct, region ?? DesktopLayout.FramebufferRegion);
 
     private ValueTask SendScroll(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
-        bool refreshDragPosition, bool setButtons, CancellationToken ct)
+        bool refreshDragPosition, bool setButtons, CancellationToken ct, PresentationRegion region)
     {
         EnsureReady();
         if ((held & ~(PointerButtons.Left | PointerButtons.Middle | PointerButtons.Right)) != 0)
             throw new ArgumentOutOfRangeException(nameof(held));
         if (unit is not (ScrollUnit.Lines or ScrollUnit.Pixels)) throw new ArgumentOutOfRangeException(nameof(unit));
         if (deltaX == int.MinValue) throw new ArgumentOutOfRangeException(nameof(deltaX));
-        var mode = InputMode;
-        (x, y) = PointerPixels(x, y, mode);
+        (x, y) = region.PointerPixels(x, y);
         if (deltaX == 0 && deltaY == 0) return ValueTask.CompletedTask;
         // Quartz axis 2 is positive to the left. The event location uses backing pixels in both modes.
         bool dragging = refreshDragPosition && held == PointerButtons.Left;
@@ -268,8 +257,9 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         if (dragging)
         {
             // Refresh the stationary selection with the left button down, then return to its real position.
-            int adjacentX = AdjacentPixel(x, mode.LogicalWidth, mode.RenderWidth);
-            int adjacentY = adjacentX == x ? AdjacentPixel(y, mode.LogicalHeight, mode.RenderHeight) : y;
+            var pixels = region.Pixels;
+            int adjacentX = pixels.X + AdjacentPixel(x - pixels.X, region.LogicalWidth, pixels.Width);
+            int adjacentY = adjacentX == x ? pixels.Y + AdjacentPixel(y - pixels.Y, region.LogicalHeight, pixels.Height) : y;
             if (adjacentX != x || adjacentY != y)
             {
                 byte[] atPointer = Messages.PointerEvent(x, y, held);
@@ -280,15 +270,6 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         // The button-mask overload also sets the complete physical button state after scrolling.
         if (setButtons) return io.Send("ScrollEvent", scroll, ct, ("PointerEvent", Messages.PointerEvent(x, y, held)));
         return io.Send("ScrollEvent", scroll, ct);
-    }
-
-    private static (int X, int Y) PointerPixels(int x, int y, Messages.Mode mode)
-    {
-        if ((uint)x >= mode.LogicalWidth) throw new ArgumentOutOfRangeException(nameof(x));
-        if ((uint)y >= mode.LogicalHeight) throw new ArgumentOutOfRangeException(nameof(y));
-        // screensharingd interprets RFB PointerEvent positions in backing pixels.
-        return ((int)((long)x * mode.RenderWidth / mode.LogicalWidth),
-            (int)((long)y * mode.RenderHeight / mode.LogicalHeight));
     }
 
     private static int AdjacentPixel(int pixel, int logicalLength, int backingLength)

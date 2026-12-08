@@ -66,7 +66,7 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
             catch (TimeoutException) { throw new IOException("No complete framebuffer within 10s; drag has not started."); }
             // InputProbe observed the Mac discarding input for ~1.8 s after the first frame.
             await Task.Delay(TimeSpan.FromSeconds(2.5), token);
-            var bounds = session.InputSize;
+            var bounds = session.DesktopLayout.FramebufferRegion.LogicalSize;
             if (DropAt.X >= bounds.Width || DropAt.Y >= bounds.Height)
                 throw new ArgumentOutOfRangeException(nameof(DropAt), $"Drop outside logical desktop {bounds.Width}x{bounds.Height}.");
             // StartDrag on the Mac synthesizes a press at the current cursor location.

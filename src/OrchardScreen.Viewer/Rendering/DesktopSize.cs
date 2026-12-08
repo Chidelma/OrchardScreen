@@ -4,8 +4,8 @@ namespace OrchardScreen.Viewer.Rendering;
 
 internal readonly record struct DesktopSize(int RenderWidth, int RenderHeight, int LogicalWidth, int LogicalHeight)
 {
-    internal static DesktopSize From(DisplayLayout layout) =>
-        new(layout.Width, layout.Height, layout.LogicalWidth, layout.LogicalHeight);
+    internal static DesktopSize From(PresentationRegion region) =>
+        new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight);
 
     internal static DesktopSize? Match(double dipWidth, double dipHeight, double scaleX, double scaleY,
         int maxWidth = 3840, int maxHeight = 2160)

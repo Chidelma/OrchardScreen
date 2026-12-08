@@ -14,6 +14,7 @@ internal sealed class PointerState
     public bool RefreshDragPosition => leftDrag == LeftDrag.Moved;
     private LeftDrag leftDrag;
     private int lastX, lastY;
+    private PresentationRegion lastRegion;
 
     public PointerAction Route(PointerChange change, uint id, PointerButtons physicalButtons,
         bool inside, bool foreground, bool inControl)
@@ -34,9 +35,9 @@ internal sealed class PointerState
             ? PointerAction.Forward : PointerAction.Ignore;
     }
 
-    public InputMessage Forward(uint id, int x, int y, PointerButtons next)
+    public InputMessage Forward(uint id, int x, int y, PointerButtons next, PresentationRegion region = default)
     {
-        var message = InputMessage.Pointer(x, y, next, move: Buttons == next);
+        var message = InputMessage.Pointer(x, y, next, move: Buttons == next) with { Region = region };
         // A second button disqualifies this contact until a fresh left press.
         if (next != PointerButtons.Left) leftDrag = LeftDrag.None;
         else if (Buttons == PointerButtons.None) leftDrag = LeftDrag.Pressed;
@@ -44,10 +45,11 @@ internal sealed class PointerState
         Captured = next == 0 ? null : id;
         Buttons = next;
         (lastX, lastY) = (x, y);
+        lastRegion = region;
         return message;
     }
 
-    public InputMessage? Cancel() => Captured is { } id ? Forward(id, lastX, lastY, 0) : null;
+    public InputMessage? Cancel() => Captured is { } id ? Forward(id, lastX, lastY, 0, lastRegion) : null;
 
     // A captured drag owns its remote buttons even when a wheel sample omits the physical mask.
     // With no capture, a held physical button belongs to a focus click or an external drag.

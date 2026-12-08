@@ -388,8 +388,9 @@ public class VideoStripTests
             Assert.Equal((byte)16, original[0]);
             Assert.Equal((byte)235, original[64 * 16 * 4]);
 
-            var layout = new DisplayLayout(48, 61, 96, 122, uint.MaxValue, 0, []);
-            offer = Assert.IsType<byte[]>(media.BeginReoffer(layout));
+            var combined = new DisplayLayout(80, 61, 160, 122, uint.MaxValue, 0,
+                new DisplayInfo[] { new(81, new(0, 0, 48, 61), new(0, 0, 96, 122), 1), new(89, new(48, 0, 32, 30), new(96, 0, 64, 60), 0) });
+            offer = Assert.IsType<byte[]>(media.BeginReoffer(combined.SessionRegion(81, null).PixelSize));
             nals = FixtureNals(nvdec ? "strips444-crop96.h265" : "strips444-96x32.h265");
             source = 200;
             media.Answered(Stopwatch.GetTimestamp(), source);

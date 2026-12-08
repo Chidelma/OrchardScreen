@@ -175,7 +175,7 @@ public sealed partial class RemoteView : UserControl
                 renderError.Visibility = Visibility.Visible;
             }));
         renderer = loop;
-        sender = new InputSender(session);
+        sender = new InputSender(session, () => loop.InputView.Region);
         var copies = new FileTransfers(session);
         transfers = copies;
         copies.StateChanged += state => ui.TryEnqueue(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
@@ -246,15 +246,7 @@ public sealed partial class RemoteView : UserControl
 
     private Viewport PresentedView => renderer?.PresentedView ?? default;
 
-    private Viewport InputView
-    {
-        get
-        {
-            var view = PresentedView;
-            // During a display change the Mac can switch input bounds before the next Present.
-            return session is not null && session.InputSize == (view.InputWidth, view.InputHeight) ? view : default;
-        }
-    }
+    private Viewport InputView => renderer?.InputView ?? default;
 
     private void UpdateView()
     {
@@ -373,7 +365,8 @@ public sealed partial class RemoteView : UserControl
     {
         if (sender is null) return;
         var point = e.GetCurrentPoint(picture);
-        bool inside = InputView.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y);
+        var view = InputView;
+        bool inside = view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y);
         bool foreground = keyboard?.IsForeground == true;
         var next = PressedButtons(point.Properties);
         uint id = e.Pointer.PointerId;
@@ -386,7 +379,7 @@ public sealed partial class RemoteView : UserControl
             Focus(FocusState.Pointer);
             UpdateFocus();
             bool remote = inside && keyboard?.IsForeground == true && InControl;
-            if (remote) sender.Queue.Add(InputMessage.Pointer(x, y, 0, move: true));
+            if (remote) sender.Queue.Add(InputMessage.Pointer(x, y, 0, move: true) with { Region = view.Region });
             ShowRemoteCursor(remote);
             e.Handled = true;
             return;
@@ -403,7 +396,7 @@ public sealed partial class RemoteView : UserControl
         if (action == PointerAction.Capture && !picture.CapturePointer(e.Pointer)) return;
         keys.FlushModifiers(SendKey);
         bool endCapture = pointer.Captured.HasValue && next == 0;
-        sender.Queue.Add(pointer.Forward(id, x, y, next));
+        sender.Queue.Add(pointer.Forward(id, x, y, next, view.Region));
         if (endCapture) picture.ReleasePointerCaptures();
         e.Handled = true;
     }
@@ -418,7 +411,8 @@ public sealed partial class RemoteView : UserControl
         DrainKeys();
         if (!InControl) return;
         WheelDelta? step = null;
-        if (InputView.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y) &&
+        var view = InputView;
+        if (view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y) &&
             pointer.WheelButtons(true, keyboard?.IsForeground == true, PressedButtons(p)) is { } held)
         {
             int units = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
@@ -426,7 +420,7 @@ public sealed partial class RemoteView : UserControl
             if (step is { } scroll)
             {
                 keys.FlushModifiers(SendKey);
-                this.sender.Queue.Add(InputMessage.Wheel(x, y, held, scroll, pointer.RefreshDragPosition));
+                this.sender.Queue.Add(InputMessage.Wheel(x, y, held, scroll, pointer.RefreshDragPosition) with { Region = view.Region });
             }
             e.Handled = true;
         }
@@ -460,9 +454,10 @@ public sealed partial class RemoteView : UserControl
             var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToArray();
             if (paths.Length == 0 || !target.Enter(paths)) return;
             var p = e.GetPosition(picture);
-            bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
+            var view = InputView;
+            bool inside = view.Map(p.X, p.Y, false, out int x, out int y);
             Accept(e, inside);
-            target.Over(inside, x, y);
+            target.Over(inside, x, y, view.Region);
         }
         finally { deferral.Complete(); }
     }
@@ -471,9 +466,10 @@ public sealed partial class RemoteView : UserControl
     {
         if (drop is null) return;
         var p = e.GetPosition(picture);
-        bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
+        var view = InputView;
+        bool inside = view.Map(p.X, p.Y, false, out int x, out int y);
         if (drop.Accepting) Accept(e, inside);
-        drop.Over(inside, x, y);
+        drop.Over(inside, x, y, view.Region);
     }
 
     private void OnDrop(object sender, DragEventArgs e)
@@ -481,8 +477,9 @@ public sealed partial class RemoteView : UserControl
         dragGeneration++;
         if (drop is null) return;
         var p = e.GetPosition(picture);
-        bool inside = InputView.Map(p.X, p.Y, false, out int x, out int y);
-        drop.Drop(inside, x, y);
+        var view = InputView;
+        bool inside = view.Map(p.X, p.Y, false, out int x, out int y);
+        drop.Drop(inside, x, y, view.Region);
     }
 
     private static void Accept(DragEventArgs e, bool inside = true)

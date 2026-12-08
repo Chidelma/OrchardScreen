@@ -37,7 +37,7 @@ public class HevcVideoReceiverTests
         var retry = new HevcVideoReceiver(retry: true);
         retry.RequireInitialCanvas();
         retry.Answered(Start);
-        retry.StartStream(new(2, 2, 2, 2, 0, 0, []), false);
+        retry.StartStream((2, 2), false);
         retry.Answered(Start + 2 * Stopwatch.Frequency);
         long cutoff = Start + Stopwatch.Frequency * 7 / 2;
         Assert.Null(retry.Receive(default, 0, cutoff - Stopwatch.Frequency / 1000, output).EndReason);

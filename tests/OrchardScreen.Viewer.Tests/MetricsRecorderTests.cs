@@ -59,8 +59,9 @@ public class MetricsRecorderTests
         {
             recorder.SetVideoDecoder("nvdec", null);
             recorder.RecordStripDecoded(Tick(10), Tick(20.12345));
-            recorder.RecordFramePresented((1920, 1080), [Tick(10), 0, Tick(12)], Tick(30));
-            recorder.RecordFramePresented((1920, 1080), [], Tick(31));
+            var region = new PresentationRegion(new(3840, 0, 1920, 1080), 960, 540, 81);
+            recorder.RecordFramePresented(region.PixelSize, region, [Tick(10), 0, Tick(12)], Tick(30));
+            recorder.RecordFramePresented(region.PixelSize, region, [], Tick(31));
             recorder.RecordWheel(true, true, -17, true);
             recorder.RecordWheel(true, false, 2, false);
             recorder.RecordWheel(false, true, 120, true);
@@ -75,7 +76,7 @@ public class MetricsRecorderTests
             recorder.SetVideoDecoder("software", "NVDEC upload failed");
             recorder.RecordRfbUpdate(new(TimeSpan.FromMilliseconds(41), default, default, 777, 0, 0, 1));
             recorder.RecordRfbUpdate(new(TimeSpan.FromMilliseconds(14), default, default, 2500, 1, 0, 1));
-            recorder.RecordFramePresented(null, [], Tick(35));
+            recorder.RecordFramePresented(null, session.DesktopLayout.FramebufferRegion, [], Tick(35));
             media = media with
             {
                 State = MediaState.Failed, EndReason = MediaEndReason.RecoveryTimeout,
@@ -92,6 +93,8 @@ public class MetricsRecorderTests
         Assert.Equal(3, full.Samples.Count);
         var first = full.Samples[0];
         Assert.Equal(PresentationPath.Hevc, first.Path);
+        Assert.Equal(new MetricSize(960, 540), first.Display!.Input);
+        Assert.Equal(new MetricSize(1920, 1080), full.Samples[1].Display!.Input);
         Assert.Equal((1, 2, 1, 1d, 10.123, 20d), (first.Video!.Interval!.DecodedStrips,
             first.Video.Interval.PresentedStrips, first.Video.Interval.PresentedFrames, first.Video.Interval.Mbps,
             first.Video.Interval.DecodeP95Ms, first.Video.Interval.PresentP95Ms));

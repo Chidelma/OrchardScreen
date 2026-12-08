@@ -4,7 +4,7 @@ namespace OrchardScreen.Client.Tests;
 
 public class MediaAnswerTests
 {
-    private static byte[] Answer(byte[] protobuf)
+    internal static byte[] Answer(byte[] protobuf)
     {
         using var stream = new MemoryStream();
         using (var zlib = new ZLibStream(stream, CompressionLevel.Optimal, leaveOpen: true))

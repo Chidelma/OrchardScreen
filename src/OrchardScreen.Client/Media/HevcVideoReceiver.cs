@@ -26,7 +26,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
     private long answeredAt;
     private bool awaitingFirstCanvas, requireCanvas, hasVideoPackets, awaitingNewStream;
     private readonly HashSet<uint> retiredSources = [];
-    internal DisplayLayout? Layout { get; set; }
+    internal (int Width, int Height)? CanvasSize { get; set; }
     internal static readonly TimeSpan FirstPictureDeadline = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RecoveryDeadline = TimeSpan.FromSeconds(3);
 
@@ -54,7 +54,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
 
     internal void RequireInitialCanvas() => requireCanvas = awaitingFirstCanvas = true;
 
-    internal void StartStream(DisplayLayout layout, bool reuseKeys)
+    internal void StartStream((int Width, int Height) canvasSize, bool reuseKeys)
     {
         if (!reuseKeys) retiredSources.Clear();
         else if (Assembler.BaseSsrc is uint oldBase)
@@ -62,7 +62,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         DiscardBuffers();
         Assembler.StartStream(null);
         Generation++;
-        Layout = layout;
+        CanvasSize = canvasSize;
         waitingForIdr = awaitingNewStream = true;
         awaitingFirstCanvas = requireCanvas;
         hasVideoPackets = false;
@@ -233,7 +233,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
                 restartDon = unit.Don;
             }
             long incomplete = Assembler.Incomplete;
-            var picture = Assembler.Add(unit, Generation, waitingForIdr, Layout);
+            var picture = Assembler.Add(unit, Generation, waitingForIdr, CanvasSize);
             if (incomplete != Assembler.Incomplete)
             {
                 LoseReference(now);

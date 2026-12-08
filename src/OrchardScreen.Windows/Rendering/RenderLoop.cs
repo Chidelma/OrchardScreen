@@ -26,7 +26,7 @@ internal sealed class RenderLoop : IDisposable
     private Viewport presentedView;
     private bool closed;
     private int width, height, layout, dimensions;
-    private (int Width, int Height) inputSize;
+    private DisplayLayout desktop;
     // The render thread disposes retired feeds after it finishes using its current snapshot.
     private VideoFeed? feed;
     private List<VideoFeed>? endedFeeds;
@@ -51,7 +51,7 @@ internal sealed class RenderLoop : IDisposable
             session.LayoutChanged += Layout;
             var framebuffer = session.Framebuffer;
             (width, height) = (framebuffer.Width, framebuffer.Height);
-            inputSize = session.InputSize;
+            desktop = session.DesktopLayout;
         }
         session.MediaStarted += Media;
         thread.Start();
@@ -80,7 +80,7 @@ internal sealed class RenderLoop : IDisposable
                 pending.Clear();
             }
             (width, height) = (next.Width, next.Height);
-            inputSize = session.InputSize;
+            desktop = next;
             layout++;
             changed.Set();
         }
@@ -159,6 +159,16 @@ internal sealed class RenderLoop : IDisposable
         get { lock (binding) return bound ? presentedView : default; }
     }
 
+    public Viewport InputView
+    {
+        get
+        {
+            // During a display change the Mac can move the presented display before the next Present.
+            var view = PresentedView;
+            return session.DesktopLayout.StillMaps(view.Region) ? view : default;
+        }
+    }
+
     // Only the render thread writes the snapshot. Pointer events can read a new transform
     // immediately, including while the UI is processing a resize or a scrollbar change.
     private void PublishView(Viewport next)
@@ -183,7 +193,7 @@ internal sealed class RenderLoop : IDisposable
 
     private readonly record struct FrameSnapshot(
         List<DirtyBatch> Batches, FrameSourceSelection Sources, VideoFeed? Feed, List<VideoFeed>? Ended,
-        SurfaceSize Surface, int Width, int Height, (int Width, int Height) Input,
+        SurfaceSize Surface, int Width, int Height, DisplayLayout Desktop,
         ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions);
 
     private FrameSnapshot? TakeFrame()
@@ -192,7 +202,7 @@ internal sealed class RenderLoop : IDisposable
         {
             if (closed) return null;
             var frame = new FrameSnapshot(pending, sources, feed, endedFeeds,
-                surface, width, height, inputSize, mode, panX, panY, layout, dimensions);
+                surface, width, height, desktop, mode, panX, panY, layout, dimensions);
             pending = [];
             endedFeeds = null;
             return frame;
@@ -220,6 +230,7 @@ internal sealed class RenderLoop : IDisposable
         private CompositionTarget? target;
         private CpuFrameSource? source;
         private VideoCanvas? canvas;
+        private PresentationRegion? videoRegion; // Where the presented video canvas sits on the Mac.
         private int sourceDimensions = -1, sourceLayout = -1;
         private readonly List<Rectangle> dirty = [];
         // Arrival of each strip's latest upload since the last presentation, indexed by strip; zero when none.
@@ -380,15 +391,20 @@ internal sealed class RenderLoop : IDisposable
             var presentedCanvas = frame.Sources.SelectVideoCanvas(frame.Feed is not null, canvas is { Complete: true }) == VideoCanvasUse.Present
                 ? canvas : null;
             (int Width, int Height)? videoSize = presentedCanvas is null ? null : (presentedCanvas.Width, presentedCanvas.Height);
-            var view = Viewport.Create(frame.Surface, frame.Input.Width, frame.Input.Height, frame.Scale, frame.PanX, frame.PanY,
-                videoSize ?? (frame.Width, frame.Height));
+            PresentationRegion region = frame.Desktop.FramebufferRegion;
+            if (videoSize is { } shown)
+            {
+                region = CanvasRegion(owner.session.PresentedVideoRegion(frame.Desktop, shown), shown, videoRegion);
+            }
+            videoRegion = videoSize.HasValue ? region : null;
+            var view = Viewport.Create(frame.Surface, region, frame.Scale, frame.PanX, frame.PanY, videoSize ?? (frame.Width, frame.Height));
             if (presentedCanvas is not null) gpu!.DrawYuv(target!.Target, presentedCanvas, view);
             else gpu!.Draw(target!.Target, source!.View!, view);
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
             target.Chain.Present(1, PresentFlags.None).CheckError();
             owner.PublishView(view);
-            owner.metrics?.RecordFramePresented(videoSize, stripArrivals, startPresent);
+            owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);
             if (presentedCanvas is not null) Array.Clear(stripArrivals);
             hasPermit = needsPresent = false;
         }
@@ -429,6 +445,11 @@ internal sealed class RenderLoop : IDisposable
 
         public void Dispose() => ReleaseDevice(reset: false, consumedVideo: false);
     }
+
+    /// <summary>After the Mac resizes its display, the previous canvas stays up until the new one arrives. It keeps
+    /// the region it was shown with, which no longer maps in the new layout, so clicks on it are dropped.</summary>
+    internal static PresentationRegion CanvasRegion(PresentationRegion current, (int Width, int Height) shown, PresentationRegion? shownWith) =>
+        current.PixelSize == shown || shownWith is not { } previous ? current : previous;
 
     internal static void ReleaseVideoOnDeviceReset(ref VideoCanvas? canvas, bool consumedVideo, Action<string, MediaEndReason> stopVideo)
     {
