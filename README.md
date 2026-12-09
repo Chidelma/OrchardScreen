@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64">
 </p>
 
-<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a> · <a href="https://home.pwq.cat/projects/orchardscreen">Project homepage</a></p>
 
 ---
 
