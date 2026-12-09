@@ -46,11 +46,12 @@
 | `Ctrl+Alt+Shift+F` | 切换全屏（全屏时鼠标移至顶部中央呼出悬浮条） |
 | `Ctrl+Alt+Shift+M` | 打开会话菜单（缩放、剪贴板同步、修饰键映射） |
 | `Ctrl+Alt+Shift+G` | 释放或恢复键盘捕获，以便使用 `Alt+Tab` 等本地快捷键 |
-| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina） |
+| `Ctrl+Alt+Shift+P` | 让鼠标在 Mac 的所有显示器间移动，不限于窗口里那块（Mac 有多块显示器且使用 HEVC 视频时；期间 Windows 鼠标停在窗口中央）。再按一次、释放键盘或切换窗口即恢复 Windows 鼠标 |
+| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina）。选 **Mac's main display** 时不可用 |
 | **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
 | **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
 
-启动器 **Settings**（对后续新连接生效）：**Mac desktop size**（`Match window`、1080p、1080p Retina 2×、4K）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。系统音频输出至 Windows 默认播放设备。
+启动器 **Settings**（对后续新连接生效）：**Mac display**（`Match window`、1080p、1080p Retina 2×、4K；或选 `Mac's main display`，不新建虚拟屏，直接显示 Mac 现有的主屏，适合 Mac 的显示器由其他软件管理的情况）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。系统音频输出至 Windows 默认播放设备。
 
 ## 开发与构建
 

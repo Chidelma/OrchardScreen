@@ -9,6 +9,43 @@ namespace OrchardScreen.Client.Tests;
 public class LiveSafetyTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PointerMapRestoresOnlyAfterChecksAndASentMove(bool safe, bool sent)
+    {
+        var trace = new List<string>();
+        PointerMapProbe.Point position = new(12, 34);
+        var run = PointerMapProbe.WithPointerRestore(() =>
+        {
+            trace.Add("check");
+            return safe ? Task.CompletedTask : Task.FromException(new IOException());
+        }, () => { trace.Add("locate"); return position; }, original =>
+        {
+            trace.Add("restore");
+            position = original;
+        }, moved =>
+        {
+            position = new(56, 78);
+            if (sent) moved();
+            return Task.FromCanceled(new CancellationToken(true));
+        });
+        if (!safe)
+        {
+            await Assert.ThrowsAsync<IOException>(() => run);
+            Assert.Equal(["check"], trace);
+            return;
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        if (sent)
+        {
+            Assert.Equal(["check", "locate", "locate", "restore", "locate"], trace);
+            Assert.Equal(new(12, 34), position);
+        }
+        else Assert.Equal(["check", "locate"], trace);
+    }
+
+    [Theory]
     [InlineData("59999000000", 59.999, false)]
     [InlineData("60000000000", 60.0, false)]
     [InlineData("60001000000", 60.001, true)]
@@ -276,7 +313,7 @@ public class LiveSafetyTests
     public async Task NonemptyPasswordPassesTheGateWithoutAppearingInDiagnostics()
     {
         var result = await CliProcess.Run(["192.0.2.1", "--user", "fixture", "--probe-input"], "test-only-marker");
-        Assert.Contains("loopback", result.Error);
+        Assert.Contains("IP of this Mac", result.Error);
         Assert.DoesNotContain("test-only-marker", result.Output + result.Error);
     }
 

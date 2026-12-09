@@ -1,9 +1,19 @@
+using OrchardScreen.Client;
 using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Viewer.Tests;
 
 public class FrameSourceSelectionTests
 {
+    [Fact]
+    public void RetainedVideoKeepsItsCapturedRegionWhenTheNewTargetHasTheSameSize()
+    {
+        var video = new PresentationRegion(new(3840, 600, 3840, 2400), 1920, 1200, 130);
+        var next = video with { Pixels = new(0, 0, 3840, 2400), DisplayId = 131 };
+        Assert.Equal(video, FrameSourceSelection.CanvasRegion(next, video.PixelSize, video, receivingVideo: false));
+        Assert.Equal(next, FrameSourceSelection.CanvasRegion(next, video.PixelSize, video, receivingVideo: true));
+    }
+
     [Fact]
     public void FirstVideoCanvasBecomesVisibleOnlyAfterItsLastStrip()
     {

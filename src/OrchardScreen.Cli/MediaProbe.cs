@@ -5,7 +5,11 @@ namespace OrchardScreen.Cli;
 
 internal static class MediaProbe
 {
-    internal static async Task Run(RfbSession session, string? dump, TimeSpan duration, CancellationToken ct)
+    /// <summary>A SetDisplayMessage to send At after the media starts: one display, or every display when DisplayId is null.</summary>
+    internal sealed record Selection(TimeSpan At, uint? DisplayId);
+
+    internal static async Task Run(RfbSession session, string? dump, TimeSpan duration, CancellationToken ct,
+        IReadOnlyList<Selection>? selections = null, Func<CancellationToken, Task>? alongside = null)
     {
         FileStream? packets = null;
         MediaSession? tapped = null;
@@ -72,6 +76,20 @@ internal static class MediaProbe
             // Stop the producer at the deadline, then drain every picture it accepted.
             using var closeMedia = stop.Token.Register(media.Dispose);
             stop.CancelAfter(duration);
+            var started = Stopwatch.GetTimestamp();
+            var selecting = Task.Run(async () =>
+            {
+                foreach (var selection in selections ?? [])
+                {
+                    var wait = selection.At - Stopwatch.GetElapsedTime(started);
+                    if (wait > TimeSpan.Zero) await Task.Delay(wait, stop.Token);
+                    await session.SelectDisplayAsync(selection.DisplayId is null, selection.DisplayId ?? 0, stop.Token);
+                    Console.WriteLine($"{Stopwatch.GetElapsedTime(started).TotalSeconds:0.0}s SetDisplay {(selection.DisplayId?.ToString() ?? "all")}");
+                }
+                if (alongside is not null) await alongside(stop.Token);
+            }, stop.Token);
+            (int, (int, int)?)? lastPicture = null;
+            long total = 0, reported = 0;
             var strips = new SortedDictionary<int, (long Pictures, long Bytes)>();
             try
             {
@@ -81,11 +99,23 @@ internal static class MediaProbe
                     {
                         pictures?.Write(picture.Data);
                         media.ConfirmCapturedPicture(picture);
+                        if ((picture.Generation, picture.CanvasSize) != lastPicture)
+                            Console.WriteLine($"{Stopwatch.GetElapsedTime(started).TotalSeconds:0.0}s pictures: generation {picture.Generation}, canvas {picture.CanvasSize}");
+                        lastPicture = (picture.Generation, picture.CanvasSize);
+                        total++;
+                        var second = (long)Stopwatch.GetElapsedTime(started).TotalSeconds;
+                        if (second / 5 > reported / 5)
+                        {
+                            Console.WriteLine($"{second}s pictures so far: {total}");
+                            reported = second;
+                        }
                         var count = strips.GetValueOrDefault(picture.Strip);
                         strips[picture.Strip] = (count.Pictures + 1, count.Bytes + picture.Data.Length);
                     }
                 }
                 catch (IOException e) { Console.WriteLine($"Media failed: {e.Message}"); }
+                try { await selecting; }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { Console.WriteLine("Some SetDisplay or pointer steps did not finish before the probe ended"); }
                 if (reader.IsCompleted) await reader;
                 ct.ThrowIfCancellationRequested();
                 await ReportResumed("media ended");

@@ -24,6 +24,8 @@ internal sealed class RenderLoop : IDisposable
     private nint published;
     private bool bound;
     private Viewport presentedView;
+    private MediaSession? presentedVideo;
+    internal bool ShowingVideo { get { lock (binding) return bound && presentedVideo is { State: MediaState.Active } && presentedVideo == session.Media; } }
     private bool closed;
     private int width, height, layout, dimensions;
     private DisplayLayout desktop;
@@ -73,7 +75,7 @@ internal sealed class RenderLoop : IDisposable
         lock (inbox)
         {
             if (closed) return;
-            if ((width, height) != (next.Width, next.Height))
+            if ((width, height) != (next.Width, next.Height) || desktop.FramebufferRegion.DisplayId != next.FramebufferRegion.DisplayId)
             {
                 dimensions++;
                 foreach (var batch in pending) batch.Dispose();
@@ -164,20 +166,26 @@ internal sealed class RenderLoop : IDisposable
         get
         {
             // During a display change the Mac can move the presented display before the next Present.
-            var view = PresentedView;
-            return session.DesktopLayout.StillMaps(view.Region) ? view : default;
+            lock (binding)
+            {
+                var layout = session.DesktopLayout;
+                bool maps = presentedVideo == null ? layout.StillMaps(presentedView.Region) : layout.StillMapsVideo(presentedView.Region);
+                return bound && maps ? presentedView : default;
+            }
         }
     }
 
     // Only the render thread writes the snapshot. Pointer events can read a new transform
     // immediately, including while the UI is processing a resize or a scrollbar change.
-    private void PublishView(Viewport next)
+    private void PublishView(Viewport next, MediaSession? source = null)
     {
-        var previous = presentedView;
-        if (previous == next) return;
-        lock (binding) presentedView = next;
-        if (previous.SourceWidth != next.SourceWidth || previous.SourceHeight != next.SourceHeight)
-            notifySourceSize();
+        lock (binding)
+        {
+            if (presentedView == next && presentedVideo == source) return;
+            presentedView = next;
+            presentedVideo = source;
+        }
+        notifySourceSize();
     }
 
     private void Publish(nint chain)
@@ -394,7 +402,8 @@ internal sealed class RenderLoop : IDisposable
             PresentationRegion region = frame.Desktop.FramebufferRegion;
             if (videoSize is { } shown)
             {
-                region = CanvasRegion(owner.session.PresentedVideoRegion(frame.Desktop, shown), shown, videoRegion);
+                region = FrameSourceSelection.CanvasRegion(owner.session.PresentedVideoRegion(frame.Desktop, shown),
+                    shown, videoRegion, receivingVideo: frame.Feed != null);
             }
             videoRegion = videoSize.HasValue ? region : null;
             var view = Viewport.Create(frame.Surface, region, frame.Scale, frame.PanX, frame.PanY, videoSize ?? (frame.Width, frame.Height));
@@ -403,7 +412,7 @@ internal sealed class RenderLoop : IDisposable
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
             target.Chain.Present(1, PresentFlags.None).CheckError();
-            owner.PublishView(view);
+            owner.PublishView(view, presentedCanvas?.Media);
             owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);
             if (presentedCanvas is not null) Array.Clear(stripArrivals);
             hasPermit = needsPresent = false;
@@ -445,11 +454,6 @@ internal sealed class RenderLoop : IDisposable
 
         public void Dispose() => ReleaseDevice(reset: false, consumedVideo: false);
     }
-
-    /// <summary>After the Mac resizes its display, the previous canvas stays up until the new one arrives. It keeps
-    /// the region it was shown with, which no longer maps in the new layout, so clicks on it are dropped.</summary>
-    internal static PresentationRegion CanvasRegion(PresentationRegion current, (int Width, int Height) shown, PresentationRegion? shownWith) =>
-        current.PixelSize == shown || shownWith is not { } previous ? current : previous;
 
     internal static void ReleaseVideoOnDeviceReset(ref VideoCanvas? canvas, bool consumedVideo, Action<string, MediaEndReason> stopVideo)
     {

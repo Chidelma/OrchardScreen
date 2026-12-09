@@ -8,6 +8,7 @@
       <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="F" Invoked="OnShortcut" />
       <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="M" Invoked="OnShortcut" />
       <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="G" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="P" Invoked="OnShortcut" />
     </Grid.KeyboardAccelerators>
     <Grid.Resources>
       <MenuFlyout x:Key="SessionMenu" x:Name="SessionMenu" Placement="BottomEdgeAlignedRight"
@@ -18,6 +19,10 @@
         </MenuFlyoutItem>
         <MenuFlyoutItem x:Name="ReleaseItem" Text="Release keyboard" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard">
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE765;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutItem x:Name="PointerItem" Text="Move pointer across displays" Visibility="Collapsed"
+                        KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+P" Click="OnDesktopPointer">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE962;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
         <MenuFlyoutSeparator />
         <ToggleMenuFlyoutItem x:Name="MatchItem" Text="Match window" Click="OnMatchWindow" />

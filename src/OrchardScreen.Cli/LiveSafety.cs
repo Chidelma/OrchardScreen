@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Text.RegularExpressions;
 
 namespace OrchardScreen.Cli;
@@ -9,8 +10,10 @@ internal static class LiveSafety
 {
     internal static void RequireLocalMac(string host)
     {
-        if (!OperatingSystem.IsMacOS() || !IPAddress.TryParse(host, out var address) || !IPAddress.IsLoopback(address))
-            throw new IOException("Live input requires a macOS loopback IP to verify the target's HIDIdleTime.");
+        // HIDIdleTime is read on this machine, so the target must be this Mac: loopback, or one of its own addresses.
+        if (!OperatingSystem.IsMacOS() || !IPAddress.TryParse(host, out var address) || !(IPAddress.IsLoopback(address) ||
+            NetworkInterface.GetAllNetworkInterfaces().Any(n => n.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(address)))))
+            throw new IOException("Live input requires an IP of this Mac to verify the target's HIDIdleTime.");
     }
 
     internal static Process StartSanitizedProcess(string executable, params string[] arguments)

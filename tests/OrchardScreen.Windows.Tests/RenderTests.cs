@@ -29,13 +29,13 @@ public class RenderTests
             layout.Displays[0] with { GlobalBounds = new(0, 0, 1600, 1066), ScaledBounds = new(0, 0, 3200, 2132) },
             layout.Displays[1] with { GlobalBounds = new(1600, 0, 1920, 1200), ScaledBounds = new(3200, 0, 3840, 2400) }
         } };
-        var region = RenderLoop.CanvasRegion(resized.SessionRegion(81, null), (3412, 2132), shown);
+        var region = FrameSourceSelection.CanvasRegion(resized.SessionRegion(81, null), (3412, 2132), shown);
         Assert.Equal(shown, region);
         Assert.False(resized.StillMaps(region));
         // The new canvas takes the new region.
-        Assert.Equal(resized.SessionRegion(81, null), RenderLoop.CanvasRegion(resized.SessionRegion(81, null), (3200, 2132), shown));
+        Assert.Equal(resized.SessionRegion(81, null), FrameSourceSelection.CanvasRegion(resized.SessionRegion(81, null), (3200, 2132), shown));
         // A layout resent with the same geometry keeps input flowing on the same canvas.
-        Assert.True(layout.StillMaps(RenderLoop.CanvasRegion(layout.SessionRegion(81, null), (3412, 2132), shown)));
+        Assert.True(layout.StillMaps(FrameSourceSelection.CanvasRegion(layout.SessionRegion(81, null), (3412, 2132), shown)));
     }
 
     [Fact]

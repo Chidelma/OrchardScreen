@@ -118,6 +118,8 @@ public sealed partial class RemoteView : UserControl
         Grid.SetColumn(vertical, 1);
         grid.Children.Add(panel);
         grid.Children.Add(picture);
+        cursorLayer.Children.Add(cursorImage);
+        picture.Children.Add(cursorLayer);
         grid.Children.Add(renderError);
         grid.Children.Add(horizontal);
         grid.Children.Add(vertical);
@@ -136,8 +138,8 @@ public sealed partial class RemoteView : UserControl
         picture.PointerMoved += (_, e) => PointerChanged(e, PointerChange.Moved);
         picture.PointerReleased += (_, e) => PointerChanged(e, PointerChange.Released);
         picture.PointerWheelChanged += WheelChanged;
-        picture.PointerCaptureLost += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
-        picture.PointerCanceled += (_, e) => { if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
+        picture.PointerCaptureLost += (_, e) => { if (desktopContact == e.Pointer.PointerId) ReleaseDesktopButtons(); else if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
+        picture.PointerCanceled += (_, e) => { if (desktopContact == e.Pointer.PointerId) ReleaseDesktopButtons(); else if (pointer.Captured == e.Pointer.PointerId) ReleasePointer(); };
         picture.AllowDrop = true;
         picture.DragEnter += OnDragEnter;
         picture.DragOver += OnDragOver;
@@ -171,6 +173,7 @@ public sealed partial class RemoteView : UserControl
             ex => ui.TryEnqueue(() =>
             {
                 if (this.session != session) return;
+                StopDesktopPointer();
                 renderError.Text = ex.Message;
                 renderError.Visibility = Visibility.Visible;
             }));
@@ -184,8 +187,17 @@ public sealed partial class RemoteView : UserControl
         cursorHandler = shape => ui.TryEnqueue(() =>
         {
             if (renderer != loop) return;
-            remoteCursor = cursors.Get(shape);
-            if (showingRemote) picture.SetCursor(remoteCursor);
+            try
+            {
+                if (!ReferenceEquals(cursorShape, shape))
+                {
+                    cursorShape = shape;
+                    if (DesktopPointerActive) SetOverlayShape();
+                }
+                remoteCursor = cursors.Get(shape);
+                if (showingRemote && !DesktopPointerActive) picture.SetCursor(remoteCursor);
+            }
+            catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
         });
         session.CursorChanged += cursorHandler;
         SetupKeyboard();
@@ -195,6 +207,9 @@ public sealed partial class RemoteView : UserControl
     public void Detach()
     {
         if (session is not { } previous) return;
+        StopDesktopPointer();
+        cursorShape = null;
+        cursorImage.Source = null;
         session = null;
 
         // Dispose every resource acquired so far, including when unbinding the panel fails.
@@ -264,7 +279,9 @@ public sealed partial class RemoteView : UserControl
             ConfigureBar(horizontal, scroll ? view.SourceWidth : 0, size.Width);
             ConfigureBar(vertical, scroll ? view.SourceHeight : 0, size.Height);
             renderer?.SetSurface(size, scale, horizontal.Value, vertical.Value);
+            UpdatePointerClip();
         }
+        catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
         finally { updatingBars = false; }
     }
 
@@ -284,7 +301,7 @@ public sealed partial class RemoteView : UserControl
         {
             if (active) UpdateFocus();
             else { keyboard?.Focus(false); Blur(); }
-        }, Blur) { CaptureSystemKeys = systemKeys };
+        }, Blur) { CaptureSystemKeys = systemKeys, MouseInput = SampleDesktopPointer };
         UpdateFocus();
     }
 
@@ -309,7 +326,7 @@ public sealed partial class RemoteView : UserControl
         drainScheduled = false;
         while (rawKeys.TryDequeue(out var k))
         {
-            var command = keys.Change(k.Code, k.Down, modifiers, SendKey, pointer.Buttons != 0);
+            var command = keys.Change(k.Code, k.Down, modifiers, SendKey, pointer.Buttons != 0 || desktopPointer.Buttons != 0);
             if (command is { } action)
             {
                 if (action == global::OrchardScreen.Viewer.Input.LocalCommand.ReleaseInput)
@@ -334,6 +351,7 @@ public sealed partial class RemoteView : UserControl
 
     private void ClearInput()
     {
+        StopDesktopPointer();
         rawKeys.Clear();
         keys.Blur(SendKey);
         ReleasePointer();
@@ -363,8 +381,35 @@ public sealed partial class RemoteView : UserControl
 
     private void PointerChanged(PointerRoutedEventArgs e, PointerChange change)
     {
+        try { RoutePointer(e, change); }
+        catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
+    }
+
+    private void RoutePointer(PointerRoutedEventArgs e, PointerChange change)
+    {
         if (sender is null) return;
         var point = e.GetCurrentPoint(picture);
+        if (DesktopPointerActive)
+        {
+            if (desktopContact == e.Pointer.PointerId || change == PointerChange.Pressed && desktopContact is null)
+            {
+                DrainKeys();
+                if (!DesktopPointerActive) return;
+                var buttons = PressedButtons(point.Properties);
+                if (buttons != desktopPointer.Buttons &&
+                    (desktopContact.HasValue || change == PointerChange.Pressed && picture.CapturePointer(e.Pointer)))
+                {
+                    keys.FlushModifiers(SendKey);
+                    sender.Queue.Add(desktopPointer.SetButtons(buttons));
+                    desktopContact = buttons == 0 ? null : e.Pointer.PointerId;
+                    if (buttons == 0) picture.ReleasePointerCaptures();
+                }
+            }
+            e.Handled = true;
+            return;
+        }
+        if (change == PointerChange.Moved && lastWarp is { } warp && warp.Matches(point.Position.X, point.Position.Y)) return;
+        lastWarp = null;
         var view = InputView;
         bool inside = view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y);
         bool foreground = keyboard?.IsForeground == true;
@@ -403,6 +448,12 @@ public sealed partial class RemoteView : UserControl
 
     private void WheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        try { RouteWheel(e); }
+        catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
+    }
+
+    private void RouteWheel(PointerRoutedEventArgs e)
+    {
         if (this.sender is null || !InControl) return;
         var point = e.GetCurrentPoint(picture);
         var p = point.Properties;
@@ -412,15 +463,19 @@ public sealed partial class RemoteView : UserControl
         if (!InControl) return;
         WheelDelta? step = null;
         var view = InputView;
-        if (view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out int x, out int y) &&
-            pointer.WheelButtons(true, keyboard?.IsForeground == true, PressedButtons(p)) is { } held)
+        int x = 0, y = 0;
+        var buttons = DesktopPointerActive ? desktopPointer.Buttons :
+            pointer.WheelButtons(true, keyboard?.IsForeground == true, PressedButtons(p));
+        if (buttons is { } held && (DesktopPointerActive || view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out x, out y)))
         {
             int units = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
             step = wheel.Add(p.MouseWheelDelta, units, p.IsHorizontalMouseWheel, touchpad);
             if (step is { } scroll)
             {
                 keys.FlushModifiers(SendKey);
-                this.sender.Queue.Add(InputMessage.Wheel(x, y, held, scroll, pointer.RefreshDragPosition) with { Region = view.Region });
+                this.sender.Queue.Add(InputMessage.Wheel(x, y, held, scroll,
+                    DesktopPointerActive ? desktopPointer.DragMoved : pointer.RefreshDragPosition) with
+                    { Region = view.Region, Global = DesktopPointerActive ? desktopPointer.Position : null });
             }
             e.Handled = true;
         }
@@ -435,7 +490,7 @@ public sealed partial class RemoteView : UserControl
     private async void OnDragEnter(object sender, DragEventArgs e)
     {
         int generation = ++dragGeneration;
-        if (drop is null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (DesktopPointerActive || drop is null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         if (session?.CanReceiveFiles != true)
         {
             DropRefused?.Invoke();
@@ -464,7 +519,7 @@ public sealed partial class RemoteView : UserControl
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        if (drop is null) return;
+        if (DesktopPointerActive || drop is null) return;
         var p = e.GetPosition(picture);
         var view = InputView;
         bool inside = view.Map(p.X, p.Y, false, out int x, out int y);
@@ -475,7 +530,7 @@ public sealed partial class RemoteView : UserControl
     private void OnDrop(object sender, DragEventArgs e)
     {
         dragGeneration++;
-        if (drop is null) return;
+        if (DesktopPointerActive || drop is null) return;
         var p = e.GetPosition(picture);
         var view = InputView;
         bool inside = view.Map(p.X, p.Y, false, out int x, out int y);

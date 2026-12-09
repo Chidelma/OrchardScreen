@@ -37,7 +37,7 @@ public enum PixelDepth { Bits32, Bits16 }
 
 public sealed record ConnectionOptions(string Host, string User, int Port = 5900,
     int LogicalWidth = 1920, int LogicalHeight = 1080, bool Trace = false, PixelDepth Depth = PixelDepth.Bits32,
-    bool Media = false, int? RenderWidth = null, int? RenderHeight = null, bool DynamicResolution = false);
+    bool Media = false, int? RenderWidth = null, int? RenderHeight = null, bool DynamicResolution = false, bool CreateDisplay = true);
 
 /// <summary>A single connection. Await ConnectAsync, then call ReadMessageAsync serially.
 /// Frame, layout and cursor callbacks run on the reader. Trace callbacks also run on senders.
@@ -98,7 +98,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
     /// <summary>Raised once per media session, including retries and announcements without ports.</summary>
     public event Action<MediaSession>? MediaStarted;
-    public bool DisplayRequestPending { get { lock (lifetime) return initialLayoutPending || pendingDisplayRequests > 0; } }
+    public bool DisplayRequestPending { get { lock (lifetime) return initialLayoutPending || layoutRequests.Any(request => request.ResizeTime.HasValue); } }
     public bool IsMediaBusy => retrySettled is not null || media is { State: MediaState.Negotiating } or { ReofferPending: true };
     /// <summary>A retry completed startup or a display request settled. Recheck pending work on this connection.</summary>
     public event Action? MediaOrDisplaySettled;
@@ -140,45 +140,86 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         CancellationToken ct = default)
     {
         EnsureReady();
+        if (!options.CreateDisplay) return;
         var mode = new Messages.Mode(renderWidth, renderHeight, logicalWidth, logicalHeight);
         var message = Messages.DynamicDisplayConfiguration(mode, Probe.Rotations);
         ct.ThrowIfCancellationRequested();
         while (true)
         {
-            Task settling;
+            Task? settling;
+            ValueTask sending = default;
             lock (lifetime)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                if (retrySettled is null)
+                settling = retrySettled?.Task;
+                if (settling == null)
                 {
-                    pendingDisplayRequests++;
-                    lastDisplayRequest = System.Diagnostics.Stopwatch.GetTimestamp();
-                    break;
+                    var reply = layoutRequests.AddLast(new LayoutRequest(ResizeTime: Stopwatch.GetTimestamp()));
+                    sending = SendLayoutRequest(reply, io.Send("SetDisplayConfiguration", message, ct));
                 }
-                settling = retrySettled.Task;
+            }
+            if (settling == null)
+            {
+                await sending.ConfigureAwait(false);
+                return;
             }
             await settling.WaitAsync(ct).ConfigureAwait(false);
         }
-        try { await io.Send("SetDisplayConfiguration", message, ct).ConfigureAwait(false); }
+    }
+
+    // 0x451 carries no request ID. Enqueue 0x0d and 0x1d under the same lock as their writes.
+    private sealed record LayoutRequest(long? ResizeTime = null, uint? DisplayId = null,
+        TaskCompletionSource<DisplayLayout>? Confirmation = null);
+    private readonly LinkedList<LayoutRequest> layoutRequests = [];
+    private readonly Dictionary<uint, Rectangle> lastDisplayBounds = [];
+    private bool probeCombined;
+    private uint? selectedDisplayId; // Wire origin; DesktopLayout.SelectedDisplayId follows the server's reply.
+    private readonly record struct HeldPointer(GlobalPoint Point, int X, int Y, bool Drag);
+    private HeldPointer? heldGlobal;
+
+    private async ValueTask SendLayoutRequest(LinkedListNode<LayoutRequest> request, ValueTask write)
+    {
+        try { await write.ConfigureAwait(false); }
         catch
         {
-            TakeDisplayRequest();
+            lock (lifetime)
+                if (request.List != null) layoutRequests.Remove(request);
             MediaOrDisplaySettled?.Invoke();
             throw;
         }
     }
 
-    private long? PendingDisplayRequest()
+    internal ValueTask SelectDisplayAsync(bool combine, uint displayId, CancellationToken ct,
+        TaskCompletionSource<DisplayLayout>? confirmation = null)
     {
-        lock (lifetime) return pendingDisplayRequests > 0 ? lastDisplayRequest : null;
-    }
-
-    private void TakeDisplayRequest()
-    {
+        EnsureReady();
         lock (lifetime)
         {
-            if (pendingDisplayRequests > 0) pendingDisplayRequests--;
+            probeCombined = combine;
+            return SetDisplay(combine ? null : displayId, ct, confirmation);
         }
+    }
+
+    // The transport writer sees both operations under lifetime, in the old and then the new coordinate system.
+    private ValueTask SetDisplay(uint? id, CancellationToken ct, TaskCompletionSource<DisplayLayout>? confirmation = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var release = id.HasValue && heldGlobal is { } held ? ReleaseGlobal(held.Point, held, CancellationToken.None) : default;
+        selectedDisplayId = id;
+        var reply = layoutRequests.AddLast(new LayoutRequest(DisplayId: id, Confirmation: confirmation));
+        var select = SendLayoutRequest(reply, io.Send("SetDisplay", Messages.SetDisplay(!id.HasValue, id ?? 0), CancellationToken.None));
+        return SentBoth(release, select);
+    }
+
+    private static async ValueTask SentBoth(ValueTask first, ValueTask second)
+    {
+        try { await first.ConfigureAwait(false); }
+        finally { await second.ConfigureAwait(false); }
+    }
+
+    private long? PendingDisplayRequest()
+    {
+        lock (lifetime) return layoutRequests.LastOrDefault(request => request.ResizeTime.HasValue)?.ResizeTime;
     }
 
     /// <summary>Send an X11 keysym transition. Input may be sent concurrently with the reader.</summary>
@@ -196,7 +237,15 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public ValueTask SendPointerAsync(int x, int y, PointerButtons buttons, CancellationToken ct = default, PresentationRegion? region = null)
     {
         EnsureReady();
-        (x, y) = (region ?? DesktopLayout.FramebufferRegion).PointerPixels(x, y);
+        lock (lifetime)
+        {
+            (x, y) = PointerPixels(x, y, region, out _);
+            return SendPointerPixels(x, y, buttons, ct);
+        }
+    }
+
+    private ValueTask SendPointerPixels(int x, int y, PointerButtons buttons, CancellationToken ct)
+    {
         var pointer = Messages.PointerEvent(x, y, buttons & ~WheelDirections);
         int dx = (buttons.HasFlag(PointerButtons.ScrollRight) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollLeft) ? 1 : 0);
         int dy = (buttons.HasFlag(PointerButtons.ScrollUp) ? 1 : 0) - (buttons.HasFlag(PointerButtons.ScrollDown) ? 1 : 0);
@@ -208,8 +257,11 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     {
         EnsureReady();
         if (buttons is not (PointerButtons.None or PointerButtons.Left)) throw new ArgumentOutOfRangeException(nameof(buttons));
-        (x, y) = (region ?? DesktopLayout.FramebufferRegion).PointerPixels(x, y);
-        return io.SendEncryptedPointer(x, y, buttons, ct);
+        lock (lifetime)
+        {
+            (x, y) = PointerPixels(x, y, region, out _);
+            return io.SendEncryptedPointer(x, y, buttons, ct);
+        }
     }
 
     /// <summary>Scroll the given number of points in the direction specified by the mask.</summary>
@@ -221,7 +273,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps);
         var (dx, dy) = ScrollDirection(buttons, steps);
         return SendScroll(x, y, buttons & ~WheelDirections, dx, dy, ScrollUnit.Pixels, refreshDragPosition,
-            setButtons: true, ct, region ?? DesktopLayout.FramebufferRegion);
+            setButtons: true, ct, region);
     }
 
     private static (int X, int Y) ScrollDirection(PointerButtons buttons, int steps) => (buttons & WheelDirections) switch
@@ -237,9 +289,19 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     /// positive Y scrolls up. The held buttons describe the current drag. The scroll preserves them.</summary>
     public ValueTask SendScrollAsync(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
         bool refreshDragPosition = false, CancellationToken ct = default, PresentationRegion? region = null)
-        => SendScroll(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons: false, ct, region ?? DesktopLayout.FramebufferRegion);
+        => SendScroll(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons: false, ct, region);
 
     private ValueTask SendScroll(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
+        bool refreshDragPosition, bool setButtons, CancellationToken ct, PresentationRegion? picture)
+    {
+        lock (lifetime)
+        {
+            (x, y) = PointerPixels(x, y, picture, out var region);
+            return SendScrollPixels(x, y, held, deltaX, deltaY, unit, refreshDragPosition, setButtons, ct, region);
+        }
+    }
+
+    private ValueTask SendScrollPixels(int x, int y, PointerButtons held, int deltaX, int deltaY, ScrollUnit unit,
         bool refreshDragPosition, bool setButtons, CancellationToken ct, PresentationRegion region)
     {
         EnsureReady();
@@ -247,7 +309,6 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             throw new ArgumentOutOfRangeException(nameof(held));
         if (unit is not (ScrollUnit.Lines or ScrollUnit.Pixels)) throw new ArgumentOutOfRangeException(nameof(unit));
         if (deltaX == int.MinValue) throw new ArgumentOutOfRangeException(nameof(deltaX));
-        (x, y) = region.PointerPixels(x, y);
         if (deltaX == 0 && deltaY == 0) return ValueTask.CompletedTask;
         // Quartz axis 2 is positive to the left. The event location uses backing pixels in both modes.
         bool dragging = refreshDragPosition && held == PointerButtons.Left;
@@ -270,6 +331,88 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         // The button-mask overload also sets the complete physical button state after scrolling.
         if (setButtons) return io.Send("ScrollEvent", scroll, ct, ("PointerEvent", Messages.PointerEvent(x, y, held)));
         return io.Send("ScrollEvent", scroll, ct);
+    }
+
+    private (int X, int Y) PointerPixels(int x, int y, PresentationRegion? picture, out PresentationRegion wire)
+    {
+        var layout = DesktopLayout;
+        wire = picture ?? layout.FramebufferRegion;
+        if (wire.DisplayId is not { } id) return wire.PointerPixels(x, y);
+        if ((uint)x >= wire.LogicalWidth) throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= wire.LogicalHeight) throw new ArgumentOutOfRangeException(nameof(y));
+        // Keep the last bounds for unplugged displays until queued input for their pictures drains.
+        if (!lastDisplayBounds.TryGetValue(id, out var source))
+            throw new ArgumentException($"Unknown display {id}.", nameof(picture));
+        var point = new GlobalPoint(source.X + x * (double)source.Width / wire.LogicalWidth,
+            source.Y + y * (double)source.Height / wire.LogicalHeight);
+        if (layout.Find(selectedDisplayId) is not { } selected)
+            return layout.GlobalToWire(point, out wire);
+        var bounds = selected.GlobalBounds;
+        wire = selected.Id == layout.SelectedDisplayId ? layout.FramebufferRegion :
+            new(new(0, 0, selected.ScaledBounds.Width, selected.ScaledBounds.Height), bounds.Width, bounds.Height, selected.Id);
+        var pixels = wire.Pixels;
+        return ((int)Math.Clamp(Math.Floor((point.X - bounds.X) * pixels.Width / bounds.Width), 0, pixels.Width - 1),
+            (int)Math.Clamp(Math.Floor((point.Y - bounds.Y) * pixels.Height / bounds.Height), 0, pixels.Height - 1));
+    }
+
+    private ValueTask ReleaseGlobal(GlobalPoint point, HeldPointer held, CancellationToken ct, bool encrypted = false)
+    {
+        var layout = DesktopLayout;
+        var (x, y) = layout.DisplayAt(point) != null ? layout.GlobalToWire(point) : (held.X, held.Y);
+        heldGlobal = null;
+        return encrypted || held.Drag ? io.SendEncryptedPointer(x, y, PointerButtons.None, ct)
+            : SendPointerPixels(x, y, PointerButtons.None, ct);
+    }
+
+    private (int X, int Y) GlobalPixels(GlobalPoint point, out PresentationRegion region)
+    {
+        EnsureReady();
+        var layout = DesktopLayout;
+        if (selectedDisplayId.HasValue) throw new InvalidOperationException("Global pointer input requires combined displays.");
+        return layout.GlobalToWire(point, out region);
+    }
+
+    public ValueTask SendGlobalPointerAsync(GlobalPoint point, PointerButtons buttons, CancellationToken ct = default)
+    {
+        lock (lifetime)
+        {
+            EnsureReady();
+            ct.ThrowIfCancellationRequested();
+            ValueTask release = default;
+            if (heldGlobal is { } held && (buttons == 0 || held.Drag && (buttons & PointerButtons.Left) == 0))
+            {
+                release = ReleaseGlobal(point, held, ct);
+                if (buttons == 0) return release;
+            }
+            var (x, y) = GlobalPixels(point, out _);
+            heldGlobal = buttons == 0 ? null : new(point, x, y, heldGlobal?.Drag == true);
+            var send = SendPointerPixels(x, y, buttons, ct);
+            return release.IsCompletedSuccessfully ? send : SentBoth(release, send);
+        }
+    }
+
+    public ValueTask SendGlobalDragPointerAsync(GlobalPoint point, PointerButtons buttons, CancellationToken ct = default)
+    {
+        if (buttons is not (PointerButtons.None or PointerButtons.Left)) throw new ArgumentOutOfRangeException(nameof(buttons));
+        lock (lifetime)
+        {
+            EnsureReady();
+            ct.ThrowIfCancellationRequested();
+            if (buttons == 0 && heldGlobal is { } held) return ReleaseGlobal(point, held, ct, encrypted: true);
+            var (x, y) = GlobalPixels(point, out _);
+            heldGlobal = buttons == 0 ? null : new(point, x, y, true);
+            return io.SendEncryptedPointer(x, y, buttons, ct);
+        }
+    }
+
+    public ValueTask SendGlobalScrollAsync(GlobalPoint point, PointerButtons held, int deltaX, int deltaY,
+        ScrollUnit unit, bool refreshDragPosition = false, CancellationToken ct = default)
+    {
+        lock (lifetime)
+        {
+            var (x, y) = GlobalPixels(point, out var region);
+            return SendScrollPixels(x, y, held, deltaX, deltaY, unit, refreshDragPosition, false, ct, region);
+        }
     }
 
     private static int AdjacentPixel(int pixel, int logicalLength, int backingLength)
@@ -481,6 +624,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             foreach (var upload in uploads.Values) upload.Disconnect();
             foreach (var pending in fetches) pending.Reply.TrySetException(new ObjectDisposedException(nameof(RfbSession)));
             fetches.Clear();
+            foreach (var request in layoutRequests) request.Confirmation?.TrySetCanceled();
+            layoutRequests.Clear();
         }
         media?.Dispose();
         client.Dispose();

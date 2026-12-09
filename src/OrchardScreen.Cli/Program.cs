@@ -7,10 +7,10 @@ namespace OrchardScreen.Cli;
 
 internal static class Program
 {
-    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-promise | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video | --retry-media [cycles]] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
+    private const string Usage = "orchardscreen-cli <host> [--port 5900] --user <name> [--size WIDTHxHEIGHT[@2]] [--out out/frame.png] [--trace] [--challenge-only | --probe-input | --probe-pointer-map X,Y/X,Y... [--probe-media <seconds> [--pointer-rate HZ:COUNT]] | --probe-promise | --probe-drop <file-or-directory> [<path> ...] --drop-at X,Y [--enter-at X,Y] [--pointer 0x05|0x10] | --probe-media <seconds> [--local <ip>] [--dump out/video | --retry-media [cycles]] [--select-display SECONDS:all|ID,...] [--virtual-displays 0|1] | --watch <seconds> [--push] [--encodings 1,6,0] [--rgb565] [--full]] [--resize LOGICAL_WIDTHxHEIGHT[@2] [--rotations 0|7] [--reuse-offer]]";
 
     private sealed record Arguments(ConnectionOptions Connection, string Output, bool ChallengeOnly, bool ProbeInput, bool ProbePromise, int Watch,
-        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop, int RetryCycles)
+        int ProbeMedia, string? Dump, Experiment Experiment, Messages.Mode? Resize, DropProbe? Drop, int RetryCycles, IReadOnlyList<MediaProbe.Selection> Selections, IReadOnlyList<(int X, int Y)>? PointerMap, (int Hz, int Count)? PointerRate)
     {
         internal static Arguments Parse(string[] args)
         {
@@ -20,7 +20,10 @@ internal static class Program
             Messages.Mode? resize = null;
             uint rotations = 0;
             bool reuseOffer = false, promise = false;
-            int retryCycles = 0;
+            int retryCycles = 0, virtualDisplays = 1;
+            List<MediaProbe.Selection> selections = [];
+            List<(int X, int Y)>? pointerMap = null;
+            (int Hz, int Count)? pointerRate = null;
             System.Net.IPAddress? local = null;
             string? dump = null;
             string? user = null;
@@ -38,6 +41,13 @@ internal static class Program
                 {
                     case "--probe-promise": promise = true; break;
                     case "--probe-input": probeInput = true; break;
+                    case "--pointer-rate":
+                        pointerRate = Value().Split(':') is [var hz, var n] && int.TryParse(hz, out var h) && h > 0 && int.TryParse(n, out var c) && c > 0
+                            ? (h, c) : throw new ArgumentException("Expected --pointer-rate HZ:COUNT.");
+                        break;
+                    case "--probe-pointer-map":
+                        pointerMap = [.. Value().Split('/').Select(point => ParsePoint(point, option))];
+                        break;
                     case "--probe-drop":
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                             throw new ArgumentException("--probe-drop requires a local file or directory.");
@@ -79,6 +89,17 @@ internal static class Program
                             (!int.TryParse(Value(), out retryCycles) || retryCycles < 1))
                             throw new ArgumentException("--retry-media cycles must be positive.");
                         break;
+                    case "--select-display":
+                        foreach (var step in Value().Split(','))
+                            selections.Add(step.Split(':') is [var at, var target] && double.TryParse(at, out var seconds) && seconds >= 0 &&
+                                (target == "all" || uint.TryParse(target, out _))
+                                ? new(TimeSpan.FromSeconds(seconds), target == "all" ? null : uint.Parse(target))
+                                : throw new ArgumentException("Expected --select-display SECONDS:all|ID[,...]."));
+                        break;
+                    case "--virtual-displays":
+                        if (!int.TryParse(Value(), out virtualDisplays) || virtualDisplays is not (0 or 1))
+                            throw new ArgumentException("Expected --virtual-displays 0 or 1.");
+                        break;
                     case "--out": output = Value(); break;
                     case "--user": user = Value(); break;
                     case "--port":
@@ -112,6 +133,11 @@ internal static class Program
             if (promise && (challengeOnly || probeInput || drop != null || watch > 0 ||
                 probeMedia > 0 || trace || local != null))
                 throw new ArgumentException("--probe-promise requires a macOS loopback IP and a dedicated session.");
+            if (pointerRate != null && (pointerMap is not [_] || probeMedia == 0))
+                throw new ArgumentException("--pointer-rate requires --probe-media and one --probe-pointer-map start point.");
+            if (pointerMap != null && (challengeOnly || probeInput || promise || dropPaths.Count != 0 || watch > 0 || resize.HasValue ||
+                (probeMedia > 0 && (dump != null || retryCycles > 0 || selections.Count != 0))))
+                throw new ArgumentException("--probe-pointer-map requires this Mac's IP and no other probe, or a plain --probe-media.");
             if (probeInput && challengeOnly)
                 throw new ArgumentException("--probe-input requires a macOS loopback IP and a full session.");
             if (watch > 0 && (challengeOnly || probeInput))
@@ -119,6 +145,8 @@ internal static class Program
             if (dump != null && probeMedia == 0) throw new ArgumentException("--dump requires --probe-media.");
             if (retryCycles > 0 && (probeMedia == 0 || dump != null || resize.HasValue))
                 throw new ArgumentException("--retry-media requires --probe-media without --dump or --resize.");
+            if ((selections.Count != 0 || virtualDisplays != 1) && (probeMedia == 0 || retryCycles > 0 || resize.HasValue))
+                throw new ArgumentException("--select-display and --virtual-displays require --probe-media without --retry-media or --resize.");
             if (probeMedia > 0 && (challengeOnly || probeInput || watch > 0))
                 throw new ArgumentException("--probe-media requires a full session and no other probe.");
             if ((push || encodings != null || full) && watch == 0) throw new ArgumentException("--push, --encodings and --full require --watch.");
@@ -128,9 +156,9 @@ internal static class Program
                 throw new ArgumentException("--rotations and --reuse-offer require --resize.");
             return new(new(args[0], user, port, initial.LogicalWidth, initial.LogicalHeight, trace,
                 rgb565 ? PixelDepth.Bits16 : PixelDepth.Bits32, Media: probeMedia > 0,
-                RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue),
+                RenderWidth: initial.RenderWidth, RenderHeight: initial.RenderHeight, DynamicResolution: resize.HasValue, CreateDisplay: virtualDisplays != 0),
                 output, challengeOnly, probeInput, promise, watch, probeMedia, dump,
-                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop, retryCycles);
+                new(Poll: !push, Encodings: encodings, Full: full, Local: local, Rotations: rotations, ReuseOffer: reuseOffer), resize, drop, retryCycles, selections, pointerMap, pointerRate);
         }
 
         private static (int X, int Y) ParsePoint(string value, string option)
@@ -199,9 +227,9 @@ internal static class Program
                 return 0;
             }
             var a = Arguments.Parse(args);
-            string? livePassword = a.ProbeInput || a.ProbePromise || a.Drop != null || a.ProbeMedia > 0 || a.Watch > 0 || a.Resize.HasValue
+            string? livePassword = a.PointerMap != null || a.ProbeInput || a.ProbePromise || a.Drop != null || a.ProbeMedia > 0 || a.Watch > 0 || a.Resize.HasValue
                 ? RequireEnvironmentPassword() : null;
-            if (a.ProbeInput || a.ProbePromise || a.Drop != null) LiveSafety.RequireLocalMac(a.Connection.Host);
+            if (a.PointerMap != null || a.ProbeInput || a.ProbePromise || a.Drop != null) LiveSafety.RequireLocalMac(a.Connection.Host);
             using var cancel = new CancellationTokenSource();
             ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
             Console.CancelKeyPress += interrupt;
@@ -224,7 +252,18 @@ internal static class Program
                     return 0;
                 }
                 await session.ConnectAsync(a.ChallengeOnly || livePassword != null ? _ => ValueTask.FromResult(livePassword) : Password, cancel.Token);
-                if (a.ProbeInput)
+                if (a.PointerMap is { } pointerPoints && a.ProbeMedia > 0)
+                {
+                    await MediaProbe.Run(session, null, TimeSpan.FromSeconds(a.ProbeMedia), cancel.Token,
+                        alongside: token => a.PointerRate is { } rate
+                            ? PointerMapProbe.RunRate(session, rate.Hz, rate.Count, pointerPoints[0], token)
+                            : PointerMapProbe.RunCombined(session, pointerPoints, token));
+                }
+                else if (a.PointerMap is { } points)
+                {
+                    await PointerMapProbe.Run(session, points, cancel.Token);
+                }
+                else if (a.ProbeInput)
                 {
                     await InputProbe.Run(session, cancel.Token);
                 }
@@ -243,7 +282,7 @@ internal static class Program
                 }
                 else if (a.ProbeMedia > 0)
                 {
-                    await MediaProbe.Run(session, a.Dump, TimeSpan.FromSeconds(a.ProbeMedia), cancel.Token);
+                    await MediaProbe.Run(session, a.Dump, TimeSpan.FromSeconds(a.ProbeMedia), cancel.Token, a.Selections);
                 }
                 else if (a.Watch > 0)
                 {

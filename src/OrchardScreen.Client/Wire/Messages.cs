@@ -36,6 +36,15 @@ internal static class Messages
         return message;
     }
 
+    internal static byte[] SetDisplay(bool combine, uint displayId)
+    {
+        byte[] b = new byte[8];
+        b[0] = 0x0d;
+        b[1] = combine ? (byte)1 : (byte)0;
+        Wire.Put32(b, 4, displayId);
+        return b;
+    }
+
     internal static byte[] DisplayConfiguration(params Mode[] modes)
     {
         if (modes.Length == 0) throw new ArgumentException("At least one mode is required.");

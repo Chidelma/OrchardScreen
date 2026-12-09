@@ -30,6 +30,14 @@ internal sealed class InputSender : IDisposable
                 if (m.Kind == InputKind.End) return;
                 if (m.Kind == InputKind.Key) await session.SendKeyAsync(m.Symbol, m.Down).ConfigureAwait(false);
                 else if (m.Kind == InputKind.DragCancel) await session.SendDragCancelAsync(m.DragId).ConfigureAwait(false);
+                else if (m.Global is { } point)
+                {
+                    ValueTask write;
+                    try { write = SendGlobal(m, point); }
+                    // A global message can outlive the combined coordinates it requires.
+                    catch (InvalidOperationException error) when (error is not ObjectDisposedException) { continue; }
+                    await write.ConfigureAwait(false);
+                }
                 // A plain move from a superseded picture is dropped. Button, wheel and drag events still go out
                 // where the user aimed in the picture they saw, so a press already sent always gets its release.
                 else if (m.Region.LogicalWidth <= 0 || m.Kind == InputKind.Move && m.Region != presentedRegion()) continue;
@@ -47,6 +55,13 @@ internal sealed class InputSender : IDisposable
             // The session read loop owns disconnect reporting.
         }
     }
+
+    private ValueTask SendGlobal(InputMessage m, GlobalPoint point) => m.Kind switch
+    {
+        InputKind.Wheel => session.SendGlobalScrollAsync(point, m.Buttons, m.Scroll.X, m.Scroll.Y, m.Scroll.Unit, m.RefreshDragPosition),
+        InputKind.DragMove => session.SendGlobalDragPointerAsync(point, m.Buttons),
+        _ => session.SendGlobalPointerAsync(point, m.Buttons)
+    };
 
     private ValueTask SendPointer(InputMessage m)
     {

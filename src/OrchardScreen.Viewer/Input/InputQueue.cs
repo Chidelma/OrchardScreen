@@ -38,6 +38,7 @@ internal sealed class WheelAccumulator
 internal enum InputKind { Key, Move, Pointer, Wheel, DragEnter, DragMove, DragCancel, End }
 internal readonly record struct InputMessage(InputKind Kind, int X, int Y, PointerButtons Buttons, uint Symbol, bool Down)
 {
+    public GlobalPoint? Global { get; init; }
     public PresentationRegion Region { get; init; }
     public bool RefreshDragPosition { get; init; }
     public WheelDelta Scroll { get; init; }

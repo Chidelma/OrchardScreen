@@ -17,6 +17,7 @@ internal sealed class WindowKeyboard : IDisposable
     private nint hook, imeWindow, previousIme;
     private static uint nextId;
     private readonly nuint subclassId = ++nextId;
+    internal Action? MouseInput { get; set; }
     public bool CaptureSystemKeys { get; set; }
     private readonly WindowsKeyRouting routing = new();
 
@@ -73,6 +74,7 @@ internal sealed class WindowKeyboard : IDisposable
 
     private nint WindowProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data)
     {
+        if (msg == 0xff) MouseInput?.Invoke(); // WM_INPUT; DefSubclassProc performs the required cleanup.
         if (msg == 6) activation((wp & 0xffff) != 0); // WM_ACTIVATE
         // A lone native Alt (its partner went to the Mac) would enter the window menu.
         if (msg == 0x112 && (wp & 0xfff0) == 0xf100 && hook != 0) return 0; // WM_SYSCOMMAND, SC_KEYMENU

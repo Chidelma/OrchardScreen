@@ -129,15 +129,16 @@
         <Border Style="{StaticResource Card}">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
             <StackPanel VerticalAlignment="Center">
-              <TextBlock Text="Mac desktop size" />
-              <TextBlock Text="Match the viewer window or choose a fixed desktop size." Style="{StaticResource Description}" />
+              <TextBlock Text="Mac display" />
+              <TextBlock Text="Add a virtual display, or show the Mac's existing main display at its own resolution." Style="{StaticResource Description}" />
             </StackPanel>
             <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
-                      AutomationProperties.Name="Mac desktop size">
+                      AutomationProperties.Name="Mac display">
               <ComboBoxItem Content="Match window" />
               <ComboBoxItem Content="1920 × 1080 (Full HD)" />
               <ComboBoxItem Content="1920 × 1080 (Retina 2×)" />
               <ComboBoxItem Content="3840 × 2160 (4K)" />
+              <ComboBoxItem Content="Mac's main display" />
             </ComboBox>
           </Grid>
         </Border>

@@ -44,11 +44,12 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 | `Ctrl+Alt+Shift+F` | Toggle full screen (hover at top center to show the bar) |
 | `Ctrl+Alt+Shift+M` | Session menu (scaling, clipboard sync, modifier keys) |
 | `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
-| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling) |
+| `Ctrl+Alt+Shift+P` | Move the pointer across all Mac displays, not only the one in the window (several displays, HEVC video; the Windows pointer stays at the window's center). Press again, release the keyboard, or switch windows to get the Windows pointer back |
+| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Not available with **Mac's main display** |
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
-Launcher **Settings** (apply to new connections): **Mac desktop size** (`Match window`, 1080p, 1080p Retina 2×, 4K), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
+Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
 
 ## Development
 

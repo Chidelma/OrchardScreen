@@ -43,9 +43,11 @@ public sealed partial class ViewerWindow : Window
     private readonly ViewerConnection connection;
     private WindowResolution resolution;
     private RfbSession? displaySession;
-    private bool closed;
+    private bool closed, startPointerOnMenuClose;
     private Action? detachDisplayEvents;
     private bool signInNeeded, keyboardReleased, active, placingWindow;
+
+    private const string PointerNotice = "The pointer moves across all Mac displays. Press Ctrl+Alt+Shift+P to release it.";
 
     internal SavedHost Host => host;
 
@@ -120,6 +122,7 @@ public sealed partial class ViewerWindow : Window
         Activated += (_, e) =>
         {
             active = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (!active) Remote.StopDesktopPointer();
             if (active)
             {
                 clipboard.Activated();
@@ -128,6 +131,7 @@ public sealed partial class ViewerWindow : Window
             }
         };
 
+        Remote.DesktopPointerStopped += PointerStopped;
         Remote.LocalCommand += OnLocalCommand;
         // A copy that finishes within the delay never shows the card.
         transferTimer = Timer(350, () => TransferCard.Visibility = Visibility.Visible);
@@ -137,6 +141,7 @@ public sealed partial class ViewerWindow : Window
         Remote.GotFocus += (_, _) => SetKeyboardReleased(false);
         Closed += async (_, _) =>
         {
+            Remote.StopDesktopPointer();
             closed = true;
             await StopAsync();
         };
@@ -181,7 +186,9 @@ public sealed partial class ViewerWindow : Window
                 if (!closed) ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4);
             })) : null;
         Remote.Attach(session, scope.Metrics);
-        AttachDisplay(session, desktop);
+        MatchItem.Visibility = settings.AllowDisplayResize ? Visibility.Visible : Visibility.Collapsed;
+        if (!settings.AllowDisplayResize) MatchItem.IsChecked = false;
+        AttachDisplay(session, desktop, fitFirstLayout: !settings.AllowDisplayResize);
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics);
         clipboard.Attach(session);
         FocusRemote();
@@ -208,11 +215,22 @@ public sealed partial class ViewerWindow : Window
         if (!placingWindow && MatchItem.IsChecked && displaySession is not null) resizeTimer.Start();
     }
 
-    private void AttachDisplay(RfbSession session, DesktopSize desktop)
+    private void AttachDisplay(RfbSession session, DesktopSize desktop, bool fitFirstLayout)
     {
         displaySession = session;
         resolution = new(desktop);
-        void Confirm(DisplayLayout layout) => resolution.Confirm(DesktopSize.From(session.SessionDisplay(layout)));
+        void Confirm(DisplayLayout layout)
+        {
+            var region = session.SessionDisplay(layout);
+            if (!session.DisplayRequestPending) resolution.Confirm(DesktopSize.From(region));
+            PointerItem.Visibility = layout.HasMultipleDisplays ? Visibility.Visible : Visibility.Collapsed;
+            if (!layout.HasMultipleDisplays) Remote.StopDesktopPointer("Pointer released: the Mac now has one display.");
+            if (!fitFirstLayout) return;
+            fitFirstLayout = false;
+            // The first RFB layout can still describe the combined framebuffer while selection is in flight.
+            var pixels = layout.Displays.FirstOrDefault(d => d.Id == region.DisplayId)?.ScaledBounds ?? region.Pixels;
+            FitToMac(pixels.Width, pixels.Height);
+        }
         if (session.Layout is { } initial) Confirm(initial);
         void Dispatch(Action action) => DispatcherQueue.TryEnqueue(() => { if (session == displaySession) action(); });
         void LayoutChanged(DisplayLayout layout) => Dispatch(() =>
@@ -228,7 +246,11 @@ public sealed partial class ViewerWindow : Window
             if (!session.DisplayRequestPending && session.Layout is { } current) Confirm(current);
             SendResize();
         }
-        void StateChanged(MediaState state) => Dispatch(Reconfirm);
+        void StateChanged(MediaState state) => Dispatch(() =>
+        {
+            if (state == MediaState.Failed) Remote.StopDesktopPointer("Pointer released: HEVC video stopped.");
+            Reconfirm();
+        });
         void MediaStarted(MediaSession media) => Dispatch(() =>
         {
             if (session.Media != media || ReferenceEquals(observed, media)) return;
@@ -255,6 +277,7 @@ public sealed partial class ViewerWindow : Window
     {
         resizeTimer.Stop();
         if (displaySession?.Layout is { } last) resolution.Confirm(DesktopSize.From(displaySession.SessionDisplay(last)));
+        PointerItem.Visibility = Visibility.Collapsed;
         displaySession = null;
         detachDisplayEvents?.Invoke();
         detachDisplayEvents = null;
@@ -263,7 +286,7 @@ public sealed partial class ViewerWindow : Window
     private async void SendResize()
     {
         if (!MatchItem.IsChecked || displaySession is not { } session) return;
-        if (resolution.TakeRequest(session.IsMediaBusy) is not { } size) return;
+        if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
         try
         {
             await session.SetDisplaySizeAsync(size.RenderWidth, size.RenderHeight,
@@ -380,6 +403,7 @@ public sealed partial class ViewerWindow : Window
         {
             case LocalCommand.ToggleFullScreen: ToggleFullScreen(); break;
             case LocalCommand.ShowMenu: ShowMenu(); break;
+            case LocalCommand.ToggleDesktopPointer: ToggleDesktopPointer(); break;
             case LocalCommand.ReleaseInput: ReleaseKeyboard(); break;
         }
     }
@@ -392,8 +416,43 @@ public sealed partial class ViewerWindow : Window
         {
             case global::Windows.System.VirtualKey.F: ToggleFullScreen(); break;
             case global::Windows.System.VirtualKey.M: ShowMenu(); break;
+            case global::Windows.System.VirtualKey.P: ToggleDesktopPointer(); break;
             case global::Windows.System.VirtualKey.G: OnReleaseKeyboard(sender, new RoutedEventArgs()); break;
         }
+    }
+
+    private void OnDesktopPointer(object sender, RoutedEventArgs e)
+    {
+        // The flyout restores focus as it closes. Take keyboard and mouse ownership afterwards.
+        if (SessionMenu.IsOpen) startPointerOnMenuClose = true;
+        else ToggleDesktopPointer();
+    }
+
+    private void ToggleDesktopPointer()
+    {
+        if (Remote.DesktopPointerActive) { Remote.StopDesktopPointer(); return; }
+        if (!Remote.ShowingVideo) { ShowNotice("Moving the pointer across displays needs HEVC video."); return; }
+        if (displaySession?.Layout?.HasMultipleDisplays != true) { ShowNotice("The Mac has only one display."); return; }
+        SetKeyboardReleased(false);
+        FocusRemote();
+        try
+        {
+            if (!Remote.StartDesktopPointer()) return;
+            SetKeyboardReleased(false);
+            ShowNotice(PointerNotice, 4);
+        }
+        catch (Exception error) when (Remote.DesktopPointerActive || error is System.ComponentModel.Win32Exception)
+        {
+            Remote.StopDesktopPointer();
+            ShowNotice(error.Message);
+        }
+    }
+
+    private void PointerStopped(string? reason)
+    {
+        SetKeyboardReleased(keyboardReleased);
+        if (NoticeText.Text == PointerNotice) Notice.Visibility = Visibility.Collapsed;
+        if (reason != null) ShowNotice(reason);
     }
 
     private void OnReleaseKeyboard(object sender, RoutedEventArgs e)
@@ -408,6 +467,7 @@ public sealed partial class ViewerWindow : Window
 
     private void ReleaseKeyboard()
     {
+        Remote.StopDesktopPointer();
         if (IsFullScreen) ToggleFullScreen();
         SetKeyboardReleased(true);
         MenuButton.Focus(FocusState.Programmatic);
@@ -419,7 +479,7 @@ public sealed partial class ViewerWindow : Window
         // Taking control back dismisses the "Keyboard released" notice.
         if (keyboardReleased && !value) Notice.Visibility = Visibility.Collapsed;
         keyboardReleased = value;
-        ViewerTitleBar.Subtitle = value ? "Keyboard released · Click the screen to resume" : host.Login;
+        ViewerTitleBar.Subtitle = Remote.DesktopPointerActive ? "Pointer across displays · Ctrl+Alt+Shift+P to release" : value ? "Keyboard released · Click the screen to resume" : host.Login;
         ReleaseItem.Text = value ? "Resume control" : "Release keyboard";
     }
 
@@ -456,7 +516,11 @@ public sealed partial class ViewerWindow : Window
         else SessionMenu.ShowAt(MenuButton);
     }
 
-    private void OnMenuOpened(object? sender, object e) => hideTimer.Stop();
+    private void OnMenuOpened(object? sender, object e)
+    {
+        Remote.StopDesktopPointer();
+        hideTimer.Stop();
+    }
     private void OnMenuClosed(object? sender, object e)
     {
         // Disconnect closes the window from the menu; the menu then closes on a destroyed AppWindow.
@@ -464,6 +528,11 @@ public sealed partial class ViewerWindow : Window
         hideTimer.Interval = TimeSpan.FromMilliseconds(250);
         if (IsFullScreen) hideTimer.Start();
         FocusRemote();
+        if (startPointerOnMenuClose)
+        {
+            startPointerOnMenuClose = false;
+            if (active) ToggleDesktopPointer();
+        }
     }
 
     private bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
@@ -489,6 +558,7 @@ public sealed partial class ViewerWindow : Window
 
     private void OnAppWindowChanged(AppWindow window, AppWindowChangedEventArgs args)
     {
+        if (args.DidPositionChange) Remote.UpdatePointerClip();
         if (args.DidPresenterChange) UpdateFullScreenControls();
         if (args.DidSizeChange || args.DidPresenterChange) ScheduleResize();
     }

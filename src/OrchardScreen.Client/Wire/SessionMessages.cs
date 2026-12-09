@@ -11,9 +11,7 @@ public sealed partial class RfbSession
 {
     private long requested;
     private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
-    private int pendingDisplayRequests;
-    private long lastDisplayRequest;
-    private bool initialLayoutPending;
+    private bool initialLayoutPending, pixelsBeforeMedia;
     private volatile TaskCompletionSource? retrySettled;
     private Task? framebufferResume;
     private byte[]? firstAnnouncement;
@@ -34,16 +32,16 @@ public sealed partial class RfbSession
     private PresentationRegion VideoRegion(DisplayLayout layout)
     {
         var target = videoTarget;
-        return layout.SessionRegion(target?.DisplayId, target?.Canvas);
+        return layout.Combined.SessionRegion(target?.DisplayId, target?.Canvas);
     }
 
     /// <summary>The region a decoded video canvas of this size shows. Prefers the display the session already
     /// identified, so a same-sized display elsewhere in the layout does not take over the input.</summary>
     public PresentationRegion PresentedVideoRegion(DisplayLayout layout, (int Width, int Height) canvas) =>
-        videoTarget is { DisplayId: { } id } ? layout.SessionRegion(id, canvas) : layout.PresentedRegion(canvas);
+        videoTarget is { DisplayId: { } id } ? layout.Combined.SessionRegion(id, canvas) : layout.Combined.PresentedRegion(canvas);
 
-    public PresentationRegion SessionDisplay(DisplayLayout layout) => media is { State: MediaState.Active or MediaState.Negotiating }
-        ? VideoRegion(layout) : layout.SessionRegion(null, null);
+    public PresentationRegion SessionDisplay(DisplayLayout layout) =>
+        layout.SingleDisplaySelected ? layout.FramebufferRegion : VideoRegion(layout);
 
     private async Task Negotiate(Transport io, CancellationToken ct)
     {
@@ -81,7 +79,7 @@ public sealed partial class RfbSession
         await io.Send("SetEncryption(1)", Messages.Encryption1, ct);
 
         // Full duplex: accept the rekey immediately while finishing the cleartext
-        // prelude. §9's first encrypted outbound record is always 0x1d, seq=0.
+        // prelude.
         var rekey = FirstRekey(ct);
         try
         {
@@ -98,9 +96,10 @@ public sealed partial class RfbSession
         Count("encoding 0x44f");
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         initialLayoutPending = true;
-        await io.Send("SetDisplayConfiguration", options.DynamicResolution
-            ? Messages.DynamicDisplayConfiguration(InitialMode, Probe.Rotations)
-            : Messages.DisplayConfiguration(InitialMode), ct);
+        if (options.CreateDisplay)
+            await io.Send("SetDisplayConfiguration", options.DynamicResolution
+                ? Messages.DynamicDisplayConfiguration(InitialMode, Probe.Rotations)
+                : Messages.DisplayConfiguration(InitialMode), ct);
         await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
         if (format.Bits != wanted[4] || !format.Supported)
@@ -194,6 +193,11 @@ public sealed partial class RfbSession
                 await ResumeFramebuffer(created);
                 return;
             }
+            ValueTask combine;
+            lock (lifetime)
+                combine = created.State == MediaState.Negotiating && selectedDisplayId.HasValue
+                    ? SetDisplay(null, ct) : ValueTask.CompletedTask;
+            await combine;
             // A subscriber may already have stopped media.
             ValueTask sending;
             lock (lifetime)
@@ -258,11 +262,26 @@ public sealed partial class RfbSession
         try
         {
             await io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
+            await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
             await RearmFramebuffer(CancellationToken.None);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
         {
             Report($"Resuming framebuffer updates failed: {e.Message}");
+        }
+    }
+
+    private ValueTask SelectFramebufferDisplay(CancellationToken ct, bool resuming = false)
+    {
+        lock (lifetime)
+        {
+            if (resuming) probeCombined = false;
+            if (displayLayout is not { HasMultipleDisplays: true } layout ||
+                media is { State: MediaState.Negotiating or MediaState.Active } || probeCombined)
+                return ValueTask.CompletedTask;
+            if (!resuming && selectedDisplayId.HasValue) return ValueTask.CompletedTask;
+            var id = layout.Find(videoTarget?.DisplayId)?.Id ?? layout.Displays.FirstOrDefault(d => (d.Flags & 1) != 0)?.Id;
+            return id.HasValue && id != selectedDisplayId ? SetDisplay(id, ct) : ValueTask.CompletedTask;
         }
     }
 
@@ -498,48 +517,8 @@ public sealed partial class RfbSession
                     break;
                 case 0x450: await Cursor(area, ct); break;
                 case 0x451:
-                    var layout = Metadata.Layout(await Blob16(ct), area);
-                    // A layout without usable geometry still rearms and settles requests below.
-                    bool adopted = layout is { Width: > 0, Height: > 0, LogicalWidth: > 0, LogicalHeight: > 0 };
-                    if (adopted)
-                    {
-                        displayLayout = layout;
-                        // An answer that arrived before the first layout is bound to its display now.
-                        if (media is { State: MediaState.Negotiating or MediaState.Active } &&
-                            videoTarget is { DisplayId: null, Canvas: { } answerCanvas } target &&
-                            layout.PresentedRegion(answerCanvas) is { DisplayId: not null } confirmed)
-                        {
-                            videoTarget = target with { DisplayId = confirmed.DisplayId };
-                            OfferedRegion = confirmed;
-                        }
-                        if (media is { State: MediaState.Negotiating } starting)
-                            starting.SetCanvasSize(VideoRegion(layout).PixelSize);
-                        if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height)
-                        {
-                            framebuffer = new(layout.Width, layout.Height);
-                            regions.Clear();
-                        }
-                    }
-                    Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}" +
-                        string.Concat(layout.Displays.Select(display => $" [id={display.Id} global={display.GlobalBounds} scaled={display.ScaledBounds} flags=0x{display.Flags:x}]")));
-                    // Decide which request this layout answers before awaiting: a request sent during
-                    // the rearm belongs to a later layout.
-                    bool initialLayout = initialLayoutPending;
-                    // Even a request the Mac clamps to the existing geometry restarts its AV streams.
-                    // An unsolicited same-size notification only rearms the cursor.
-                    bool requestedLayout = !initialLayout && PendingDisplayRequest().HasValue;
-                    await RearmFramebuffer(ct);
+                    if (await ReadLayout(area, ct)) regions.Clear();
                     pollAfter = false;
-                    if (requestedLayout && media is { State: MediaState.Active })
-                        reofferRequested = true;
-                    await ReofferIfChanged(ct);
-                    if (initialLayout)
-                    {
-                        lock (lifetime) initialLayoutPending = false;
-                    }
-                    else if (requestedLayout) TakeDisplayRequest();
-                    if (adopted) LayoutChanged?.Invoke(layout);
-                    MediaOrDisplaySettled?.Invoke();
                     break;
                 case 0x455: KeyboardInputSource = Metadata.InputSource(await Blob16(ct)); break;
                 case 0x453: // VendorKeysyms
@@ -566,6 +545,12 @@ public sealed partial class RfbSession
             }
             io.TraceRead(name, rectangle);
         }
+        if (!pixelsBeforeMedia && options.Media && media == null && regions.Count != 0)
+        {
+            // Media may be announced later. Until then these pixels are the picture source.
+            pixelsBeforeMedia = true;
+            await SelectFramebufferDisplay(ct);
+        }
         long read = Stopwatch.GetTimestamp();
         if (next is not null) await next;
         // A layout or a media fallback rearms the Mac with its own full-frame request.
@@ -575,6 +560,81 @@ public sealed partial class RfbSession
         if (regions.Count > 0) FrameUpdated?.Invoke(new(Framebuffer, regions.AsReadOnly()));
         UpdateMeasured?.Invoke(new(Stopwatch.GetElapsedTime(answered, arrived), Stopwatch.GetElapsedTime(arrived, read),
             Stopwatch.GetElapsedTime(0, decode), io.Received - start, painted, copied, count));
+    }
+
+    private async ValueTask<bool> ReadLayout(Rectangle area, CancellationToken ct)
+    {
+        // A resize or selection sent while this rectangle is being read belongs to a later reply.
+        bool initialLayout;
+        LinkedListNode<LayoutRequest>? reply;
+        lock (lifetime)
+        {
+            initialLayout = initialLayoutPending;
+            reply = initialLayout ? null : layoutRequests.First;
+        }
+        var layout = Metadata.Layout(await Blob16(ct), area);
+        // A layout without usable geometry still rearms and settles requests below.
+        bool adopted = layout is { Width: > 0, Height: > 0, LogicalWidth: > 0, LogicalHeight: > 0 };
+        bool replaced = false;
+        if (adopted)
+        {
+            uint? previousDisplay;
+            ValueTask selecting = default;
+            lock (lifetime)
+            {
+                previousDisplay = displayLayout?.SelectedDisplayId;
+                if (layout.Displays.Count == 0 && displayLayout is { } previous)
+                    layout = layout with { Displays = previous.Displays };
+                foreach (var display in layout.Displays) lastDisplayBounds[display.Id] = display.GlobalBounds;
+                if (layout.Find(selectedDisplayId) == null) selectedDisplayId = null;
+
+                uint? reportedId = previousDisplay;
+                if (reply?.Value is { ResizeTime: null } selection)
+                {
+                    if (layout.ReportsSelectionSize(selection.DisplayId)) reportedId = selection.DisplayId;
+                    else reply = null;
+                }
+                displayLayout = layout = layout with { SelectedDisplayId = layout.Find(reportedId)?.Id };
+                if (heldGlobal is { } held && layout.DisplayAt(held.Point) == null)
+                    selecting = ReleaseGlobal(held.Point, held, ct);
+                // ServerInit has no display IDs. The first 0x451 completes RFB-only setup.
+                if (!options.Media || pixelsBeforeMedia || media is { State: MediaState.Unavailable or MediaState.Failed })
+                    selecting = SentBoth(selecting, SelectFramebufferDisplay(ct));
+            }
+            await selecting;
+            // An answer that arrived before the first layout is bound to its display now.
+            if (media is { State: MediaState.Negotiating or MediaState.Active } &&
+                videoTarget is { DisplayId: null, Canvas: { } answerCanvas } target &&
+                layout.PresentedRegion(answerCanvas) is { DisplayId: not null } confirmed)
+            {
+                videoTarget = target with { DisplayId = confirmed.DisplayId };
+                OfferedRegion = confirmed;
+            }
+            if (media is { State: MediaState.Negotiating } starting)
+                starting.SetCanvasSize(VideoRegion(layout).PixelSize);
+            if (Framebuffer.Width != layout.Width || Framebuffer.Height != layout.Height || previousDisplay != layout.SelectedDisplayId)
+            {
+                framebuffer = new(layout.Width, layout.Height);
+                replaced = true;
+            }
+        }
+        Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}" +
+            string.Concat(layout.Displays.Select(display => $" [id={display.Id} global={display.GlobalBounds} scaled={display.ScaledBounds} flags=0x{display.Flags:x}]")));
+        if (!adopted && reply?.Value is { ResizeTime: null }) reply = null;
+        bool requestedLayout = reply?.Value.ResizeTime.HasValue == true;
+        await RearmFramebuffer(ct);
+        if (requestedLayout && media is { State: MediaState.Active })
+            reofferRequested = true;
+        await ReofferIfChanged(ct);
+        lock (lifetime)
+        {
+            if (initialLayout) initialLayoutPending = false;
+            if (reply?.List != null) layoutRequests.Remove(reply);
+        }
+        reply?.Value.Confirmation?.TrySetResult(layout);
+        if (adopted) LayoutChanged?.Invoke(layout);
+        MediaOrDisplaySettled?.Invoke();
+        return replaced;
     }
 
     private async ValueTask<long> PaintRaw(Rectangle area, CancellationToken ct)

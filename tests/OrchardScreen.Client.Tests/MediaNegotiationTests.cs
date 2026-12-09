@@ -19,17 +19,17 @@ public class MediaNegotiationTests
         private CancellationToken ct;
         public RfbSession Session { get; private set; } = null!;
 
-        public static async Task<Fixture> Connect(bool media, CancellationToken ct)
+        public static async Task<Fixture> Connect(bool media, CancellationToken ct, bool createDisplay = true)
         {
             var fixture = new Fixture { ct = ct };
-            await fixture.Start(media);
+            await fixture.Start(media, createDisplay);
             return fixture;
         }
 
-        private async Task Start(bool media)
+        private async Task Start(bool media, bool createDisplay)
         {
             listener.Start();
-            Session = new RfbSession(new("127.0.0.1", "fixture", ((IPEndPoint)listener.LocalEndpoint).Port, Media: media));
+            Session = new RfbSession(new("127.0.0.1", "fixture", ((IPEndPoint)listener.LocalEndpoint).Port, Media: media, CreateDisplay: createDisplay));
             var connecting = Session.ConnectAsync(_ => ValueTask.FromResult<string?>("fixture"), ct);
             peer = await listener.AcceptTcpClientAsync(ct);
             stream = peer.GetStream();
@@ -44,7 +44,7 @@ public class MediaNegotiationTests
             records = new RecordLayer(wrap);
             records.Install(rekey);
             await connecting;
-            Assert.Equal(0x1d, (await Next())[0]);
+            if (createDisplay) Assert.Equal(0x1d, (await Next())[0]);
             Assert.Equal(Messages.SetEncodings(media ? [0x3f2, .. Messages.Encodings] : Messages.Encodings), await Next());
             Assert.Equal(3, (await Next())[0]);
             Assert.Equal(9, (await Next())[0]);
@@ -106,6 +106,320 @@ public class MediaNegotiationTests
             peer?.Dispose();
             listener.Dispose();
         }
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetryOnOneRemainingDisplayRestoresOnlyAPreviousSelection(bool startedWithMultiple)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = DisplayLayoutTests.LayoutA;
+        var single = layout with { Displays = [layout.Displays[0]], LogicalWidth = 1920, LogicalHeight = 1200,
+            Width = 3840, Height = 2400 };
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(startedWithMultiple ? layout : single));
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        await fixture.Media(Announcement());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        await fixture.Media(Answer);
+        fixture.Session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        if (startedWithMultiple) Assert.Equal(Messages.SetDisplay(false, 120), await fixture.Next());
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(single));
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        Assert.True(await fixture.Session.RetryMediaAsync(ct));
+        if (startedWithMultiple) Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task ProbeSelectionWaitsForItsOwnReplyAndMissingGeometryInvalidatesTheMeasurement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct);
+        var layout = DisplayLayoutTests.LayoutB;
+        var selected = DisplayLayoutTests.Payload(layout with { Width = 3840, Height = 2400 });
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        await fixture.Next();
+        await fixture.Next();
+        var probe = PointerMapProbe.ConfirmSelection(fixture.Session, 131, ct);
+        Assert.Equal(Messages.SetDisplay(false, 131), await fixture.Next());
+        await fixture.Update(0x451, selected); // The earlier automatic selection of 130.
+        await fixture.Next();
+        await fixture.Next();
+        Assert.False(probe.IsCompleted);
+        await fixture.Update(0x451, selected);
+        Assert.Equal(131u, (await probe)!.SelectedDisplayId);
+        await fixture.Next();
+        await fixture.Next();
+        var combine = PointerMapProbe.ConfirmSelection(fixture.Session, null, ct);
+        Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        await fixture.Update(0x451, selected); // An unsolicited repeat of the old framebuffer size.
+        Assert.False(combine.IsCompleted);
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.Null((await combine)!.SelectedDisplayId);
+        Assert.Null(await PointerMapProbe.ConfirmSelection(fixture.Session, 130, ct, TimeSpan.Zero));
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task ResizeBeforeSelectionSettlesOnItsOwnLayout()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = DisplayLayoutTests.LayoutB;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        await fixture.Next();
+        await fixture.Next();
+        await fixture.Session.SetDisplaySizeAsync(3840, 2400, 1920, 1200, ct);
+        await fixture.Session.SelectDisplayAsync(false, 130, ct);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.False(fixture.Session.DisplayRequestPending);
+        Assert.Null(fixture.Session.DesktopLayout.SelectedDisplayId);
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout with { Width = 3840, Height = 2400 }));
+        Assert.Equal(130u, fixture.Session.DesktopLayout.SelectedDisplayId);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task UnpluggingTheDisplayUnderAHeldButtonReleasesAtItsLastWirePoint()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = DisplayLayoutTests.LayoutB;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        await fixture.Next();
+        await fixture.Next();
+        await fixture.Session.SendGlobalPointerAsync(new(-960, 0), PointerButtons.Right, ct);
+        Assert.Equal(Messages.PointerEvent(1920, 1200, PointerButtons.Right), await fixture.Next());
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout with { Displays = [layout.Displays[0]] }));
+        Assert.Equal(Messages.PointerEvent(1920, 1200, PointerButtons.None), await fixture.Next());
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(PointerButtons.None)]
+    [InlineData(PointerButtons.Right)]
+    public async Task EndingGlobalLeftDragClearsEncryptedClickCountForTheNextFileDrag(PointerButtons buttons)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(DisplayLayoutTests.LayoutB));
+        await fixture.Next();
+        await fixture.Next();
+        await session.SendGlobalDragPointerAsync(new(-960, 0), PointerButtons.Left, ct);
+        Assert.Equal(new byte[] { 0x10, 3 }, (await fixture.Next())[..2]);
+        // Adding a second button keeps the left button down. Only its actual release ends the encrypted drag.
+        const PointerButtons chord = PointerButtons.Left | PointerButtons.Right;
+        await session.SendGlobalPointerAsync(new(-960, 0), chord, ct);
+        Assert.Equal(Messages.PointerEvent(1920, 1200, chord), await fixture.Next());
+        await session.SendGlobalPointerAsync(new(-960, 0), buttons, ct);
+        Assert.Equal(new byte[] { 0x10, 3 }, (await fixture.Next())[..2]);
+        if (buttons != 0) Assert.Equal(Messages.PointerEvent(1920, 1200, buttons), await fixture.Next());
+        await session.SendDragPointerAsync(0, 0, PointerButtons.None, ct);
+        Assert.Equal(new byte[] { 0x10, 1 }, (await fixture.Next())[..2]);
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QueuedRegionUsesTheWireOriginAtSendTime(bool select)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutB;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        await fixture.Next();
+        await fixture.Next();
+        var picture = layout.SessionRegion(130, null);
+        await session.SelectDisplayAsync(false, 130, ct);
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        if (!select)
+        {
+            picture = picture with { Pixels = new(0, 0, 3840, 2400) };
+            await session.SelectDisplayAsync(true, 0, ct);
+            Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        }
+        int x = select ? 1920 : 5760, y = select ? 1800 : 2400;
+        await session.SendPointerAsync(960, 900, 0, ct, picture);
+        Assert.Equal(Messages.PointerEvent(x, y, 0), await fixture.Next());
+        await session.SendScrollAsync(960, 900, 0, 0, 1, ScrollUnit.Lines, ct: ct, region: picture);
+        Assert.Equal(Messages.ScrollEvent(x, y, 0, 1, false), await fixture.Next());
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task SelectionReplyPublishesSelectedSizeAndDoesNotSettleLaterResize()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutB;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        await fixture.Next();
+        await fixture.Next();
+        Assert.Equal(layout.FramebufferRegion, session.DesktopLayout.FramebufferRegion);
+        await session.SetDisplaySizeAsync(800, 600, 800, 600, ct);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        var compact = DisplayLayoutTests.Payload(layout with { Width = 3840, Height = 2400 })[..10];
+        await fixture.Update(0x451, compact);
+        Assert.Equal(layout.Displays, session.DesktopLayout.Displays);
+        Assert.Equal(new PresentationRegion(new(0, 0, 3840, 2400), 1920, 1200, 130), session.DesktopLayout.FramebufferRegion);
+        Assert.True(session.DesktopLayout.StillMapsVideo(layout.SessionRegion(130, null)));
+        Assert.True(session.DisplayRequestPending);
+        await fixture.Next();
+        await fixture.Next();
+        await fixture.Update(0x451, compact);
+        Assert.False(session.DisplayRequestPending);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task ExistingMainDisplaySkipsConfigurationAndSingleDisplayNeedsNoSelection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct, createDisplay: false);
+        await fixture.Session.SetDisplaySizeAsync(100, 100, 100, 100, ct);
+        var layout = DisplayLayoutTests.LayoutA with { Displays = [DisplayLayoutTests.LayoutA.Displays[0]],
+            Width = 3840, Height = 2400, LogicalWidth = 1920, LogicalHeight = 1200 };
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.Equal(Messages.AutoUpdate(3840, 2400), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(3840, 2400), await fixture.Next());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NoMediaPortsSelectsTheSessionDisplayAsSoonAsItsIdIsKnown(bool layoutFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = DisplayLayoutTests.LayoutB;
+        async Task Layout()
+        {
+            await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+            if (!layoutFirst) Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+            Assert.Equal(9, (await fixture.Next())[0]);
+            Assert.Equal(3, (await fixture.Next())[0]);
+        }
+        if (layoutFirst) await Layout();
+        await fixture.Media(Convert.FromHexString("00030001000000000000000100000001"));
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        if (layoutFirst) Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        if (!layoutFirst) await Layout();
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task FirstMediaOfferRestoresCombinedCoordinatesAfterRfbPixels()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(DisplayLayoutTests.LayoutB));
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        await fixture.Rectangle(0, 1, 1, new byte[4]);
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        Assert.Equal(3, (await fixture.Next())[0]);
+        await fixture.Media(Announcement());
+        Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task RfbSelectsAgainWhenTheSelectedDisplayDisappears()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutA;
+        foreach (var current in new[] { layout, DisplayLayoutTests.LayoutB })
+        {
+            await fixture.Update(0x451, DisplayLayoutTests.Payload(current));
+            Assert.Equal(Messages.SetDisplay(false, current.Displays[0].Id), await fixture.Next());
+            Assert.Equal(9, (await fixture.Next())[0]);
+            Assert.Equal(3, (await fixture.Next())[0]);
+        }
+        var selected = DisplayLayoutTests.LayoutB with { Width = 3840, Height = 2400 };
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(selected));
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+        var region = session.DesktopLayout.FramebufferRegion;
+        Assert.Equal(new(0, 0, 3840, 2400), region.Pixels);
+        Assert.True(session.DesktopLayout.StillMaps(region));
+        Assert.False(session.DesktopLayout.StillMaps(selected.SessionRegion(130, null)));
+        await session.SendPointerAsync(960, 900, 0, ct, region);
+        Assert.Equal(Messages.PointerEvent(1920, 1800, 0), await fixture.Next());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendGlobalPointerAsync(new(0, 0), 0, ct).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendGlobalDragPointerAsync(new(0, 0), 0, ct).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendGlobalScrollAsync(new(0, 0), 0, 0, 1, ScrollUnit.Lines, ct: ct).AsTask());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task FallbackSelectsMainDisplayBeforeRequestAndRetryCombinesBeforeOffer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutA;
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+        Assert.Equal(Messages.AutoUpdate(layout.Width, layout.Height), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(layout.Width, layout.Height), await fixture.Next());
+        await fixture.Media(Announcement());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        await fixture.Media(Answer);
+        await session.SendGlobalPointerAsync(new(2880, 1800), PointerButtons.Left, ct);
+        Assert.Equal(Messages.PointerEvent(5760, 3600, PointerButtons.Left), await fixture.Next());
+        await session.SendGlobalScrollAsync(new(2880.75, 1800.75), PointerButtons.Left, 0, 2, ScrollUnit.Pixels, ct: ct);
+        Assert.Equal(Messages.ScrollEvent(5761, 3601, 0, 2, true), await fixture.Next());
+        await session.SendGlobalDragPointerAsync(new(2880.75, 1800.75), PointerButtons.Left, ct);
+        Assert.Equal(0x10, (await fixture.Next())[0]);
+        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        Assert.Equal(new byte[] { 0x10, 3 }, (await fixture.Next())[..2]); // Encrypted left-drag release.
+        Assert.Equal(Messages.SetDisplay(false, 120), await fixture.Next());
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
+
+        await fixture.Update(0x451, DisplayLayoutTests.Payload(layout with { Width = 3840, Height = 2400 }));
+        Assert.Equal(Messages.AutoUpdate(3840, 2400), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(3840, 2400), await fixture.Next());
+        var region = new PresentationRegion(new(0, 0, 3840, 2400), 1920, 1200, 120);
+        Assert.Equal(region, session.DesktopLayout.FramebufferRegion);
+        Assert.Equal(region, session.SessionDisplay(session.DesktopLayout));
+        Assert.True(session.DesktopLayout.StillMaps(region));
+        await session.SendPointerAsync(960, 600, 0, ct);
+        Assert.Equal(Messages.PointerEvent(1920, 1200, 0), await fixture.Next());
+
+        // A real selected-size frame can now cover every backing pixel, including on the gap layout.
+        using var pixels = new MemoryStream();
+        pixels.Write(new byte[4]);
+        using (var zlib = new ZLibStream(pixels, CompressionLevel.SmallestSize, true))
+        {
+            var row = new byte[3840 * 4];
+            for (int y = 0; y < 2400; y++) zlib.Write(row);
+        }
+        var packed = pixels.ToArray();
+        Wire.Put32(packed, 0, (uint)(packed.Length - 4));
+        await fixture.Rectangle(6, 3840, 2400, packed);
+        Assert.True(session.Framebuffer.IsComplete);
+        Assert.Equal(Messages.FrameRequest(3840, 2400, true), await fixture.Next());
+
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
     }
 
     [Fact]
@@ -474,6 +788,11 @@ public class MediaNegotiationTests
         await fixture.Media(Answer);
         Assert.Equal((3200, 2132), (await Picture(40)).CanvasSize);
         await fixture.AssertNoQueuedRequests();
+        media.Stop("fixture", MediaEndReason.ReceiveFailed);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        Assert.Equal(Messages.SetDisplay(false, 81), await fixture.Next()); // Captured display, even though 89 is main.
+        Assert.Equal(9, (await fixture.Next())[0]);
+        Assert.Equal(3, (await fixture.Next())[0]);
     }
 
     [Fact(Timeout = 5000)]

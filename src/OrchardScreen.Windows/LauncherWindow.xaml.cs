@@ -24,7 +24,7 @@ public sealed partial class LauncherWindow : Window
     private SavedHost? menuHost;
     private LauncherForm form;
     private static readonly DesktopResolution[] Resolutions =
-        [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd];
+        [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
     public LauncherWindow()
     {

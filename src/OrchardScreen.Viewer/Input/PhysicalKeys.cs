@@ -1,7 +1,7 @@
 namespace OrchardScreen.Viewer.Input;
 
 public enum ModifierLayout { Positional, Labels }
-public enum LocalCommand { ToggleFullScreen, ShowMenu, ReleaseInput }
+public enum LocalCommand { ToggleFullScreen, ShowMenu, ReleaseInput, ToggleDesktopPointer }
 
 [Flags]
 internal enum ModifierMask { None = 0, Ctrl = 1, Alt = 2, Shift = 4, Win = 8 }
@@ -141,7 +141,7 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
         LocalCommand? command = code switch
         {
             0x21 => LocalCommand.ToggleFullScreen, 0x32 => LocalCommand.ShowMenu,
-            0x22 => LocalCommand.ReleaseInput, _ => null
+            0x22 => LocalCommand.ReleaseInput, 0x19 => LocalCommand.ToggleDesktopPointer, _ => null
         };
         if (command.HasValue && HeldModifiers() == LocalModifiers)
         {

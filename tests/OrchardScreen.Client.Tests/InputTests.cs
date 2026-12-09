@@ -92,6 +92,40 @@ public class InputTests
         }
     }
 
+    [Fact(Timeout = 5000)]
+    public async Task NamedDragAndSelectionStayOrderedBehindABusyWriter()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        byte[] wrap = new byte[16], rekey = new byte[36];
+        using var peer = new RecordLayer(wrap);
+        peer.Install(rekey);
+        var layout = DisplayLayoutTests.LayoutB;
+        byte[] bootstrap = Convert.FromHexString("000200012018000100FF00FF00FF100800000000000000000000000100000000000000000000044F");
+        byte[] update = [.. Convert.FromHexString("000000010000000000000000000004510084"), .. DisplayLayoutTests.Payload(layout)];
+        using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
+        await using var session = new RfbSession(new("localhost", "fixture", Media: true));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
+        await session.ReadMessageAsync(ct);
+        stream.Pause = true;
+        var busy = session.SendKeyAsync(1, true, ct).AsTask();
+        await stream.Entered.Task.WaitAsync(ct);
+        // The painted picture used half the logical dimensions now reported by the Mac.
+        var region = layout.SessionRegion(130, null) with { LogicalWidth = 960, LogicalHeight = 600 };
+        var before = session.SendDragPointerAsync(480, 450, PointerButtons.Left, ct, region).AsTask();
+        var select = session.SelectDisplayAsync(false, 130, ct).AsTask();
+        var after = session.SendDragPointerAsync(480, 450, PointerButtons.None, ct, region).AsTask();
+        stream.Resume.SetResult();
+        await Task.WhenAll(busy, before, select, after);
+        var records = stream.DecryptSent(peer).TakeLast(3).ToArray();
+        Assert.Equal(Convert.ToHexString(Messages.SetDisplay(false, 130)), records[1]);
+        using var aes = Aes.Create();
+        aes.Key = wrap;
+        aes.Key = aes.DecryptEcb(rekey.AsSpan(4, 16), PaddingMode.None);
+        byte[] Pointer(string record) => aes.DecryptEcb(Convert.FromHexString(record).AsSpan(2), PaddingMode.None)[11..];
+        Assert.Equal(Messages.PointerEvent(5760, 2400, PointerButtons.Left)[1..], Pointer(records[0]));
+        Assert.Equal(Messages.PointerEvent(1920, 1800, PointerButtons.None)[1..], Pointer(records[2]));
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 3840)]
@@ -105,7 +139,7 @@ public class InputTests
         byte[] bootstrap = Convert.FromHexString("000200012018000100FF00FF00FF100800000000000000000000000100000000000000000000044F");
         byte[] update = [.. Convert.FromHexString("000000010000000000000000000004510084"), .. payload];
         using var stream = new PausedWriteStream([.. bootstrap, .. rekey, .. peer.Encrypt(update)]);
-        await using var session = new RfbSession(new("localhost", "fixture"));
+        await using var session = new RfbSession(new("localhost", "fixture", Media: true));
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
         await session.ReadMessageAsync(ct);
         var region = session.DesktopLayout.PresentedRegion((3412, 2132));

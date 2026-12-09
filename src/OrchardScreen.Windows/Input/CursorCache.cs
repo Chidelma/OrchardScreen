@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Input;
 using OrchardScreen.Client;
 using WinRT;
@@ -72,6 +73,19 @@ internal sealed class CursorCache : IDisposable
             if (mask != 0) DeleteObject(mask);
             DeleteObject(color);
         }
+    }
+
+    internal static Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap Overlay(CursorShape shape)
+    {
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(shape.Geometry.Width, shape.Geometry.Height);
+        using var pixels = bitmap.PixelBuffer.AsStream();
+        var bgra = shape.Bgra.ToArray();
+        for (int i = 0; i < bgra.Length; i += 4)
+            for (int channel = 0; channel < 3; channel++)
+                bgra[i + channel] = Premultiply(bgra, i + channel, bgra[i + 3], false);
+        pixels.Write(bgra);
+        bitmap.Invalidate();
+        return bitmap;
     }
 
     private static byte Premultiply(ReadOnlySpan<byte> src, int index, int alpha, bool empty) =>

@@ -29,6 +29,30 @@ public class ResolutionSettingsTests
             settings.CreateConnectionOptions(Host, window));
     }
 
+    [Fact]
+    public void ExistingMainDisplayStartsAtFullHdAndHidesMatchWindow()
+    {
+        var settings = JsonSerializer.Deserialize("""{"Resolution":"MacMainDisplay"}""", SettingsJson.Default.Settings)!;
+        var size = settings.InitialSize(new(800, 600, 800, 600));
+        Assert.Equal(new DesktopSize(1920, 1080, 1920, 1080), size);
+        Assert.False(settings.AllowDisplayResize);
+        var options = settings.CreateConnectionOptions(Host, size);
+        Assert.False(options.DynamicResolution);
+        Assert.False(options.CreateDisplay);
+        Assert.Contains("MacMainDisplay", JsonSerializer.Serialize(settings, SettingsJson.Default.Settings));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public void AcrossDisplaysActionVisibilityFollowsLayout(int count, bool visible)
+    {
+        var display = new DisplayInfo(1, new(0, 0, 100, 100), new(0, 0, 100, 100), 1);
+        var layout = new DisplayLayout(100, 100, 100, 100, 0, 0, Enumerable.Repeat(display, count).ToArray());
+        Assert.Equal(visible, layout.HasMultipleDisplays);
+    }
+
     [Theory]
     [InlineData("\"FullHd\"", 1920, 1080, 1920, 1080)]
     [InlineData("0", 1920, 1080, 1920, 1080)]

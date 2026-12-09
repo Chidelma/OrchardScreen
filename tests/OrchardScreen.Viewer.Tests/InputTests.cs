@@ -44,6 +44,7 @@ public class InputTests
     [InlineData(0x21, LocalCommand.ToggleFullScreen)]
     [InlineData(0x32, LocalCommand.ShowMenu)]
     [InlineData(0x22, LocalCommand.ReleaseInput)]
+    [InlineData(0x19, LocalCommand.ToggleDesktopPointer)]
     public void LocalChordConsumesPrefixesTriggerAndRepeats(int trigger, LocalCommand command)
     {
         var state = new KeyboardState();

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 namespace OrchardScreen.Client;
 
 public readonly record struct Rectangle(int X, int Y, int Width, int Height);
+public readonly record struct GlobalPoint(double X, double Y);
 public sealed record FrameUpdate(Framebuffer Framebuffer, IReadOnlyList<Rectangle> Regions);
 public sealed record CursorShape(uint Id, Rectangle Geometry, ReadOnlyMemory<byte> Bgra);
 public sealed record DisplayInfo(uint Id, Rectangle GlobalBounds, Rectangle ScaledBounds, uint Flags);
@@ -24,19 +25,88 @@ public readonly record struct PresentationRegion(Rectangle Pixels, int LogicalWi
 public sealed record DisplayLayout(int LogicalWidth, int LogicalHeight, int Width, int Height,
     uint CurrentDisplay, uint Flags, IReadOnlyList<DisplayInfo> Displays)
 {
-    public PresentationRegion FramebufferRegion => new(new(0, 0, Width, Height), LogicalWidth, LogicalHeight);
+    // SetDisplay determines the pointer origin. The server keeps reporting combined display records.
+    internal uint? SelectedDisplayId { get; init; }
+    public bool SingleDisplaySelected => SelectedDisplayId.HasValue;
+    public bool HasMultipleDisplays => Displays.Count > 1;
+    public PresentationRegion FramebufferRegion => Find(SelectedDisplayId) is { } selected
+        ? new(new(0, 0, Width, Height), selected.GlobalBounds.Width, selected.GlobalBounds.Height, selected.Id)
+        : new(new(0, 0, Width, Height), LogicalWidth, LogicalHeight);
+
+    internal DisplayLayout Combined => SingleDisplaySelected ? this with { SelectedDisplayId = null } : this;
 
     public PresentationRegion PresentedRegion((int Width, int Height)? canvas) =>
         canvas is { } size ? Region(Matching(size)) : FramebufferRegion;
 
     internal PresentationRegion SessionRegion(uint? displayId, (int Width, int Height)? canvas) =>
-        Region(Find(displayId) ?? (canvas is { } size ? Matching(size) : null) ?? Displays.FirstOrDefault(display => (display.Flags & 1) != 0));
+        SelectedDisplayId.HasValue ? FramebufferRegion : Region(Find(displayId) ?? (canvas is { } size ? Matching(size) : null) ?? Displays.FirstOrDefault(display => (display.Flags & 1) != 0));
 
     /// <summary>Whether input mapped through <paramref name="region"/> still reaches the same place in this layout.</summary>
     public bool StillMaps(PresentationRegion region) =>
-        region.LogicalWidth > 0 && (region.DisplayId is { } id ? Find(id) is { } display && Region(display) == region : FramebufferRegion == region);
+        region.LogicalWidth > 0 && (SelectedDisplayId.HasValue ? region == FramebufferRegion : region.DisplayId is { } id ? Find(id) is { } display && Region(display) == region : FramebufferRegion == region);
 
-    private DisplayInfo? Find(uint? id) => id.HasValue ? Displays.FirstOrDefault(display => display.Id == id) : null;
+    // A retained HEVC canvas keeps its combined-space origin, including after RFB selects its display.
+    public bool StillMapsVideo(PresentationRegion region) =>
+        (!SingleDisplaySelected || region.DisplayId == SelectedDisplayId) && Combined.StillMaps(region);
+
+    public GlobalPoint ClampGlobal(GlobalPoint point)
+    {
+        if (DisplayAt(point) != null) return point;
+        GlobalPoint closest = default;
+        double best = double.PositiveInfinity;
+        foreach (var display in Displays)
+        {
+            var r = display.GlobalBounds;
+            var candidate = new GlobalPoint(Math.Clamp(point.X, r.X, r.X + r.Width - 1),
+                Math.Clamp(point.Y, r.Y, r.Y + r.Height - 1));
+            double dx = point.X - candidate.X, dy = point.Y - candidate.Y;
+            double distance = dx * dx + dy * dy;
+            if (distance < best) (closest, best) = (candidate, distance);
+        }
+        if (double.IsPositiveInfinity(best)) throw new InvalidOperationException("No display contains usable coordinates.");
+        return closest;
+    }
+
+    internal DisplayInfo? DisplayAt(GlobalPoint point)
+    {
+        foreach (var display in Displays)
+        {
+            var r = display.GlobalBounds;
+            if (point.X >= r.X && point.X < r.X + r.Width && point.Y >= r.Y && point.Y < r.Y + r.Height)
+                return display;
+        }
+        return null;
+    }
+
+    public (int X, int Y) GlobalToWire(GlobalPoint point) => GlobalToWire(point, out _);
+
+    internal (int X, int Y) GlobalToWire(GlobalPoint point, out PresentationRegion region)
+    {
+        var display = DisplayAt(point);
+        if (display == null)
+        {
+            point = ClampGlobal(point);
+            display = DisplayAt(point)!;
+        }
+        var bounds = display.GlobalBounds;
+        region = Region(display);
+        var pixels = region.Pixels;
+        return (pixels.X + (int)Math.Floor((point.X - bounds.X) * pixels.Width / bounds.Width),
+            pixels.Y + (int)Math.Floor((point.Y - bounds.Y) * pixels.Height / bounds.Height));
+    }
+
+    internal bool ReportsSelectionSize(uint? id)
+    {
+        if (Find(id) is { } display)
+            return (Width, Height) == (display.ScaledBounds.Width, display.ScaledBounds.Height);
+        // A removed display also settles its request; the caller adopts the surviving session display.
+        if (id.HasValue || !HasMultipleDisplays) return true;
+        int right = Displays.Max(d => d.ScaledBounds.X + d.ScaledBounds.Width);
+        int bottom = Displays.Max(d => d.ScaledBounds.Y + d.ScaledBounds.Height);
+        return Width == right - Displays.Min(d => d.ScaledBounds.X) && Height == bottom - Displays.Min(d => d.ScaledBounds.Y);
+    }
+
+    internal DisplayInfo? Find(uint? id) => id.HasValue ? Displays.FirstOrDefault(display => display.Id == id) : null;
 
     private DisplayInfo? Matching((int Width, int Height) size)
     {

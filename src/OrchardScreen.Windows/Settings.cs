@@ -6,7 +6,7 @@ using OrchardScreen.Viewer.Rendering;
 
 namespace OrchardScreen.Windows;
 
-public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x }
+public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x, MacMainDisplay }
 
 /// <summary>Viewer preferences shared by every Mac, and the local usage that decides when to ask for a GitHub star.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
@@ -34,9 +34,11 @@ public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Position
         _ => new(1920, 1080, 1920, 1080),
     };
 
+    internal bool AllowDisplayResize => Resolution != DesktopResolution.MacMainDisplay;
+
     internal ConnectionOptions CreateConnectionOptions(SavedHost host, DesktopSize size) =>
         new(host.Host, host.User, host.Port, size.LogicalWidth, size.LogicalHeight, Depth: Depth, Media: Video,
-            RenderWidth: size.RenderWidth, RenderHeight: size.RenderHeight, DynamicResolution: true);
+            RenderWidth: size.RenderWidth, RenderHeight: size.RenderHeight, DynamicResolution: AllowDisplayResize, CreateDisplay: AllowDisplayResize);
 }
 
 [JsonSerializable(typeof(Settings))]
