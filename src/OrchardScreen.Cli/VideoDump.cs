@@ -7,8 +7,6 @@ namespace OrchardScreen.Cli;
 
 internal static class VideoDump
 {
-    internal const string Usage = "orchardscreen-cli depacketize <in.rtp> <out.h265>\norchardscreen-cli depacketize --measure <in.rtp>";
-
     private readonly record struct ReplayStats(long Pictures, long Bytes, long Incomplete, long Abandoned,
         long Orphans, long Malformed, long Skipped, long Late)
     {
@@ -22,17 +20,11 @@ internal static class VideoDump
         packets.Write(packet);
     }
 
-    internal static int Replay(string[] args)
+    internal static void Replay(string inputPath, string outputPath)
     {
-        if (args is ["--measure", var path])
-        {
-            Measure(path);
-            return 0;
-        }
-        if (args.Length != 2) throw new ArgumentException(Usage);
-        if (Path.GetFullPath(args[0]) == Path.GetFullPath(args[1])) throw new ArgumentException("Input and output must differ.");
-        using var input = File.OpenRead(args[0]);
-        using var output = File.Create(args[1]);
+        if (Path.GetFullPath(inputPath) == Path.GetFullPath(outputPath)) throw new ArgumentException("Input and output must differ.");
+        using var input = File.OpenRead(inputPath);
+        using var output = File.Create(outputPath);
         var counts = new SortedDictionary<(uint Ssrc, int Type), (int Count, long Bytes)>();
         var stats = Depacketize(input, picture => output.Write(picture.Data), unit =>
         {
@@ -42,12 +34,11 @@ internal static class VideoDump
         });
         Console.WriteLine($"Access units: {stats.Pictures} written to {output.Name}; {stats.Losses}");
         foreach (var ((ssrc, type), c) in counts) Console.WriteLine($"  ssrc={ssrc:x8} type={type}: {c.Count} units, {c.Bytes} B");
-        return 0;
     }
 
     // Replay the same packet order on one thread. Hashing the emitted bytes also checks that
     // two builds did equivalent work. File I/O and per-NAL diagnostic counts are outside the timing.
-    private static void Measure(string path)
+    internal static void Measure(string path)
     {
         using var input = new MemoryStream(File.ReadAllBytes(path), writable: false);
         const int runs = 7;

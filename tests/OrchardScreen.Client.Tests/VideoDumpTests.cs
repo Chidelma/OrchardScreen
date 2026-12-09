@@ -41,15 +41,15 @@ public class VideoDumpTests : IDisposable
     public void TruncatedLengthOrPayloadFailsInEitherMode(string hex)
     {
         File.WriteAllBytes(Input, Convert.FromHexString(hex));
-        Assert.Throws<InvalidDataException>(() => VideoDump.Replay([Input, Output]));
-        Assert.Throws<InvalidDataException>(() => VideoDump.Replay(["--measure", Input]));
+        Assert.Throws<InvalidDataException>(() => VideoDump.Replay(Input, Output));
+        Assert.Throws<InvalidDataException>(() => VideoDump.Measure(Input));
     }
 
     [Fact]
     public void SameOutputPathFailsBeforeTruncatingInput()
     {
         File.WriteAllText(Input, "original");
-        Assert.Throws<ArgumentException>(() => VideoDump.Replay([Input, Path.Combine(dir.FullName, ".", "in.rtp")]));
+        Assert.Throws<ArgumentException>(() => VideoDump.Replay(Input, Path.Combine(dir.FullName, ".", "in.rtp")));
         Assert.Equal("original", File.ReadAllText(Input));
     }
 

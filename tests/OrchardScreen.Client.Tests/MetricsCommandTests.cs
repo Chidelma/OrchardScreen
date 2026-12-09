@@ -21,7 +21,7 @@ public class MetricsCommandTests
             Write("aaaa2222-0000-0000-0000-000000000002", 2, 2);
             Write("bbbb3333-0000-0000-0000-000000000003", 3, 3);
             using var output = new StringWriter();
-            MetricsCommand.Run(["--last", "1", dir.FullName, "--timeline", "--session", "AAAA"], output);
+            MetricsCommand.Run(dir.FullName, "AAAA", 1, true, output);
             string text = output.ToString();
             Assert.Contains("aaaa2222", text);
             Assert.DoesNotContain("aaaa1111", text);
@@ -39,6 +39,10 @@ public class MetricsCommandTests
     [InlineData("--last", "abc")]
     [InlineData("--session", "not-hex")]
     [InlineData("--session")]
-    public void RejectsInvalidOptions(params string[] args) =>
-        Assert.Throws<ArgumentException>(() => MetricsCommand.Run(args, TextWriter.Null));
+    public async Task RejectsInvalidOptions(params string[] args)
+    {
+        var result = await CliProcess.Run(["metrics", ..args]);
+        Assert.Equal(1, result.Code);
+        Assert.Contains("--help", result.Error);
+    }
 }

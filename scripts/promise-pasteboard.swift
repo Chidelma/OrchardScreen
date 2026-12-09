@@ -1,4 +1,4 @@
-// Local helper for --probe-promise. The original clipboard stays in the guardian's memory.
+// Local helper for the promise subcommand. The original clipboard stays in the guardian's memory.
 import AppKit
 import UniformTypeIdentifiers
 

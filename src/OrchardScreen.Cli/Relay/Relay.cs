@@ -12,33 +12,15 @@ namespace OrchardScreen.Cli;
 // account's password, so it can only observe the owner's own sessions.
 internal sealed class Relay(IPEndPoint upstream, string user, string password, Capture capture, RSA rsa, int iterations = 50_000)
 {
-    internal const string Usage = "orchardscreen-cli relay --listen <ip:port> --upstream <ip:port> --user <name> --capture <file.jsonl> [--media-keys <file.jsonl>]";
-    internal static async Task<int> Run(string[] args, Func<CancellationToken, ValueTask<string?>> getPassword)
+    internal static async Task<int> Run(IPEndPoint listen, IPEndPoint upstream, string user, string path,
+        string? keyPath, Func<string> getPassword, CancellationToken ct)
     {
-        IPEndPoint? listen = null, upstream = null;
-        string? user = null, path = null, keyPath = null;
-        for (int i = 0; i < args.Length; i++)
-        {
-            string option = args[i];
-            string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {option}.");
-            switch (option)
-            {
-                case "--listen": listen = IPEndPoint.Parse(Value()); break;
-                case "--upstream": upstream = IPEndPoint.Parse(Value()); break;
-                case "--user": user = Value(); break;
-                case "--capture": path = Value(); break;
-                case "--media-keys": keyPath = Value(); break;
-                default: throw Program.UnknownOption(option, Usage);
-            }
-        }
-        if (listen is null || upstream is null || string.IsNullOrWhiteSpace(user) || path is null) throw new ArgumentException(Usage);
         if (keyPath != null && string.Equals(CanonicalPath(path), CanonicalPath(keyPath), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("--media-keys must differ from --capture.");
         if (!IsLocal(listen.Address) || !IsLocal(upstream.Address))
             throw new ArgumentException("--listen and --upstream must both be addresses of this machine.");
 
-        using var cancel = new CancellationTokenSource();
-        string password = await getPassword(cancel.Token) ?? throw new OperationCanceledException("No password.");
+        string password = getPassword();
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         if (keyPath != null && Path.GetDirectoryName(Path.GetFullPath(keyPath)) is { Length: > 0 } keyDir)
             Directory.CreateDirectory(keyDir);
@@ -48,18 +30,16 @@ internal sealed class Relay(IPEndPoint upstream, string user, string password, C
         var listener = new TcpListener(listen);
         listener.Start();
         capture.Event(0, $"listening on {listen}, upstream {upstream}, capture {Path.GetFullPath(path)}");
-        ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = true; cancel.Cancel(); };
-        Console.CancelKeyPress += interrupt;
         try
         {
             for (int conn = 1; ; conn++)
             {
-                using var client = await listener.AcceptTcpClientAsync(cancel.Token);
-                await relay.Serve(client, conn, cancel.Token);
+                using var client = await listener.AcceptTcpClientAsync(ct);
+                await relay.Serve(client, conn, ct);
             }
         }
         catch (OperationCanceledException) { return 0; }
-        finally { Console.CancelKeyPress -= interrupt; listener.Stop(); }
+        finally { listener.Stop(); }
     }
 
     /// <summary>Screen Sharing.app caches a server's RSA key per address and later skips the key request,

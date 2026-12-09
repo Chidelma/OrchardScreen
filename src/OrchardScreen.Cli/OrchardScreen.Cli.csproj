@@ -4,6 +4,7 @@
     <AssemblyName>orchardscreen-cli</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
     <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
     <None Include="../../scripts/promise-pasteboard.swift" Link="promise-pasteboard.swift" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="OrchardScreen.Client.Tests" />

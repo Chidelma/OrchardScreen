@@ -278,28 +278,24 @@ public class LiveSafetyTests
     }
 
     [Theory]
-    [InlineData("--probe-input")]
-    [InlineData("--probe-promise")]
-    [InlineData("--probe-drop")]
-    [InlineData("--probe-media")]
-    [InlineData("--watch")]
-    [InlineData("--resize")]
+    [InlineData("watch", "1")]
+    [InlineData("media", "1")]
+    [InlineData("media-retry", "1")]
+    [InlineData("resize", "2x2", "1")]
+    [InlineData("input")]
+    [InlineData("pointer-map", "1,1")]
+    [InlineData("drop")]
+    [InlineData("promise")]
     [InlineData("relay")]
-    public async Task LiveCommandsRejectMissingAndEmptyEnvironmentPasswordsBeforeNetwork(string mode)
+    public async Task LiveCommandsRejectMissingAndEmptyEnvironmentPasswordsBeforeNetwork(string command, params string[] positional)
     {
         // Reserve a loopback port without listening. Even a broken gate cannot contact a live service.
         using var reserved = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var endpoint = (IPEndPoint)reserved.LocalEndPoint!;
-        string[] args = ["127.0.0.1", "--port", endpoint.Port.ToString(), "--user", "fixture", mode];
-        args = mode switch
-        {
-            "relay" => ["relay", "--listen", endpoint.ToString(), "--upstream", endpoint.ToString(), "--capture", "capture", "--user", "fixture"],
-            "--watch" or "--probe-media" => [..args, "1"],
-            "--resize" => [..args, "2x2", "--watch", "1"],
-            "--probe-drop" => [..args, typeof(Program).Assembly.Location, "--drop-at", "1,1"],
-            _ => args
-        };
+        string[] args = [command, "127.0.0.1", ..positional, "--port", endpoint.Port.ToString(), "--user", "fixture"];
+        if (command == "drop") args = [..args, typeof(Program).Assembly.Location, "--drop-at", "1,1"];
+        if (command == "relay") args = [command, "--listen", endpoint.ToString(), "--upstream", endpoint.ToString(), "--capture", "capture", "--user", "fixture"];
         foreach (string? password in new string?[] { null, "" })
         {
             var result = await CliProcess.Run(args, password);
@@ -312,7 +308,7 @@ public class LiveSafetyTests
     [Fact]
     public async Task NonemptyPasswordPassesTheGateWithoutAppearingInDiagnostics()
     {
-        var result = await CliProcess.Run(["192.0.2.1", "--user", "fixture", "--probe-input"], "test-only-marker");
+        var result = await CliProcess.Run(["input", "192.0.2.1", "--user", "fixture"], "test-only-marker");
         Assert.Contains("IP of this Mac", result.Error);
         Assert.DoesNotContain("test-only-marker", result.Output + result.Error);
     }
@@ -321,12 +317,69 @@ public class LiveSafetyTests
     [InlineData("--password=fixture-marker", "Unknown option --password.")]
     [InlineData("--password:fixture-marker", "Unknown option --password.")]
     [InlineData("fixture-marker", "Unexpected argument.")]
-    public async Task UnknownOptionHidesItsValue(string option, string expected)
+    [InlineData("--password=fixture-marker", "Unknown option --password.", true)]
+    public async Task UnknownOptionHidesItsValue(string option, string expected, bool root = false)
     {
-        var result = await CliProcess.Run(["localhost", option]);
+        var result = await CliProcess.Run(root ? [option] : ["frame", "localhost", "--user", "x", option]);
         Assert.Equal(1, result.Code);
         Assert.Contains(expected, result.Error);
-        Assert.DoesNotContain("fixture-marker", result.Error);
+        Assert.DoesNotContain("fixture-marker", result.Output + result.Error);
+    }
+
+    [Theory]
+    [InlineData("metrics", "--password=fixture-marker")]
+    [InlineData("drop", "127.0.0.1", "--user", "x", "--drop-at", "1,1", "--password:fixture-marker")]
+    [InlineData("metrics", "-2fa=fixture-marker")]
+    [InlineData("drop", "127.0.0.1", ".", "--user", "x", "--drop-at", "1,1", "--trace=fixture-marker")]
+    public async Task PathArgumentsCannotConsumeAnUnknownOption(params string[] args)
+    {
+        var result = await CliProcess.Run(args);
+        Assert.Equal(1, result.Code);
+        Assert.Contains("Unknown option -", result.Error);
+        Assert.DoesNotContain("fixture-marker", result.Output + result.Error);
+    }
+
+    [Theory]
+    [InlineData("is given more than once", "drop", "127.0.0.1", ".", "--user", "x", "--drop-at", "10,10", "--drop-at")]
+    [InlineData("is given more than once", "resize", "127.0.0.1", "2x2", "1", "--user", "x", "--media", "--media")]
+    [InlineData("Unknown option -host.", "frame", "-host=127.0.0.1")]
+    public async Task SwitchesMustBeWholeKnownOptionsGivenOnce(string expected, params string[] args)
+    {
+        var result = await CliProcess.Run(args);
+        Assert.Equal(1, result.Code);
+        Assert.Contains(expected, result.Error);
+        Assert.DoesNotContain("ORCHARDSCREEN_PASSWORD", result.Error);
+    }
+
+    [Fact]
+    public async Task ResponseFilesAreNotExpanded()
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "--help");
+            var result = await CliProcess.Run(["@" + file]);
+            Assert.Equal(1, result.Code);
+            Assert.Contains("Unexpected argument.", result.Error);
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Theory]
+    [InlineData("pointer-map", "--rate requires", "1,1", "--rate", "10:1")]
+    [InlineData("pointer-map", "--rate requires", "1,1/2,2", "--media", "1", "--rate", "10:1")]
+    [InlineData("pointer-map", "require --media", "1,1", "--virtual-displays", "1")]
+    [InlineData("pointer-map", "require --media", "1,1", "--local", "127.0.0.1")]
+    [InlineData("resize", "require --media", "2x2", "1", "--dump", ".")]
+    [InlineData("resize", "require --media", "2x2", "1", "--local", "127.0.0.1")]
+    [InlineData("drop", "--drop-at", ".")]
+    public async Task InvalidCombinationsFailDuringParsing(string command, string expected, params string[] options)
+    {
+        var result = await CliProcess.Run([command, "127.0.0.1", ..options, "--user", "fixture"]);
+        Assert.Equal(1, result.Code);
+        Assert.Contains(expected, result.Error);
+        Assert.Contains("--help", result.Error);
+        Assert.DoesNotContain("ORCHARDSCREEN_PASSWORD", result.Error);
     }
 
     [Theory]
@@ -335,9 +388,8 @@ public class LiveSafetyTests
     public async Task RelayRejectsAliasedKeyLogBeforeOpeningEitherFile(string keyLog)
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => Relay.Run(
-            ["--listen", "127.0.0.1:5901", "--upstream", "127.0.0.1:5900", "--user", "fixture",
-                "--capture", "capture.jsonl", "--media-keys", keyLog],
-            _ => throw new InvalidOperationException("Already requested credentials.")));
+            new(IPAddress.Loopback, 5901), new(IPAddress.Loopback, 5900), "fixture", "capture.jsonl", keyLog,
+            () => throw new InvalidOperationException("Already requested credentials."), TestContext.Current.CancellationToken));
         Assert.Contains("--media-keys", error.Message);
     }
 }
