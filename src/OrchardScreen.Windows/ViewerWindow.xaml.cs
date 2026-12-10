@@ -213,7 +213,11 @@ public sealed partial class ViewerWindow : Window
     {
         resizeTimer.Stop();
         resolution.Desired = null;
-        if (!placingWindow && MatchItem.IsChecked && displaySession is not null) resizeTimer.Start();
+        if (!placingWindow && MatchItem.IsChecked && displaySession is not null)
+        {
+            resizeTimer.Start();
+            Remote.ExpectResize();
+        }
     }
 
     private void AttachDisplay(RfbSession session, DesktopSize desktop, bool fitFirstLayout)
@@ -288,6 +292,7 @@ public sealed partial class ViewerWindow : Window
     {
         if (!MatchItem.IsChecked || displaySession is not { } session) return;
         if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
+        Remote.ExpectResize();
         try
         {
             await session.SetDisplaySizeAsync(size.RenderWidth, size.RenderHeight,

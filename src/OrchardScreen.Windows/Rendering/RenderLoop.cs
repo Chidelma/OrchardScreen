@@ -6,6 +6,7 @@ using OrchardScreen.Viewer.Rendering;
 using SharpGen.Runtime;
 using Vortice.DXGI;
 using Vortice.Direct3D;
+using Vortice.Direct3D11;
 
 namespace OrchardScreen.Windows.Rendering;
 
@@ -37,6 +38,7 @@ internal sealed class RenderLoop : IDisposable
     private SurfaceSize surface;
     private ScaleMode mode;
     private double panX, panY;
+    private readonly ResizeTransition transition = new();
 
     public RenderLoop(RfbSession session, MetricsRecorder? metrics, Action notifyBinding, Action notifySourceSize, Action<Exception> reportFailure)
     {
@@ -67,6 +69,13 @@ internal sealed class RenderLoop : IDisposable
             (surface, mode, panX, panY) = (size, scale, x, y);
             changed.Set();
         }
+    }
+
+    /// <summary>Match window is about to change the Mac's resolution: keep the picture for a resize transition.</summary>
+    public void ExpectResize(bool animate)
+    {
+        transition.Expect(Stopwatch.GetTimestamp(), animate);
+        lock (inbox) if (!closed) changed.Set();
     }
 
     private void Layout(DisplayLayout next)
@@ -237,6 +246,9 @@ internal sealed class RenderLoop : IDisposable
         private CompositionTarget? target;
         private CpuFrameSource? source;
         private VideoCanvas? canvas;
+        private readonly PictureSnapshot snapshot = new();
+        // Whether the framebuffer texture has received pixels since its size last changed.
+        private bool sourceFresh;
         private PresentationRegion? videoRegion; // Where the presented video canvas sits on the Mac.
         private int sourceDimensions = -1, sourceLayout = -1;
         private readonly List<Rectangle> dirty = [];
@@ -320,9 +332,11 @@ internal sealed class RenderLoop : IDisposable
                 source = new(frame.Width, frame.Height);
                 dirty.Clear();
                 sourceDimensions = frame.Dimensions;
+                sourceFresh = false;
             }
             foreach (var batch in frame.Batches)
             {
+                sourceFresh = true;
                 source!.Remember(batch);
                 foreach (var patch in batch.Patches) dirty.Add(patch.Area);
             }
@@ -405,16 +419,47 @@ internal sealed class RenderLoop : IDisposable
                     shown, videoRegion, receivingVideo: frame.Feed != null);
             }
             videoRegion = videoSize.HasValue ? region : null;
-            var view = Viewport.Create(frame.Surface, region, frame.Scale, frame.PanX, frame.PanY, videoSize ?? (frame.Width, frame.Height));
-            if (presentedCanvas is not null) gpu!.DrawYuv(target!.Target, presentedCanvas, view);
-            else gpu!.Draw(target!.Target, source!.View!, view);
+            var shape = videoSize ?? (frame.Width, frame.Height);
+            var view = Viewport.Create(frame.Surface, region, frame.Scale, frame.PanX, frame.PanY, shape);
+            // While video is coming, a framebuffer of the new size is only a blank stand-in.
+            bool ready = presentedCanvas is not null || frame.Feed is null && sourceFresh;
+            var step = owner.transition.Next(Stopwatch.GetTimestamp(), shape, ready, view, frame.Scale);
+            if (!owner.transition.HasSnapshot) snapshot.Dispose();
+            if (snapshot.View is null) step = step with { Stage = TransitionStage.None };
+            DrawFrame(step, presentedCanvas, view);
+            if (step.Capture)
+            {
+                using var back = target!.Chain.GetBuffer<ID3D11Texture2D>(0);
+                if (snapshot.Capture(gpu!, back, step.Rect) is { } copied) owner.transition.Captured(shape, copied);
+            }
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
-            target.Chain.Present(1, PresentFlags.None).CheckError();
+            target!.Chain.Present(1, PresentFlags.None).CheckError();
             owner.PublishView(view, presentedCanvas?.Media);
-            owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);
-            if (presentedCanvas is not null) Array.Clear(stripArrivals);
-            hasPermit = needsPresent = false;
+            if (step.Stage != TransitionStage.Hold)
+            {
+                owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);
+                if (presentedCanvas is not null) Array.Clear(stripArrivals);
+            }
+            hasPermit = false;
+            // A transition depends on the time, so it presents every refresh until it ends.
+            needsPresent = step.Animating;
+        }
+
+        private void DrawFrame(TransitionFrame step, VideoCanvas? presentedCanvas, Viewport view)
+        {
+            var output = target!.Target;
+            if (step.Stage == TransitionStage.None)
+            {
+                if (presentedCanvas is not null) gpu!.DrawYuv(output, presentedCanvas, view);
+                else gpu!.Draw(output, source!.View!, view);
+                return;
+            }
+            gpu!.Clear(output);
+            gpu.DrawPicture(output, snapshot.View!, snapshot.Width, snapshot.Height, step.Rect, 1);
+            if (step.Stage == TransitionStage.Hold) return;
+            if (presentedCanvas is not null) gpu.DrawPicture(output, presentedCanvas, step.Rect, step.Opacity);
+            else gpu.DrawPicture(output, source!.View!, view.SourceWidth, view.SourceHeight, step.Rect, step.Opacity);
         }
 
         private void UploadPatches(FrameSnapshot frame)
@@ -439,6 +484,7 @@ internal sealed class RenderLoop : IDisposable
             target?.Dispose();
             target = null;
             display = null;
+            snapshot.Dispose();
             source?.Dispose();
             if (reset)
             {

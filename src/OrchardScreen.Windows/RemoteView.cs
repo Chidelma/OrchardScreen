@@ -36,6 +36,7 @@ public sealed partial class RemoteView : UserControl
         Foreground = new SolidColorBrush(Colors.White), IsHitTestVisible = false, Visibility = Visibility.Collapsed
     };
     private readonly CursorCache cursors = new();
+    private readonly global::Windows.UI.ViewManagement.UISettings uiSettings = new();
     private readonly KeyboardState keys = new(WindowKeyboard.Character);
     private readonly DispatcherQueueTimer modifierTimer;
     private readonly Queue<(int Code, bool Down)> rawKeys = new();
@@ -258,6 +259,10 @@ public sealed partial class RemoteView : UserControl
         }
         finally { Marshal.Release(panelNative); }
     }
+
+    /// <summary>Match window is changing the Mac's resolution: the picture morphs into the new one when it arrives,
+    /// unless Windows' animation effects are off.</summary>
+    internal void ExpectResize() => renderer?.ExpectResize(animate: uiSettings.AnimationsEnabled);
 
     private Viewport PresentedView => renderer?.PresentedView ?? default;
 
