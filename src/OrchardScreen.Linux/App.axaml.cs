@@ -48,9 +48,9 @@ public partial class App : Application
         return true;
     }
 
-    internal void OpenViewer(RfbSession session, SavedHost host, Settings settings, DesktopSize desktop)
+    internal void OpenViewer(RfbSession session, SavedHost host, Settings settings, DesktopSize desktop, ViewerPlacement? placement)
     {
-        var viewer = new ViewerWindow(session, host, settings);
+        var viewer = new ViewerWindow(session, host, settings, placement);
         try
         {
             viewer.Start(session, settings, desktop);

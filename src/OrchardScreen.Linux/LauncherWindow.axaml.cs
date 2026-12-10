@@ -321,7 +321,8 @@ public sealed partial class LauncherWindow : Window
         {
             var stored = SettingsStore.Load();
             var settings = stored with { Video = stored.Video && VideoAvailable };
-            var desktop = settings.InitialSize(null);
+            var placement = settings.Resolution == DesktopResolution.MatchWindow ? ViewerPlacement.ForWindow(this) : null;
+            var desktop = settings.InitialSize(placement?.Desktop);
             var session = new RfbSession(settings.CreateConnectionOptions(host, desktop));
             await connection.ConnectAsync(session, ct => session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
                 accepted =>
@@ -337,7 +338,7 @@ public sealed partial class LauncherWindow : Window
                         if (previous.Key != host.Key) CredentialStore.Delete(previous);
                     }
                     ShowRecent();
-                    ((App)Application.Current!).OpenViewer(accepted, host, settings, desktop);
+                    ((App)Application.Current!).OpenViewer(accepted, host, settings, desktop, placement);
                     Save(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now)));
                     // The hidden launcher keeps no typed password.
                     ClearForm();
