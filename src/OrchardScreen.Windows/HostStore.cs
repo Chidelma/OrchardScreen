@@ -40,7 +40,7 @@ public static class HostStore
         saved.Where(h => h.Port == mac.Port && Names(mac).Contains(h.Host.TrimEnd('.'), StringComparer.OrdinalIgnoreCase))
             .MaxBy(h => h.LastConnected);
 
-    private static IEnumerable<string> Names(NearbyMac mac) =>
+    private static string[] Names(NearbyMac mac) =>
         [mac.HostName.TrimEnd('.'), .. mac.Addresses.Select(a => a.ToString())];
 
     public static void Forget(SavedHost host) => Save([.. Load().Where(h => h.Key != host.Key)]);
