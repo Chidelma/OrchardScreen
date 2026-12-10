@@ -39,9 +39,6 @@ public sealed partial class ViewerWindow : Window
 {
     private readonly SavedHost host;
     private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer, resizeTimer, transferTimer;
-    private const string MatchText = "Match window", MatchRefusedText = "Match window (needs High-Performance mode)";
-    private const string MatchRefusedNotice =
-        "This Mac didn't allow High-Performance mode, so Match window can't change its screen size. The picture keeps the Mac's own shape.";
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
     private WindowResolution resolution;
@@ -190,7 +187,7 @@ public sealed partial class ViewerWindow : Window
             })) : null;
         Remote.Attach(session, scope.Metrics);
         MatchItem.Visibility = settings.AllowDisplayResize ? Visibility.Visible : Visibility.Collapsed;
-        (MatchItem.IsEnabled, MatchItem.Text) = (true, MatchText);
+        (MatchItem.IsEnabled, MatchItem.Text) = (true, MatchWindowText.Label);
         if (!settings.AllowDisplayResize) MatchItem.IsChecked = false;
         AttachDisplay(session, desktop, fitFirstLayout: !settings.AllowDisplayResize);
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics,
@@ -287,14 +284,14 @@ public sealed partial class ViewerWindow : Window
     /// window is greyed out for the session. A later media retry that the Mac accepts turns it back on.</summary>
     private void ShowMatchAvailability(MediaSession media)
     {
-        bool refused = media is { State: MediaState.Unavailable, EndReason: MediaEndReason.NoPorts };
+        bool refused = MatchWindowText.Refused(media);
         if (refused != MatchItem.IsEnabled) return;
-        (MatchItem.IsEnabled, MatchItem.Text) = (!refused, refused ? MatchRefusedText : MatchText);
+        (MatchItem.IsEnabled, MatchItem.Text) = (!refused, refused ? MatchWindowText.RefusedLabel : MatchWindowText.Label);
         if (!refused) ScheduleResize();
         else
         {
             resizeTimer.Stop();
-            if (MatchItem.IsChecked) ShowNotice(MatchRefusedNotice, seconds: 8);
+            if (MatchItem.IsChecked) ShowNotice(MatchWindowText.RefusedNotice, seconds: 8);
         }
     }
 

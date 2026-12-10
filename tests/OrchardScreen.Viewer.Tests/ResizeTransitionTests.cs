@@ -114,6 +114,31 @@ public class ResizeTransitionTests
     }
 
     [Fact]
+    public void APictureThatIsNotReadyIsNeverCaptured()
+    {
+        var transition = new ResizeTransition();
+        transition.Expect(Ms(0), animate: true);
+
+        Assert.False(transition.Next(Ms(10), Landscape, ready: false, View(Landscape, Portrait), ScaleMode.Fit).Capture);
+        Assert.True(transition.Next(Ms(20), Landscape, ready: true, View(Landscape, Portrait), ScaleMode.Fit).Capture);
+    }
+
+    [Fact]
+    public void AVideoRestartAtTheSameSizeHoldsTheSnapshotThenFadesBackIn()
+    {
+        var transition = Dragged(Ms(0));
+        var view = View(Landscape, Portrait);
+
+        // The Mac restarts video; until it's back the viewer only has a stale framebuffer of the same size.
+        var held = transition.Next(Ms(300), Landscape, ready: false, view, ScaleMode.Fit);
+        Assert.Equal((TransitionStage.Hold, new PictureRect(0, 487, 1000, 625)), (held.Stage, held.Rect));
+
+        var back = transition.Next(Ms(400), Landscape, ready: true, view, ScaleMode.Fit);
+        Assert.Equal((TransitionStage.Morph, new PictureRect(0, 487, 1000, 625), 0.0), (back.Stage, back.Rect, back.Opacity));
+        Assert.Equal(TransitionStage.None, transition.Next(Ms(650), Landscape, ready: true, view, ScaleMode.Fit).Stage);
+    }
+
+    [Fact]
     public void ASnapshotFromAnEarlierWindowSizeIsFittedToTheCurrentOne()
     {
         var transition = Dragged(Ms(0));

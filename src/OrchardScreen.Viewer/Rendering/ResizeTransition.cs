@@ -76,18 +76,18 @@ internal sealed class ResizeTransition
     public bool HasSnapshot => snapshotShape.HasValue;
 
     /// <param name="shape">The size of the picture this frame would show.</param>
-    /// <param name="ready">Whether that picture holds real pixels yet, not a blank texture waiting for the Mac.</param>
+    /// <param name="ready">Whether that picture holds real pixels yet, not a blank or stale stand-in while the Mac
+    /// restarts video. Only a ready picture is captured, and a picture that isn't ready never replaces the snapshot.</param>
     /// <param name="view">Where that picture goes; <see cref="ScaleMode.Actual"/> never animates.</param>
     public TransitionFrame Next(long now, (int Width, int Height) shape, bool ready, Viewport view, ScaleMode mode)
     {
         var target = PictureRect.Of(view);
         if (morphing) return Morph(now, target);
         bool expected = now < Volatile.Read(ref expectedUntil);
-        if (snapshotShape is not { } old || old == shape || mode == ScaleMode.Actual)
+        if (snapshotShape is not { } old || mode == ScaleMode.Actual)
         {
-            holding = false;
             if (!expected || mode == ScaleMode.Actual) snapshotShape = null;
-            return new(TransitionStage.None, target, 1, Capture: expected && mode == ScaleMode.Fit, Animating: false);
+            return Plain(target, capture: expected && ready && mode == ScaleMode.Fit);
         }
         var from = snapshotRect.FitInto(view.Surface);
         if (!ready)
@@ -96,12 +96,21 @@ internal sealed class ResizeTransition
             if (now - holdSince < Ticks(HoldLimit)) return new(TransitionStage.Hold, from, 0, Capture: false, Animating: true);
             return Finish(target);
         }
+        // The same picture size, after no hold: the window is still being dragged, or the Mac kept its size.
+        if (old == shape && !holding)
+        {
+            if (!expected) snapshotShape = null;
+            return Plain(target, capture: expected);
+        }
         holding = false;
         Volatile.Write(ref expectedUntil, 0);
         if (Volatile.Read(ref animate) == 0) return Finish(target);
         (morphing, morphSince, snapshotRect) = (true, now, from);
         return Morph(now, target);
     }
+
+    private static TransitionFrame Plain(PictureRect target, bool capture) =>
+        new(TransitionStage.None, target, 1, capture, Animating: false);
 
     private TransitionFrame Morph(long now, PictureRect target)
     {
@@ -114,7 +123,7 @@ internal sealed class ResizeTransition
     private TransitionFrame Finish(PictureRect target)
     {
         (snapshotShape, holding, morphing) = (null, false, false);
-        return new(TransitionStage.None, target, 1, Capture: false, Animating: false);
+        return Plain(target, capture: false);
     }
 
     private static long Ticks(TimeSpan time) => (long)(time.TotalSeconds * Stopwatch.Frequency);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -57,6 +58,12 @@ internal sealed class RemoteView : Control
     private (int Top, int Bottom)? videoDirty;
     private bool videoFlushPosted, videoComplete;
     private WriteableBitmap? videoPicture;
+
+    // Match window: the picture last captured for a resize transition. It is the framebuffer or video bitmap
+    // itself, kept instead of disposed when a new size replaces it, so capturing never copies pixels.
+    private readonly ResizeTransition transition = new();
+    private WriteableBitmap? snapshot;
+    private Rect snapshotSource;
 
     public ModifierLayout Modifiers { get; set; }
 
@@ -230,7 +237,7 @@ internal sealed class RemoteView : Control
             var size = new PixelSize(stagingWidth, stagingHeight);
             if (picture is null || picture.PixelSize != size)
             {
-                picture?.Dispose();
+                Retire(picture);
                 picture = new WriteableBitmap(size, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
                 area = new(0, 0, size.Width, size.Height);
             }
@@ -266,19 +273,61 @@ internal sealed class RemoteView : Control
         }
     }
 
+    /// <summary>Match window is about to change the Mac's resolution: keep the picture for a resize transition.</summary>
+    internal void ExpectResize(bool animate) => transition.Expect(Stopwatch.GetTimestamp(), animate);
+
     public override void Render(DrawingContext context)
     {
         context.FillRectangle(Brushes.Black, new Rect(Bounds.Size));
         var shown = Presentation;
         var bitmap = shown.Video ? videoPicture : picture;
-        if (bitmap is null) return;
         var view = View(shown);
         if (view.Scale <= 0) return;
-        double dpi = RenderScaling;
         // The video canvas is the presented region itself; the framebuffer holds every display.
         var source = shown.Video ? new Rect(0, 0, shown.Width, shown.Height)
             : new Rect(shown.Region.Pixels.X, shown.Region.Pixels.Y, shown.Width, shown.Height);
-        context.DrawImage(bitmap, source, new Rect(view.Left / dpi, view.Top / dpi, view.DrawWidth / dpi, view.DrawHeight / dpi));
+        // While video is coming, the framebuffer is only a stale stand-in.
+        bool ready = bitmap is not null && (shown.Video || !WaitingForVideo);
+        var step = transition.Next(Stopwatch.GetTimestamp(), (shown.Width, shown.Height), ready, view, scale);
+        if (!transition.HasSnapshot) ReleaseSnapshot();
+        if (snapshot is null || step.Stage == TransitionStage.None)
+        {
+            if (bitmap is not null) DrawPicture(context, bitmap, source, step.Rect, 1);
+        }
+        else
+        {
+            DrawPicture(context, snapshot, snapshotSource, step.Rect, 1);
+            if (step.Stage == TransitionStage.Morph && bitmap is not null) DrawPicture(context, bitmap, source, step.Rect, step.Opacity);
+        }
+        if (step.Capture && bitmap is not null)
+        {
+            if (!ReferenceEquals(snapshot, bitmap)) ReleaseSnapshot();
+            (snapshot, snapshotSource) = (bitmap, source);
+            transition.Captured((shown.Width, shown.Height), step.Rect);
+        }
+        // A transition depends on the time, so it draws every frame until it ends.
+        if (step.Animating) TopLevel.GetTopLevel(this)?.RequestAnimationFrame(_ => InvalidateVisual());
+    }
+
+    private bool WaitingForVideo { get { lock (videoGate) return feed is not null; } }
+
+    private void DrawPicture(DrawingContext context, IImage bitmap, Rect source, PictureRect rect, double opacity)
+    {
+        double dpi = RenderScaling;
+        var target = new Rect(rect.Left / dpi, rect.Top / dpi, rect.Width / dpi, rect.Height / dpi);
+        using (context.PushOpacity(opacity)) context.DrawImage(bitmap, source, target);
+    }
+
+    /// <summary>Disposes a picture that a new size replaced, unless it's the snapshot a transition still draws.</summary>
+    private void Retire(WriteableBitmap? old)
+    {
+        if (!ReferenceEquals(old, snapshot)) old?.Dispose();
+    }
+
+    private void ReleaseSnapshot()
+    {
+        if (!ReferenceEquals(snapshot, picture) && !ReferenceEquals(snapshot, videoPicture)) snapshot?.Dispose();
+        snapshot = null;
     }
 
     // Raised on the session reader for each media negotiation, including retries after a failure.
@@ -389,7 +438,7 @@ internal sealed class RemoteView : Control
             var size = new PixelSize(videoWidth, videoHeight);
             if (videoPicture is null || videoPicture.PixelSize != size)
             {
-                videoPicture?.Dispose();
+                Retire(videoPicture);
                 videoPicture = new WriteableBitmap(size, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
                 rows = (0, videoHeight);
             }
@@ -553,6 +602,7 @@ internal sealed class RemoteView : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        ReleaseSnapshot();
         picture?.Dispose();
         picture = null;
         lock (videoGate)

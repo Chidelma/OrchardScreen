@@ -53,7 +53,7 @@ Launcher **Settings** (apply to new connections): **Mac display** (`Match window
 
 ## Linux (preview)
 
-`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing work as on Windows. It needs X11 or XWayland, glibc 2.35 or newer, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows. It needs X11 or XWayland, glibc 2.35 or newer, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
 
 On Ubuntu 22.04 (`scripts/build-ffmpeg-linux.sh` lists the packages; it builds natively or cross-compiles the other architecture):
 

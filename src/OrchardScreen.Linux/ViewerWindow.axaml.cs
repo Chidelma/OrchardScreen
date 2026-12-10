@@ -110,6 +110,7 @@ public sealed partial class ViewerWindow : Window
         };
         Remote.Attach(session);
         clipboard.Attach(session);
+        (matchItem.IsEnabled, matchItem.Header) = (true, MatchWindowText.Label);
         AttachDisplay(session, desktop, fitFirstLayout: !matchItem.IsChecked);
         void Dispatch(Action update) => Dispatcher.UIThread.Post(() => { if (connection.Current == session) update(); });
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), null,
@@ -134,7 +135,11 @@ public sealed partial class ViewerWindow : Window
     {
         resizeTimer.Stop();
         resolution.Desired = null;
-        if (!placingWindow && matchItem.IsChecked && displaySession is not null) resizeTimer.Start();
+        if (!placingWindow && Matching && displaySession is not null)
+        {
+            resizeTimer.Start();
+            Remote.ExpectResize(DesktopAnimations.Enabled);
+        }
     }
 
     /// <summary>Sizes the window so the Mac's screen fills it at 1:1, or at the largest scale that fits 90% of
@@ -183,6 +188,7 @@ public sealed partial class ViewerWindow : Window
             if (observed is not null) observed.StateChanged -= StateChanged;
             observed = media;
             media.StateChanged += StateChanged;
+            ShowMatchAvailability(media);
             Reconfirm();
         });
         session.LayoutChanged += LayoutChanged;
@@ -199,6 +205,23 @@ public sealed partial class ViewerWindow : Window
         ScheduleResize();
     }
 
+    /// <summary>Without High-Performance mode the Mac keeps its own screen and ignores display sizes, so Match
+    /// window is greyed out for the session. A later media retry that the Mac accepts turns it back on.</summary>
+    private void ShowMatchAvailability(MediaSession media)
+    {
+        bool refused = MatchWindowText.Refused(media);
+        if (refused != matchItem.IsEnabled) return;
+        (matchItem.IsEnabled, matchItem.Header) = (!refused, refused ? MatchWindowText.RefusedLabel : MatchWindowText.Label);
+        if (!refused) ScheduleResize();
+        else
+        {
+            resizeTimer.Stop();
+            if (matchItem.IsChecked) ShowNotice(MatchWindowText.RefusedNotice, seconds: 8);
+        }
+    }
+
+    private bool Matching => matchItem.IsChecked && matchItem.IsEnabled;
+
     private void DetachDisplay()
     {
         resizeTimer.Stop();
@@ -210,8 +233,9 @@ public sealed partial class ViewerWindow : Window
 
     private async void SendResize()
     {
-        if (matchItem.IsChecked != true || displaySession is not { } session) return;
+        if (!Matching || displaySession is not { } session) return;
         if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
+        Remote.ExpectResize(DesktopAnimations.Enabled);
         try
         {
             await session.SetDisplaySizeAsync(size.RenderWidth, size.RenderHeight,
