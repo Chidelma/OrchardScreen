@@ -470,32 +470,8 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         }
     }
 
-    // Updated in wire order under the transport writer lock. The reader captures the
-    // declaration when cmd=3 arrives; a later replacement invalidates its reply.
-    private sealed class ClipboardDeclaration(ClipboardDemand demand) { internal readonly ClipboardDemand Demand = demand; }
-    private volatile ClipboardDeclaration? clipboardDeclaration;
-    private static readonly TimeSpan ClipboardReplyWindow = TimeSpan.FromSeconds(40);
-    internal TimeProvider ClipboardClock { get; init; } = TimeProvider.System;
-    private bool clipboardMonitoring;
-
     public ValueTask SetAutoPasteboardAsync(bool enabled, CancellationToken ct = default) =>
-        SendClipboardRecords([Messages.AutoPasteboard(enabled)], ct, () =>
-        {
-            clipboardMonitoring = enabled;
-            if (!enabled) clipboardDeclaration = null;
-        });
-
-    public ValueTask DeclareClipboardAsync(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct = default) =>
-        SendDeclaration(new(1, 0, [formats]), new(demand), ct);
-
-    public ValueTask RevokeClipboardAsync(CancellationToken ct = default) => SendDeclaration(new(1, 0, []), null, ct);
-
-    private async ValueTask SendDeclaration(ClipboardMessage board, ClipboardDeclaration? declaration, CancellationToken ct)
-    {
-        byte[] message = await Task.Run(() => Pasteboard.Message(board), ct).ConfigureAwait(false);
-        await SendClipboardRecords([message], ct, () =>
-            clipboardDeclaration = clipboardMonitoring ? declaration : null).ConfigureAwait(false);
-    }
+        SendClipboardRecords([Messages.AutoPasteboard(enabled)], ct);
 
     /// <summary>Replace the Mac pasteboard directly, optionally restarting automatic monitoring.</summary>
     public async ValueTask PublishClipboardAsync(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct = default)
@@ -503,50 +479,13 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         byte[] data = await Task.Run(() => Pasteboard.Message(flavors), ct).ConfigureAwait(false);
         byte[] off = Messages.AutoPasteboard(false);
         byte[][] records = resumeMonitoring ? [off, data, Messages.AutoPasteboard(true)] : [off, data];
-        await SendClipboardRecords(records, ct, () =>
-        {
-            clipboardDeclaration = null;
-            clipboardMonitoring = resumeMonitoring;
-        }).ConfigureAwait(false);
+        await SendClipboardRecords(records, ct).ConfigureAwait(false);
     }
 
-    private void NotifyClipboardDataRequested(ClipboardDeclaration declaration, long received)
-    {
-        var clock = ClipboardClock;
-        bool answered = false;
-        _ = Dispatch();
-
-        async Task Dispatch()
-        {
-            var remaining = ClipboardReplyWindow - clock.GetElapsedTime(received);
-            if (remaining <= TimeSpan.Zero) return;
-            using var deadline = new CancellationTokenSource(remaining, clock);
-            try { await declaration.Demand(Reply, deadline.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
-            catch (Exception error) { Log?.Invoke($"Clipboard request: {error.Message}"); }
-        }
-
-        async Task Reply(IReadOnlyList<PasteboardItem> flavors, CancellationToken ct)
-        {
-            var remaining = ClipboardReplyWindow - clock.GetElapsedTime(received);
-            if (remaining <= TimeSpan.Zero) throw new OperationCanceledException("Clipboard request expired.");
-            using var deadline = new CancellationTokenSource(remaining, clock);
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
-            byte[] data = await Task.Run(() => Pasteboard.Message(flavors), limit.Token).ConfigureAwait(false);
-            await SendClipboardRecords([data], limit.Token, () =>
-            {
-                if (clock.GetElapsedTime(received) >= ClipboardReplyWindow) throw new OperationCanceledException("Clipboard request expired.");
-                if (answered) throw new InvalidOperationException("Clipboard request already answered.");
-                if (clipboardDeclaration != declaration) throw new OperationCanceledException("Clipboard declaration replaced.");
-                answered = true;
-            }).ConfigureAwait(false);
-        }
-    }
-
-    private async ValueTask SendClipboardRecords(byte[][] records, CancellationToken ct, Action beginWrite)
+    private async ValueTask SendClipboardRecords(byte[][] records, CancellationToken ct)
     {
         EnsureReady();
-        await io.SendBatch("Clipboard", records, ct, finishWrite: true, beginWrite: beginWrite).ConfigureAwait(false);
+        await io.SendBatch("Clipboard", records, ct, finishWrite: true).ConfigureAwait(false);
         foreach (var record in records)
             ClipboardHeader?.Invoke(true, record.AsMemory(0, Math.Min(record.Length, 16)));
     }

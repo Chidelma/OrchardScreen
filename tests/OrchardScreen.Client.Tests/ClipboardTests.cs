@@ -114,13 +114,13 @@ public class ClipboardTests
     private static readonly byte[] Bootstrap = Convert.FromHexString("010001002018000100FF00FF00FF10080000000000000000" +
         "0000000100000000000000000000044F");
 
-    private static async Task<(RfbSession Session, DuplexStream Stream)> Start(Func<RecordLayer, byte[]> server, CancellationToken ct, TimeProvider? clock = null)
+    private static async Task<(RfbSession Session, DuplexStream Stream)> Start(Func<RecordLayer, byte[]> server, CancellationToken ct)
     {
         byte[] wrap = new byte[16], rekey = new byte[36];
         using var peer = new RecordLayer(wrap);
         peer.Install(rekey);
         var stream = new DuplexStream([.. Bootstrap, .. rekey, .. server(peer)]);
-        var session = new RfbSession(new("localhost", "fixture")) { ClipboardClock = clock ?? TimeProvider.System };
+        var session = new RfbSession(new("localhost", "fixture"));
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
         return (session, stream);
     }
@@ -179,42 +179,6 @@ public class ClipboardTests
         Assert.Equal(4, (await fetch).Items.Single().Count);
     }
 
-    [Fact(Timeout = 5000)]
-    public async Task CancellationAfterTheWriteStartsPreservesTheRecordAndSession()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("1400000400010003")), ct);
-        await using var _ = session;
-        using var __ = stream;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        await session.SetAutoPasteboardAsync(true, ct);
-        ClipboardReply? answer = null;
-        await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], (token, _) =>
-        { answer = token; return Task.CompletedTask; }, ct);
-        await session.ReadMessageAsync(ct);
-        Assert.NotNull(answer);
-        stream.Pause = true;
-        var send = answer([], cancel.Token);
-        await stream.Entered.Task.WaitAsync(ct);
-        cancel.Cancel();
-        stream.Resume.SetResult();
-        await send;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => answer([], ct));
-        await session.SetAutoPasteboardAsync(false, ct);
-        using var peer = new RecordLayer(new byte[16]);
-        peer.Install(new byte[36]);
-        var bytes = stream.Sent.ToArray().AsMemory(87);
-        List<byte[]> records = [];
-        while (!bytes.IsEmpty)
-        {
-            int length = Wire.U16(bytes.Span);
-            records.Add(peer.Decrypt(bytes.Span.Slice(2, length)));
-            bytes = bytes[(length + 2)..];
-        }
-        Assert.Equal("1F00000000000000000000040000000C789C63606060000000040001", Convert.ToHexString(records[^2]));
-        Assert.Equal(Messages.AutoPasteboard(false), records[^1]);
-    }
-
     [Theory(Timeout = 5000)]
     [InlineData(12, true)]
     [InlineData(12, false)]
@@ -257,137 +221,6 @@ public class ClipboardTests
     }
 
     [Fact(Timeout = 5000)]
-    public async Task MonitoringOnlyAcceptsOneReplyPerDemandOfTheCurrentDeclaration()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var cmd3 = Convert.FromHexString("1400000400010003");
-        var (session, stream) = await Start(peer => [.. peer.Encrypt(cmd3), .. peer.Encrypt(cmd3), .. peer.Encrypt(cmd3)], ct);
-        await using var _ = session;
-        using var __ = stream;
-        List<ClipboardReply> tokens = [];
-        Task Capture(ClipboardReply token, CancellationToken _) { tokens.Add(token); return Task.CompletedTask; }
-        await session.SetAutoPasteboardAsync(true, ct);
-        await session.ReadMessageAsync(ct); // Another viewer's demand.
-        Assert.Empty(tokens);
-        await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], Capture, ct);
-        await session.ReadMessageAsync(ct);
-        await session.ReadMessageAsync(ct);
-        Assert.Equal(2, tokens.Count);
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tokens[0]([], cancelled.Token));
-        await tokens[0]([], ct);
-        var sent = stream.Sent.Length;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tokens[0]([], ct));
-        Assert.Equal(sent, stream.Sent.Length);
-        await session.PublishClipboardAsync([new(PasteboardTypes.Utf8Text, [1])], true, ct);
-        sent = stream.Sent.Length;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tokens[1]([], ct));
-        Assert.Equal(sent, stream.Sent.Length);
-    }
-
-    [Fact(Timeout = 5000)]
-    public async Task OnlyDemandRepliesPutClipboardDataOnTheWireWithMonitoringEnabled()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("1400000400010003")), ct);
-        await using var _ = session;
-        using var __ = stream;
-        List<ClipboardReply> requests = [];
-        Task Capture(ClipboardReply token, CancellationToken _) { requests.Add(token); return Task.CompletedTask; }
-        await session.SetAutoPasteboardAsync(true, ct);
-        await session.PublishClipboardAsync([new(PasteboardTypes.Utf8Text, [1])], true, ct);
-        await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], Capture, ct);
-        await session.RevokeClipboardAsync(ct);
-        await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], Capture, ct);
-        await session.ReadMessageAsync(ct);
-        await Assert.Single(requests)([new(PasteboardTypes.Png, [7])], ct);
-        await session.PublishClipboardAsync([new(PasteboardTypes.Png, [2])], false, ct);
-
-        using var peer = new RecordLayer(new byte[16]);
-        peer.Install(new byte[36]);
-        var wire = stream.Sent.ToArray().AsMemory(87);
-        bool monitoring = false;
-        List<byte> direct = [], answers = [];
-        while (!wire.IsEmpty)
-        {
-            int length = Wire.U16(wire.Span);
-            var record = peer.Decrypt(wire.Span.Slice(2, length));
-            wire = wire[(length + 2)..];
-            if (record[0] == 0x15) monitoring = record[3] == 1;
-            if (record[0] == 0x1f && record[2] == 0)
-                (monitoring ? answers : direct).Add(Assert.Single(Assert.Single(Decode(record)).Data));
-        }
-        Assert.Equal(new byte[] { 7 }, answers);
-        Assert.Equal(new byte[] { 1, 2 }, direct);
-        Assert.False(monitoring);
-    }
-
-    // Deliver the timer callback independently of the monotonic timestamp, as on a real scheduler.
-    private sealed class ReplyClock : TimeProvider
-    {
-        private long ticks;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref ticks);
-        public void Advance(TimeSpan by) => Interlocked.Add(ref ticks, by.Ticks);
-        public TimeSpan Due { get; private set; }
-        public Action FireTimer { get; private set; } = null!;
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan due, TimeSpan period)
-        {
-            Due = due;
-            FireTimer = () => callback(state);
-            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    [Theory(Timeout = 5000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ExpiredDemandNeverStartsAWrite(bool empty)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var clock = new ReplyClock();
-        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("1400000400010003")), ct, clock);
-        await using var _ = session;
-        using var __ = stream;
-        ClipboardReply? answer = null;
-        await session.SetAutoPasteboardAsync(true, ct);
-        await session.DeclareClipboardAsync([new(PasteboardTypes.Png, [])], (reply, expiry) =>
-        { answer = reply; return Task.CompletedTask; }, ct);
-        stream.Pause = true;
-        var busy = session.SendKeyAsync(1, true, ct).AsTask();
-        await stream.Entered.Task.WaitAsync(ct);
-        await session.ReadMessageAsync(ct);
-        Assert.NotNull(answer);
-        var payload = empty ? Array.Empty<PasteboardItem>() : [new(PasteboardTypes.Png, [1])];
-        var written = stream.Sent.Length;
-        Task retry;
-        try
-        {
-            clock.Advance(TimeSpan.FromSeconds(15));
-            var first = answer(payload, ct);
-            Assert.Equal(TimeSpan.FromSeconds(25), clock.Due);
-            clock.Advance(TimeSpan.FromSeconds(25) - TimeSpan.FromTicks(1));
-            clock.FireTimer();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
-
-            // The timer woke the first wait one tick early. Start the fallback while
-            // the key still owns the writer, then reach the exact deadline. Leave the
-            // second timer undelivered so only the check inside the writer can reject it.
-            retry = answer(payload, ct);
-            Assert.False(retry.IsCompleted);
-            Assert.Equal(written, stream.Sent.Length);
-            clock.Advance(TimeSpan.FromTicks(1));
-        }
-        finally { stream.Resume.SetResult(); }
-        await busy;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => retry);
-        written = stream.Sent.Length;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => answer([], ct));
-        Assert.Equal(written, stream.Sent.Length);
-    }
-
-    [Fact(Timeout = 5000)]
     public async Task ExpiredFormatIsUnsolicitedWhileAbandonedZeroIdDataKeepsItsSlot()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -418,26 +251,6 @@ public class ClipboardTests
         Assert.False(second.IsCompleted);
         await session.ReadMessageAsync(ct);
         Assert.Equal(new byte[] { 2 }, (await second).Items[0][0].Data);
-    }
-
-    [Theory]
-    [InlineData("empty", "nil latency=1001.0ms", false)]
-    [InlineData("empty", "nil latency=1000.0ms", true)]
-    [InlineData("silent", "nil latency=39999.9ms", false)]
-    [InlineData("silent", "nil latency=40000.0ms", true)]
-    public void ProbeRequiresTheControlTiming(string mode, string result, bool expected) =>
-        Assert.Equal(expected, Cli.PromiseProbe.ControlLatencyMatches(mode, result));
-
-    [Fact]
-    public void ProbeRejectsWrongIdMarkerFormatsAndData()
-    {
-        var formats = new ClipboardMessage(1, 37, [[new("probe", []), new(PasteboardTypes.Utf8Text, [])]]);
-        Cli.PromiseProbe.CheckBoard(formats, true, 37, "probe", "test", "probe");
-        Assert.Throws<InvalidDataException>(() => Cli.PromiseProbe.CheckBoard(formats, true, 38));
-        Assert.Throws<InvalidDataException>(() => Cli.PromiseProbe.CheckBoard(formats, true, 37, markerType: "other"));
-        var bytes = formats with { Items = [[new("probe", [1]), new(PasteboardTypes.Utf8Text, "test"u8.ToArray())]] };
-        Assert.Throws<InvalidDataException>(() => Cli.PromiseProbe.CheckBoard(bytes, true, 37));
-        Assert.Throws<InvalidDataException>(() => Cli.PromiseProbe.CheckBoard(bytes with { Flags = 0 }, false, 37, "probe", "test"));
     }
 
     [Fact(Timeout = 5000)]

@@ -285,7 +285,6 @@ public class LiveSafetyTests
     [InlineData("input")]
     [InlineData("pointer-map", "1,1")]
     [InlineData("drop")]
-    [InlineData("promise")]
     [InlineData("relay")]
     public async Task LiveCommandsRejectMissingAndEmptyEnvironmentPasswordsBeforeNetwork(string command, params string[] positional)
     {

@@ -164,14 +164,12 @@ internal static class Program
             CustomParser = Parse(s => s is "0x05" or "0x10" ? s : throw new ArgumentException("Expected --pointer 0x05 or 0x10.")) };
         var drop = new Command("drop", "Probe dropping local files or directories onto this Mac.")
             { host, paths, dropAt, enterAt, pointer };
-        var promise = new Command("promise", "Probe promised pasteboard data on this Mac.")
-            { host };
-        foreach (var cmd in new[] { frame, challenge, watch, media, retry, resize, input, pointerMap, drop, promise })
+        foreach (var cmd in new[] { frame, challenge, watch, media, retry, resize, input, pointerMap, drop })
         {
             cmd.Add(user);
             cmd.Add(port);
             cmd.Add(size);
-            if (cmd != promise) cmd.Add(trace);
+            cmd.Add(trace);
             cmd.Add(rgb565);
         }
 
@@ -180,7 +178,7 @@ internal static class Program
             var cmd = r.CommandResult.Command;
             string? password = cmd == frame || cmd == challenge ? null : RequireEnvironmentPassword();
             string address = r.GetRequiredValue(host);
-            if (cmd == input || cmd == pointerMap || cmd == drop || cmd == promise) LiveSafety.RequireLocalMac(address);
+            if (cmd == input || cmd == pointerMap || cmd == drop) LiveSafety.RequireLocalMac(address);
             var initial = r.GetValue(size) ?? new Messages.Mode(1920, 1080, 1920, 1080);
             var connection = new ConnectionOptions(address, r.GetRequiredValue(user), r.GetValue(port), initial.LogicalWidth, initial.LogicalHeight,
                 r.GetValue(trace), r.GetValue(rgb565) ? PixelDepth.Bits16 : PixelDepth.Bits32,
@@ -193,7 +191,6 @@ internal static class Program
             session.Log += Console.Error.WriteLine;
             try
             {
-                if (cmd == promise) { await new PromiseProbe(session).Run(password!, ct); return 0; }
                 await session.ConnectAsync(cmd == frame ? Password : _ => ValueTask.FromResult(password), ct);
                 return run == null ? 0 : await run(session);
             }
@@ -223,10 +220,9 @@ internal static class Program
             var enter = r.GetValue(enterAt) ?? (Math.Max(0, point.X - 200), point.Y);
             return new DropProbe(r.GetRequiredValue(paths), enter, point, r.GetValue(pointer) == "0x10").Run(s, ct);
         }));
-        promise.SetAction((r, ct) => Session(r, ct));
 
         return new RootCommand("OrchardScreen session probes and capture analysis.")
-            { frame, challenge, watch, media, retry, resize, input, pointerMap, drop, promise, RelayCommand(user), DepacketizeCommand(), Metrics() };
+            { frame, challenge, watch, media, retry, resize, input, pointerMap, drop, RelayCommand(user), DepacketizeCommand(), Metrics() };
     }
 
     private static async Task<int> Done(Task action) { await action; return 0; }
