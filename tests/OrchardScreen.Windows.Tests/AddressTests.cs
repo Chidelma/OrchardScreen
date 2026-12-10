@@ -20,7 +20,7 @@ public class AddressTests
     [Fact]
     public void FindsTheNewestSavedLoginForANearbyMacByNameOrAddress()
     {
-        var mac = new NearbyMac("Studio Mac", "Studio.local", 5900, [System.Net.IPAddress.Parse("192.168.1.20")]);
+        var mac = new NearbyMac("Studio Mac", "Studio.local", 5900, new[] { System.Net.IPAddress.Parse("192.168.1.20") });
         var byName = new SavedHost("studio.local.", 5900, "alice", DateTimeOffset.UnixEpoch);
         var byAddress = new SavedHost("192.168.1.20", 5900, "bob", DateTimeOffset.UnixEpoch.AddDays(1));
         var otherPort = byAddress with { Port = 5901, LastConnected = DateTimeOffset.UnixEpoch.AddDays(2) };
