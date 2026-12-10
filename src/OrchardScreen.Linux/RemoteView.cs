@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using OrchardScreen.Client;
@@ -72,6 +73,14 @@ internal sealed class RemoteView : Control
     /// <summary>A viewer shortcut (Ctrl+Alt+Shift with F, M, G or P) that stays on this PC.</summary>
     public event Action<LocalCommand>? LocalCommand;
 
+    // File copy: dropped files and folders go to where they land on the Mac, through the shared upload queue.
+    private DropDrag? drop;
+    private FileTransfers? transfers;
+    private int dragGeneration;
+    public event Action<FileTransferState?>? TransferChanged;
+    public event Action<FileTransferResult>? TransferCompleted;
+    public event Action? DropRefused;
+
     public RemoteView()
     {
         Focusable = true;
@@ -87,12 +96,22 @@ internal sealed class RemoteView : Control
             modifierTimer.Stop();
             if (restart) modifierTimer.Start();
         };
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragEnterEvent, OnDragEnter);
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DragLeaveEvent, (_, _) => { dragGeneration++; drop?.Leave(); });
+        AddHandler(DragDrop.DropEvent, OnDrop);
     }
 
     public void Attach(RfbSession next)
     {
         session = next;
         sender = new InputSender(next, () => Region);
+        var copies = new FileTransfers(next);
+        transfers = copies;
+        copies.StateChanged += state => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
+        copies.Completed += result => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferCompleted?.Invoke(result); });
+        drop = new DropDrag(next, sender.Queue, copies);
         void Frame(FrameUpdate update) => Copy(update);
         void CursorShape(CursorShape shape) => Dispatcher.UIThread.Post(() => { if (session == next) SetCursor(shape); });
         void Layout(DisplayLayout layout) => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -116,6 +135,10 @@ internal sealed class RemoteView : Control
     {
         detachEvents?.Invoke();
         detachEvents = null;
+        drop?.Detach();
+        drop = null;
+        // Queued and running copies end as Disconnected; their card closes with the final state.
+        transfers?.Detach();
         EndVideo(null);
         ReleaseInput();
         modifierTimer.Stop();
@@ -461,6 +484,50 @@ internal sealed class RemoteView : Control
     }
 
     private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down));
+
+    public void CancelTransfers() => transfers?.Cancel();
+
+    private void OnDragEnter(object? source, DragEventArgs e)
+    {
+        dragGeneration++;
+        e.DragEffects = DragDropEffects.None;
+        if (drop is null || e.DataTransfer.TryGetFiles() is not { Length: > 0 } items) return;
+        if (session?.CanReceiveFiles != true)
+        {
+            DropRefused?.Invoke();
+            return;
+        }
+        // Only files on this computer can be read; items from a remote or virtual location have no path.
+        var paths = items.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
+        if (paths.Length == 0 || !drop.Enter(paths)) return;
+        DragAt(e);
+    }
+
+    private void OnDragOver(object? source, DragEventArgs e)
+    {
+        e.DragEffects = DragDropEffects.None;
+        if (drop is { Accepting: true }) DragAt(e);
+    }
+
+    private void DragAt(DragEventArgs e)
+    {
+        var position = e.GetPosition(this);
+        var view = View();
+        bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
+        e.DragEffects = inside ? DragDropEffects.Copy : DragDropEffects.None;
+        drop!.Over(inside, x, y, view.Region);
+    }
+
+    private void OnDrop(object? source, DragEventArgs e)
+    {
+        dragGeneration++;
+        if (drop is null) return;
+        var position = e.GetPosition(this);
+        var view = View();
+        bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
+        e.DragEffects = inside && drop.Accepting ? DragDropEffects.Copy : DragDropEffects.None;
+        drop.Drop(inside, x, y, view.Region);
+    }
 
     /// <summary>The Mac draws no pointer into the framebuffer; it sends the pointer image with straight alpha.</summary>
     private void SetCursor(CursorShape shape)

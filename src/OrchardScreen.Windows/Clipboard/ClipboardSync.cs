@@ -9,7 +9,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
     private readonly Action<string> notice;
     private ClipboardState state = null!;
     private WindowsClipboard windows = null!;
-    private Binding? binding;
+    private ClipboardBinding? binding;
     private SuspendNotification? power;
     private readonly ClipboardPreference preference;
 
@@ -61,7 +61,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
     public async void Attach(RfbSession session)
     {
         Detach();
-        var owner = new Binding(session);
+        var owner = new ClipboardBinding(session);
         Volatile.Write(ref binding, owner);
         owner.Changed = () => Post(() => { if (Volatile.Read(ref binding) == owner) state.MacChanged(); });
         session.ClipboardChanged += owner.Changed;
@@ -114,57 +114,5 @@ internal sealed class ClipboardSync : IAsyncDisposable
         Detach();
         try { await thread.Invoke(() => power?.Dispose()).ConfigureAwait(false); }
         finally { await thread.Stop().ConfigureAwait(false); }
-    }
-
-    private sealed class Binding(RfbSession session) : IMacClipboard
-    {
-        internal RfbSession Session => session;
-        internal Action? Changed;
-        internal readonly CancellationTokenSource Disconnected = new();
-        public Task Monitor(bool enabled, CancellationToken ct) => session.SetAutoPasteboardAsync(enabled, ct).AsTask();
-        public Task<ClipboardMessage> Fetch(bool formats, CancellationToken ct) => formats ?
-            session.RequestClipboardFormatsAsync(ct) : session.RequestClipboardDataAsync(ct);
-        public Task Declare(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct) => session.DeclareClipboardAsync(formats, demand, ct).AsTask();
-        public Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct) => session.PublishClipboardAsync(flavors, resumeMonitoring, ct).AsTask();
-        public Task Revoke(CancellationToken ct) => session.RevokeClipboardAsync(ct).AsTask();
-    }
-}
-
-// Owned by the UI. Revoking this token also stops publications already queued on the STA.
-internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu)
-{
-    private CancellationTokenSource? permit = enabled ? new() : null;
-    internal bool Enabled { get; private set; } = enabled;
-    internal CancellationToken Token => permit?.Token ?? new CancellationToken(true);
-
-    internal void StopPublishing()
-    {
-        permit?.Cancel();
-        permit?.Dispose();
-        permit = null;
-    }
-
-    internal void EnableFailed(CancellationToken token)
-    {
-        if (token != Token) return;
-        StopPublishing();
-        updateMenu(Enabled = false);
-    }
-
-    internal async Task SetAsync(bool value, Func<CancellationToken, Task> enable, Func<Task> settle)
-    {
-        if (Enabled == value) return;
-        if (!value)
-        {
-            StopPublishing();
-            updateMenu(Enabled = false);
-            await settle();
-            return;
-        }
-        permit = new();
-        var token = Token;
-        try { await enable(token); }
-        catch { EnableFailed(token); throw; }
-        if (token == Token) updateMenu(Enabled = true);
     }
 }

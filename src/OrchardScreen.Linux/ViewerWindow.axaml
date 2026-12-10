@@ -6,6 +6,18 @@
         WindowStartupLocation="CenterScreen">
   <Grid>
     <local:RemoteView x:Name="Remote" />
+    <Border x:Name="TransferCard" IsVisible="False" Width="340" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+            Margin="0,0,24,24" Padding="16,12" CornerRadius="8" BorderThickness="1"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+            Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="4">
+        <TextBlock x:Name="TransferTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="TransferDetail" Grid.Row="1" FontSize="12" TextTrimming="CharacterEllipsis"
+                   Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+        <ProgressBar x:Name="TransferProgress" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,6,0,0" IsIndeterminate="True" />
+        <Button Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center" Content="Cancel" Click="OnCancelTransfer" />
+      </Grid>
+    </Border>
     <Border x:Name="Notice" IsVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16" MaxWidth="560"
             Padding="16,10" CornerRadius="8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
       <TextBlock x:Name="NoticeText" TextWrapping="Wrap" />

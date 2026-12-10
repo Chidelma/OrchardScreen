@@ -136,8 +136,8 @@ public sealed partial class ViewerWindow : Window
         // A copy that finishes within the delay never shows the card.
         transferTimer = Timer(350, () => TransferCard.Visibility = Visibility.Visible);
         Remote.TransferChanged += ShowTransfer;
-        Remote.TransferCompleted += result => { if (DescribeTransfer(result) is { } text) ShowNotice(text, seconds: 5); };
-        Remote.DropRefused += () => ShowNotice("This Mac doesn't accept files copied from another computer.", seconds: 4);
+        Remote.TransferCompleted += result => { if (TransferText.Describe(result) is { } text) ShowNotice(text, seconds: 5); };
+        Remote.DropRefused += () => ShowNotice(TransferText.Refused, seconds: 4);
         Remote.GotFocus += (_, _) => SetKeyboardReleased(false);
         Closed += async (_, _) =>
         {
@@ -635,58 +635,12 @@ public sealed partial class ViewerWindow : Window
             return;
         }
         if (TransferCard.Visibility == Visibility.Collapsed && !transferTimer.IsRunning) transferTimer.Start();
-        TransferTitle.Text = state.ItemCount == 1 ? $"Copying “{state.BatchName}” to the Mac" : $"Copying {state.ItemCount} items to the Mac";
-        var detail = new List<string>();
-        if (state.TotalBytes is not { } total) detail.Add("Preparing…");
-        else
-        {
-            detail.Add($"{Size(state.BytesSent)} of {Size(total)}");
-            if (state.ItemCount > 1) detail.Add($"item {state.ItemIndex} of {state.ItemCount}");
-        }
-        if (state.QueuedCount > 0) detail.Add($"{state.QueuedCount} more waiting");
-        TransferDetail.Text = string.Join(" · ", detail);
-        TransferProgress.IsIndeterminate = state.TotalBytes is not > 0;
-        // The Mac confirms only after the last byte, so the bar waits just short of full until then.
-        if (state.TotalBytes is > 0 and var bytes) TransferProgress.Value = Math.Min(99, 100.0 * state.BytesSent / bytes);
+        TransferTitle.Text = TransferText.Title(state);
+        TransferDetail.Text = TransferText.Detail(state);
+        var percent = TransferText.Percent(state);
+        TransferProgress.IsIndeterminate = percent is null;
+        if (percent is { } done) TransferProgress.Value = done;
     }
 
     private void OnCancelTransfer(object sender, RoutedEventArgs e) => Remote.CancelTransfers();
-
-    private static string? DescribeTransfer(FileTransferResult result)
-    {
-        var items = result.Items;
-        switch (result.Outcome)
-        {
-            case FileTransferOutcome.Success:
-                if (items.Count != 1) return $"Copied {items.Count} items to the Mac.";
-                string final = items[0].Result.FinalName is { Length: > 0 } name ? name : items[0].Name;
-                return final == items[0].Name ? $"Copied “{final}” to the Mac." : $"Copied “{items[0].Name}” to the Mac as “{final}”.";
-            case FileTransferOutcome.PartialFailure:
-                var failed = items.First(i => i.Result.Status != UploadStatus.Success);
-                int copied = items.Count(i => i.Result.Status == UploadStatus.Success);
-                string reason = Reason(failed.Result);
-                return items.Count == 1 ? $"Couldn't copy “{failed.Name}” to the Mac{reason}."
-                    : $"Copied {copied} of {items.Count} items. Couldn't copy “{failed.Name}”{reason}.";
-            case FileTransferOutcome.Cancelled: return "Copying to the Mac was cancelled.";
-            case FileTransferOutcome.NotAccepted: return "Nothing on the Mac accepted the files. Drop them on a Finder window or the desktop.";
-            default: return null; // The ended overlay already explains a disconnect.
-        }
-    }
-
-    private static string Reason(UploadResult result) => result.Status switch
-    {
-        UploadStatus.MacError => $" (Mac error {result.MacError})",
-        UploadStatus.LocalError => " because it couldn't be read on this PC",
-        UploadStatus.TimedOut => " because the Mac stopped responding",
-        _ => "",
-    };
-
-    private static string Size(long bytes)
-    {
-        string[] units = ["bytes", "KB", "MB", "GB", "TB"];
-        double value = bytes;
-        int unit = 0;
-        while (value >= 1000 && unit < units.Length - 1) { value /= 1000; unit++; }
-        return unit == 0 ? $"{bytes} bytes" : $"{value.ToString(value < 10 ? "0.0" : "0", System.Globalization.CultureInfo.CurrentCulture)} {units[unit]}";
-    }
 }
