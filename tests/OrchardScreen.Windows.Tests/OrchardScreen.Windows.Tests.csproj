@@ -17,6 +17,8 @@
     <ProjectReference Include="../../src/OrchardScreen.Windows/OrchardScreen.Windows.csproj" />
     <Compile Include="../OrchardScreen.Client.Tests/SrtpSender.cs" Link="Fixtures/SrtpSender.cs" />
     <Using Include="Xunit" />
+    <Using Include="OrchardScreen.Viewer" />
+    <Using Include="OrchardScreen.Viewer.Hosts" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data/eld-stereo.bin" />

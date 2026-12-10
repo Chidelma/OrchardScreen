@@ -3,6 +3,8 @@
     <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
     <InternalsVisibleTo Include="orchardscreen-cli" />
     <InternalsVisibleTo Include="OrchardScreen" />
+    <InternalsVisibleTo Include="orchardscreen" />
+    <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
     <InternalsVisibleTo Include="OrchardScreen.Viewer.Tests" />
   </ItemGroup>

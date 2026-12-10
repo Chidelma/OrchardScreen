@@ -25,6 +25,10 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
   </ItemGroup>
   <ItemGroup>
+    <Using Include="OrchardScreen.Viewer" />
+    <Using Include="OrchardScreen.Viewer.Hosts" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
     <ProjectReference Include="..\OrchardScreen.Client\OrchardScreen.Client.csproj" />
     <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />

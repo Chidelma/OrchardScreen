@@ -3,6 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:OrchardScreen.Windows"
     xmlns:discovery="using:OrchardScreen.Client.Discovery"
+    xmlns:hosts="using:OrchardScreen.Viewer.Hosts"
     Title="OrchardScreen">
   <Window.SystemBackdrop>
     <MicaBackdrop />
@@ -55,7 +56,7 @@
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="local:SavedHost">
+              <DataTemplate x:DataType="hosts:SavedHost">
                 <Grid>
                   <Grid.ContextFlyout>
                     <MenuFlyout Opening="OnRecentMenuOpening">

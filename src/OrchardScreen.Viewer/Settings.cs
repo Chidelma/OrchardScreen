@@ -4,7 +4,9 @@ using OrchardScreen.Client;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
 
-namespace OrchardScreen.Windows;
+using OrchardScreen.Viewer.Hosts;
+
+namespace OrchardScreen.Viewer;
 
 public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x, MacMainDisplay }
 
@@ -45,7 +47,7 @@ public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Position
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
 internal sealed partial class SettingsJson : JsonSerializerContext;
 
-/// <summary>%LOCALAPPDATA%\OrchardScreen\settings.json.</summary>
+/// <summary>settings.json in the local app data folder (%LOCALAPPDATA%\OrchardScreen on Windows, ~/.local/share/OrchardScreen on Linux).</summary>
 public static class SettingsStore
 {
     internal static readonly string Folder = System.IO.Path.Combine(

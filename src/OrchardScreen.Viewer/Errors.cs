@@ -1,9 +1,10 @@
 using System.Net.Sockets;
 using System.Security.Authentication;
+using OrchardScreen.Viewer.Hosts;
 
-namespace OrchardScreen.Windows;
+namespace OrchardScreen.Viewer;
 
-/// <summary>Connection failures in the user's terms. System messages are localized by Windows,
+/// <summary>Connection failures in the user's terms. System messages are localized by the operating system,
 /// so they are never spliced into these sentences.</summary>
 internal static class Errors
 {
