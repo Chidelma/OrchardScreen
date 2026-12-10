@@ -27,13 +27,13 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or sof
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
 2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), extract it, and run `OrchardScreen.exe`.
-3. Connect by IP, `.local` hostname, or Tailscale name using your macOS login name and password (saved in Windows Credential Manager).
+3. Pick your Mac under **Nearby**, or connect by IP, `.local` hostname, or Tailscale name, using your macOS login name and password (saved in Windows Credential Manager).
 
 | Requirement | Details |
 |---|---|
 | Windows | Windows 10 2004+ or Windows 11, x64. NVIDIA GPUs use NVDEC; AMD/Intel decode in software |
 | Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
-| Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB |
+| Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB. **Nearby** uses multicast DNS (UDP 5353) on the local network |
 
 Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
 

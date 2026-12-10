@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
+using OrchardScreen.Client.Discovery;
 using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Sessions;
 using Windows.ApplicationModel.DataTransfer;
@@ -23,6 +24,8 @@ public sealed partial class LauncherWindow : Window
     private bool savedPasswordShown, filling, focusFirstRecent;
     private SavedHost? menuHost;
     private LauncherForm form;
+    private NearbyMacBrowser? nearby;
+    private CancellationTokenSource? nearbyStop;
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
@@ -39,7 +42,73 @@ public sealed partial class LauncherWindow : Window
         ShowRecent();
         ShowStarPrompt();
         Activated += FocusFirstStep;
-        Closed += async (_, _) => await connection.DisposeAsync();
+        StartNearby();
+        AppWindow.Changed += (_, args) =>
+        {
+            if (!args.DidVisibilityChange) return;
+            if (AppWindow.IsVisible) StartNearby();
+            else StopNearby();
+        };
+        Closed += async (_, _) =>
+        {
+            StopNearby();
+            nearby?.Dispose();
+            await connection.DisposeAsync();
+        };
+    }
+
+    // Searching only while the launcher shows keeps a long session from querying the network for hours.
+    private async void StartNearby()
+    {
+        if (nearbyStop is not null) return;
+        try
+        {
+            if (nearby is null)
+            {
+                nearby = new NearbyMacBrowser();
+                nearby.Changed += _ => DispatcherQueue.TryEnqueue(ShowNearby);
+            }
+            nearbyStop = new();
+            await nearby.RunAsync(nearbyStop.Token);
+        }
+        // Without a usable network the launcher still works by address.
+        catch (Exception error) when (error is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException) { }
+    }
+
+    private void StopNearby()
+    {
+        nearbyStop?.Cancel();
+        nearbyStop?.Dispose();
+        nearbyStop = null;
+    }
+
+    private void ShowNearby()
+    {
+        var macs = nearby?.Macs ?? [];
+        NearbyList.ItemsSource = macs;
+        NearbySection.Visibility = macs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>A Mac with a saved login connects like its Recent card; another one fills the form with its address.</summary>
+    private void OnNearbyClick(object sender, RoutedEventArgs e)
+    {
+        if (connection.IsConnecting) return;
+        var mac = (NearbyMac)((FrameworkElement)sender).DataContext;
+        if (HostStore.FindSaved(Recent, mac) is { } saved)
+        {
+            if (((App)Application.Current).ActivateViewer(saved)) return;
+            Fill(saved);
+            if (PasswordBox.Password.Length > 0) OnConnect(sender, e);
+            else PasswordBox.Focus(FocusState.Programmatic);
+            return;
+        }
+        ClearForm();
+        filling = true;
+        AddressBox.Text = mac.Address;
+        filling = false;
+        form = new(null, false, mac.Name);
+        UpdateFormHeader();
+        UserBox.Focus(FocusState.Programmatic);
     }
 
     private List<SavedHost> Recent => RecentList.ItemsSource as List<SavedHost> ?? [];
@@ -256,8 +325,8 @@ public sealed partial class LauncherWindow : Window
     private void UpdateFormHeader()
     {
         FormHeader.Text = form.Header;
-        ClearFormButton.Visibility = form.Host is null ? Visibility.Collapsed : Visibility.Visible;
-        FormHeaderRow.Visibility = form.Host is null && Recent.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ClearFormButton.Visibility = form.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
+        FormHeaderRow.Visibility = form.IsEmpty && Recent.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // A saved password belongs to one account on one Mac; don't send it anywhere else.
@@ -409,7 +478,8 @@ public sealed partial class LauncherWindow : Window
         if (busy) ConnectingText.Text = $"Connecting to {name}…";
         Connecting.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled =
-            ConnectButton.IsEnabled = ClearFormButton.IsEnabled = RecentList.IsEnabled = SettingsButton.IsEnabled = !busy;
+            ConnectButton.IsEnabled = ClearFormButton.IsEnabled = RecentList.IsEnabled = NearbyList.IsEnabled =
+            SettingsButton.IsEnabled = !busy;
         if (busy) CancelButton.Focus(FocusState.Programmatic);
     }
 }

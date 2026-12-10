@@ -15,6 +15,20 @@ public class AddressTests
         Assert.Equal((host, port), (parsedHost, parsedPort));
     }
 
+    [Fact]
+    public void FindsTheNewestSavedLoginForANearbyMacByNameOrAddress()
+    {
+        var mac = new NearbyMac("Studio Mac", "Studio.local", 5900, [System.Net.IPAddress.Parse("192.168.1.20")]);
+        var byName = new SavedHost("studio.local.", 5900, "alice", DateTimeOffset.UnixEpoch);
+        var byAddress = new SavedHost("192.168.1.20", 5900, "bob", DateTimeOffset.UnixEpoch.AddDays(1));
+        var otherPort = byAddress with { Port = 5901, LastConnected = DateTimeOffset.UnixEpoch.AddDays(2) };
+        var otherMac = byAddress with { Host = "192.168.1.21", LastConnected = DateTimeOffset.UnixEpoch.AddDays(3) };
+
+        Assert.Equal(byAddress, HostStore.FindSaved([byName, byAddress, otherPort, otherMac], mac));
+        Assert.Equal(byName, HostStore.FindSaved([byName, otherPort, otherMac], mac));
+        Assert.Null(HostStore.FindSaved([otherPort, otherMac], mac));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("vnc://")]

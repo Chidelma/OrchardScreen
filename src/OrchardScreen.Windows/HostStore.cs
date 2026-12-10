@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OrchardScreen.Client.Discovery;
 
 namespace OrchardScreen.Windows;
 
@@ -32,6 +33,15 @@ public static class HostStore
 
     public static void Remember(SavedHost host) =>
         Save([host, .. Load().Where(h => h.Key != host.Key)]);
+
+    /// <summary>The most recent saved login for a Mac found nearby, matched by its host name or any of its
+    /// addresses, since the user may have typed either.</summary>
+    public static SavedHost? FindSaved(IEnumerable<SavedHost> saved, NearbyMac mac) =>
+        saved.Where(h => h.Port == mac.Port && Names(mac).Contains(h.Host.TrimEnd('.'), StringComparer.OrdinalIgnoreCase))
+            .MaxBy(h => h.LastConnected);
+
+    private static IEnumerable<string> Names(NearbyMac mac) =>
+        [mac.HostName.TrimEnd('.'), .. mac.Addresses.Select(a => a.ToString())];
 
     public static void Forget(SavedHost host) => Save([.. Load().Where(h => h.Key != host.Key)]);
 

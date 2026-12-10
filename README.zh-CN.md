@@ -27,13 +27,13 @@
 
 1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
 2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases) 下载 `OrchardScreen-v<version>-win-x64.zip`，解压后运行 `OrchardScreen.exe`。
-3. 输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
+3. 在 **Nearby**（附近）中选择你的 Mac，或输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
 
 | 要求 | 说明 |
 |---|---|
 | Windows | Windows 10 2004+ 或 Windows 11，x64。NVIDIA 显卡使用 NVDEC 硬解，AMD/Intel 显卡走 CPU 软解 |
 | Mac | 开启「屏幕共享」。高性能模式需 Apple Silicon + macOS 14+；旧设备或旧系统自动回退到标准 RFB |
-| 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB |
+| 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB。**Nearby** 使用局域网内的多播 DNS（UDP 5353） |
 
 当前预览版未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
 

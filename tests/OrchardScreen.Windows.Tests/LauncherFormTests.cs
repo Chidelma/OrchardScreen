@@ -21,6 +21,17 @@ public class LauncherFormTests
     }
 
     [Fact]
+    public void ANearbyMacWithoutACardNamesItInTheHeaderAndReplacesNothing()
+    {
+        var form = new LauncherForm(null, Editing: false, NearbyName: "Studio Mac");
+        Assert.False(form.IsEmpty);
+        Assert.Equal("Sign in to Studio Mac", form.Header);
+        Assert.Null(form.Submit(Original, rememberPassword: true).ReplacedHost);
+        Assert.True(default(LauncherForm).IsEmpty);
+        Assert.Equal("New connection", default(LauncherForm).Header);
+    }
+
+    [Fact]
     public void EditingReplacesOnlyTheOriginalCardWhenItsKeyChanges()
     {
         var form = new LauncherForm(Original, Editing: true);
