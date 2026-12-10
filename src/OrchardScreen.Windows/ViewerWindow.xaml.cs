@@ -175,7 +175,7 @@ public sealed partial class ViewerWindow : Window
         {
             DetachDisplay();
             clipboard.Detach();
-            Remote.Detach();
+            return Remote.Detach();
         };
         // The final row is written after the session has ended, so its errors are not tied to the current session.
         scope.Metrics = settings.SaveMetrics ? new MetricsRecorder(session, SettingsStore.MetricsDirectory,

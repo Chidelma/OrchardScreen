@@ -204,9 +204,13 @@ public sealed partial class RemoteView : UserControl
         UpdateView();
     }
 
-    public void Detach()
+    // An earlier detach, such as on Unloaded, owns the drain that a later close waits for.
+    private Task inputWritten = Task.CompletedTask;
+
+    /// <summary>The task completes once the input queued before detaching is written.</summary>
+    public Task Detach()
     {
-        if (session is not { } previous) return;
+        if (session is not { } previous) return inputWritten;
         StopDesktopPointer();
         cursorShape = null;
         cursorImage.Source = null;
@@ -217,32 +221,37 @@ public sealed partial class RemoteView : UserControl
         metrics = null;
         using var oldRenderer = renderer;
         renderer = null;
-        using var oldSender = sender;
-        // The drag's cancel and button release must reach the sender before it closes.
-        drop?.Detach();
-        drop = null;
-        transfers?.Detach();
-        transfers = null;
-        TransferChanged?.Invoke(null);
-
-        previous.CursorChanged -= cursorHandler;
-        cursorHandler = null;
+        var oldSender = sender;
         try
         {
-            keyboard?.Dispose();
-            keyboard = null;
-            Blur(); // The sender still accepts key and button releases here.
+            // The drag's cancel and button release must reach the sender before it closes.
+            drop?.Detach();
+            drop = null;
+            transfers?.Detach();
+            transfers = null;
+            TransferChanged?.Invoke(null);
+
+            previous.CursorChanged -= cursorHandler;
+            cursorHandler = null;
+            try
+            {
+                keyboard?.Dispose();
+                keyboard = null;
+                Blur(); // The sender still accepts key and button releases here.
+            }
+            finally
+            {
+                sender = null;
+                if (oldRenderer is not null) SetSwapChain(0);
+            }
+            renderError.Visibility = Visibility.Collapsed;
+            remoteCursor = null;
+            showingRemote = false;
+            picture.SetCursor(null);
+            UpdateView();
         }
-        finally
-        {
-            sender = null;
-            if (oldRenderer is not null) SetSwapChain(0);
-        }
-        renderError.Visibility = Visibility.Collapsed;
-        remoteCursor = null;
-        showingRemote = false;
-        picture.SetCursor(null);
-        UpdateView();
+        finally { inputWritten = oldSender?.Close() ?? Task.CompletedTask; }
+        return inputWritten;
     }
 
     private unsafe void SetSwapChain(nint chain)

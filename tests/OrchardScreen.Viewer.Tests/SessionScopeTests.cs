@@ -48,7 +48,11 @@ public class SessionScopeTests
         var audio = new FinishingAudio(scope.Metrics);
         scope.Audio = audio;
         bool detachedBeforeStop = false;
-        scope.Detach = () => detachedBeforeStop = !audio.Stopped;
+        scope.Detach = () =>
+        {
+            detachedBeforeStop = !audio.Stopped;
+            return Task.CompletedTask;
+        };
         var readerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var readerStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseReader = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -108,6 +112,37 @@ public class SessionScopeTests
         fallback.Cancel();
         Assert.True(closed);
         Assert.True(dir.ReadOne().Complete);
+    }
+
+    [Fact]
+    public async Task QueuedInputIsWrittenBeforeTheConnectionIsReleased()
+    {
+        var session = new RfbSession(new("host", "user"));
+        await using var connection = new ViewerConnection(session);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Scope!.Detach = () => written.Task;
+        var closing = connection.EndSession();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        bool heldOpen = !closing.IsCompleted && !Disposed(session);
+        written.SetResult();
+        await closing;
+        Assert.True(heldOpen);
+        Assert.True(Disposed(session));
+    }
+
+    [Fact]
+    public async Task InputBlockedOnTheSocketDoesNotHoldTheClose()
+    {
+        var session = new RfbSession(new("host", "user"));
+        await using var connection = new ViewerConnection(session);
+        // Like an input write queued behind a message the Mac never reads: it ends only when the socket closes.
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Scope!.Detach = () => written.Task;
+        var closing = connection.EndSession();
+        bool closed = await Task.WhenAny(closing, Task.Delay(SessionScope.InputDrain * 5, TestContext.Current.CancellationToken)) == closing;
+        written.TrySetResult();
+        Assert.True(closed);
+        Assert.True(Disposed(session));
     }
 
     [Fact]
