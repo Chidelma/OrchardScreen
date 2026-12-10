@@ -45,7 +45,7 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 | `Ctrl+Alt+Shift+M` | Session menu (scaling, clipboard sync, modifier keys) |
 | `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
 | `Ctrl+Alt+Shift+P` | Move the pointer across all Mac displays, not only the one in the window (several displays, HEVC video; the Windows pointer stays at the window's center). Press again, release the keyboard, or switch windows to get the Windows pointer back |
-| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Not available with **Mac's main display** |
+| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling); the old picture morphs into the new one. Needs High-Performance mode: when the Mac refuses it, the item is greyed out and the picture keeps the Mac's own shape. Not available with **Mac's main display** |
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 

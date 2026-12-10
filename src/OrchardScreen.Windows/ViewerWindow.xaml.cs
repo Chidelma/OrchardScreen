@@ -39,6 +39,9 @@ public sealed partial class ViewerWindow : Window
 {
     private readonly SavedHost host;
     private readonly DispatcherQueueTimer revealTimer, hideTimer, noticeTimer, resizeTimer, transferTimer;
+    private const string MatchText = "Match window", MatchRefusedText = "Match window (needs High-Performance mode)";
+    private const string MatchRefusedNotice =
+        "This Mac didn't allow High-Performance mode, so Match window can't change its screen size. The picture keeps the Mac's own shape.";
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
     private WindowResolution resolution;
@@ -187,6 +190,7 @@ public sealed partial class ViewerWindow : Window
             })) : null;
         Remote.Attach(session, scope.Metrics);
         MatchItem.Visibility = settings.AllowDisplayResize ? Visibility.Visible : Visibility.Collapsed;
+        (MatchItem.IsEnabled, MatchItem.Text) = (true, MatchText);
         if (!settings.AllowDisplayResize) MatchItem.IsChecked = false;
         AttachDisplay(session, desktop, fitFirstLayout: !settings.AllowDisplayResize);
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics,
@@ -213,7 +217,7 @@ public sealed partial class ViewerWindow : Window
     {
         resizeTimer.Stop();
         resolution.Desired = null;
-        if (!placingWindow && MatchItem.IsChecked && displaySession is not null)
+        if (!placingWindow && Matching && displaySession is not null)
         {
             resizeTimer.Start();
             Remote.ExpectResize();
@@ -262,6 +266,7 @@ public sealed partial class ViewerWindow : Window
             if (observed is not null) observed.StateChanged -= StateChanged;
             observed = media;
             media.StateChanged += StateChanged;
+            ShowMatchAvailability(media);
             Reconfirm();
         });
         session.LayoutChanged += LayoutChanged;
@@ -278,6 +283,23 @@ public sealed partial class ViewerWindow : Window
         ScheduleResize();
     }
 
+    /// <summary>Without High-Performance mode the Mac keeps its own screen and ignores display sizes, so Match
+    /// window is greyed out for the session. A later media retry that the Mac accepts turns it back on.</summary>
+    private void ShowMatchAvailability(MediaSession media)
+    {
+        bool refused = media is { State: MediaState.Unavailable, EndReason: MediaEndReason.NoPorts };
+        if (refused != MatchItem.IsEnabled) return;
+        (MatchItem.IsEnabled, MatchItem.Text) = (!refused, refused ? MatchRefusedText : MatchText);
+        if (!refused) ScheduleResize();
+        else
+        {
+            resizeTimer.Stop();
+            if (MatchItem.IsChecked) ShowNotice(MatchRefusedNotice, seconds: 8);
+        }
+    }
+
+    private bool Matching => MatchItem.IsChecked && MatchItem.IsEnabled;
+
     private void DetachDisplay()
     {
         resizeTimer.Stop();
@@ -290,7 +312,7 @@ public sealed partial class ViewerWindow : Window
 
     private async void SendResize()
     {
-        if (!MatchItem.IsChecked || displaySession is not { } session) return;
+        if (!Matching || displaySession is not { } session) return;
         if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
         Remote.ExpectResize();
         try
