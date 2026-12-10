@@ -427,6 +427,7 @@ public sealed partial class RfbSession
         ushort command = Wire.U16(body, 2);
         MiscStatusReceived?.Invoke(command);
         if (command == 2) ClipboardChanged?.Invoke();
+        if (command == 11) UserSessionChanged?.Invoke();
         if (command == 3 && declaration != null) NotifyClipboardDataRequested(declaration, received);
     }
 

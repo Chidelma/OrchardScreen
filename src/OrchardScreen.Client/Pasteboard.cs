@@ -160,8 +160,9 @@ internal static class Pasteboard
         output.Write(new byte[16]);
         using (var deflater = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(archive);
-        if (output.Length - 16 > 0x700000)
-            throw new ArgumentException("Compressed pasteboard exceeds 7 MiB.");
+        int limitMiB = type == 0x1f ? 32 : 7;
+        if (output.Length - 16 > limitMiB << 20)
+            throw new ArgumentException($"Compressed pasteboard exceeds {limitMiB} MiB.");
         byte[] message = output.ToArray();
         message[0] = type;
         Wire.Put32(message, 4, id);

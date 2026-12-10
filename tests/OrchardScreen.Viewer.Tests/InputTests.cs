@@ -282,6 +282,31 @@ public class InputTests
             (next.Buttons, next.Scroll, next.RefreshDragPosition));
     }
 
+    [Theory(Timeout = 3000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MappedCommandPasteHoldsFollowingKeysUntilReadyOrDeadline(bool timeout)
+    {
+        var queue = new InputQueue();
+        var keys = new KeyboardState();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Send(uint key, bool down) => queue.Add(InputMessage.Key(key, down, keys.IsPaste(key, down) ? _ => ready.Task : null));
+        var layout = timeout ? ModifierLayout.Labels : ModifierLayout.Positional;
+        keys.Change(timeout ? PhysicalKeys.RWin : PhysicalKeys.LAlt, true, layout, Send);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        keys.Change(0x2f, true, layout, Send); // V
+        keys.Change(0x2f, false, layout, Send);
+        keys.Change(0x1e, true, layout, Send); // A
+        Assert.True(PhysicalKeys.IsCommand((await queue.Next()).Symbol));
+        var paste = queue.Next().AsTask();
+        Assert.False(paste.IsCompleted);
+        if (!timeout) ready.SetResult();
+        Assert.Equal((uint)'v', (await paste.WaitAsync(TestContext.Current.CancellationToken)).Symbol);
+        if (timeout) Assert.InRange(clock.ElapsedMilliseconds, 280, 1500);
+        Assert.Equal(InputMessage.Key('v', false), await queue.Next());
+        Assert.Equal(InputMessage.Key('a', true), await queue.Next());
+    }
+
     [Fact]
     public async Task MovesCollapseOnlyBetweenTransitions()
     {

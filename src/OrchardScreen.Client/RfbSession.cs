@@ -58,6 +58,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     private readonly SemaphoreSlim fetchWriter = new(1);
     internal event Action<ushort>? MiscStatusReceived;
     public event Action? ClipboardChanged;
+    public event Action? UserSessionChanged;
     private int nextClipboardId;
     public event Action<ClipboardMessage>? UnsolicitedClipboardReceived;
     internal event Action<bool, ReadOnlyMemory<byte>>? ClipboardHeader;

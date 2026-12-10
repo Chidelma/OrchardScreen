@@ -113,11 +113,9 @@ public sealed partial class ViewerWindow : Window
         clipboard = new(settings.SyncClipboard, text => noticeQueue.TryEnqueue(() =>
         {
             if (!closed) ShowNotice(text, seconds: 4);
-        }), value =>
-        {
-            ClipboardItem.IsChecked = value;
-            SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = value });
-        });
+        }), value => ClipboardItem.IsChecked = value,
+            value => SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = value }));
+        Remote.BeforePaste = clipboard.BeforePaste;
         ClipboardItem.IsChecked = settings.SyncClipboard;
         Activated += (_, e) =>
         {

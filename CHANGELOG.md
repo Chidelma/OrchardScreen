@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Clipboard**: Windows images up to 24 MB transfer when copied. Win+V history picks sync, and copying files shows a reminder to drag them into the viewer. A failed attempt to enable sync no longer switches it off permanently.
 - Both READMEs now link to the [OrchardScreen project page](https://home.pwq.cat/projects/orchardscreen) for setup instructions and the story behind the client.
 - **Multiple Mac displays**: When the Mac has more than one display, such as an external monitor or another app's virtual display, clicks, scrolling, and dropped files in HEVC video now land where you point. Before, they were stretched across all the Mac's displays and missed. After a resize from **Match window**, the old picture ignores clicks until the new one appears.
 - **Mac's main display**: The new **Mac display** option **Mac's main display** shows the Mac's existing main display at its own resolution instead of adding a virtual display. Use it when the Mac already has the displays you want, such as a monitor or another app's virtual displays: those stay online, while a Screen Sharing virtual display would push all but one of them offline. **Match window** isn't available in this mode. The setting was called **Mac desktop size**.

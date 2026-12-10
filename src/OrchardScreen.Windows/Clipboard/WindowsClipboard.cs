@@ -7,51 +7,54 @@ namespace OrchardScreen.Windows.Clipboard;
 
 internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
 {
-    private const uint UnicodeText = 13, Dib = 8, DibV5 = 17;
+    private const uint UnicodeText = 13, Dib = 8, DibV5 = 17, FileDrop = 15;
     private readonly uint png = Register("PNG");
     private readonly uint exclude = Register("ExcludeClipboardContentFromMonitorProcessing");
+    private readonly uint historyItem = Register("ClipboardHistoryItemId");
     private readonly uint history = Register("CanIncludeInClipboardHistory");
     private readonly uint cloud = Register("CanUploadToCloudClipboard");
 
     public uint Sequence => GetClipboardSequenceNumber();
 
     public bool Owned => GetClipboardOwner() == hwnd;
-    public string? Inspect() => IsClipboardFormatAvailable(exclude) ? null : IsClipboardFormatAvailable(UnicodeText) ? OrchardScreen.Client.PasteboardTypes.Utf8Text :
-        IsClipboardFormatAvailable(png) || IsClipboardFormatAvailable(DibV5) || IsClipboardFormatAvailable(Dib)
-            ? OrchardScreen.Client.PasteboardTypes.Png : null;
-
     public ClipboardFlavor Flavor(uint format) => format == UnicodeText ? ClipboardFlavor.Text :
         format == png ? ClipboardFlavor.Png : format == Dib ? ClipboardFlavor.Dib : ClipboardFlavor.None;
 
     private sealed class NotRendered : Exception;
 
-    public async Task<WindowsSnapshot?> ReadAsync(uint expectedSequence)
+    // Classify and copy the native bytes under the same OpenClipboard lock.
+    public WindowsSnapshot? Read(uint expectedSequence)
     {
         if (!OpenClipboard(hwnd)) return null;
-        string? text;
-        byte[]? image, dib;
-        uint sequence;
-        long pngSize;
         try
         {
-            if (Sequence != expectedSequence || Owned || IsClipboardFormatAvailable(exclude)) return null;
-            text = ReadText();
-            // Reading an image beside text would make Excel render a picture of the cells.
-            (image, pngSize, dib) = (null, 0, null);
-            if (text == null)
-            {
-                image = ReadBytes(png, ClipboardFormats.PngLimit, out pngSize);
-                dib = pngSize == 0
-                    ? ReadBytes(DibV5, Array.MaxLength, out _) ?? ReadBytes(Dib, Array.MaxLength, out _)
-                    : null;
-            }
-            // Delayed rendering during GetClipboardData can increment the sequence.
-            sequence = Sequence;
+            if (Sequence != expectedSequence || Owned) return null;
+            var snapshot = Snapshot(expectedSequence);
+            // A delayed owner can render during GetClipboardData and advance the sequence.
+            return Sequence == expectedSequence ? snapshot : null;
         }
         catch (NotRendered) { return null; }
         finally { CloseClipboard(); }
-        if (dib != null) image = await ClipboardImages.DibToPngAsync(dib).ConfigureAwait(false);
-        return new(sequence, text, image, pngSize > ClipboardFormats.PngLimit ? pngSize : 0);
+    }
+
+    private WindowsSnapshot? Snapshot(uint sequence)
+    {
+        if (IsClipboardFormatAvailable(exclude) && !IsClipboardFormatAvailable(historyItem))
+            return new(sequence, ClipboardClass.Secret);
+        // Reading a picture beside text would make Excel render an image of the cells.
+        if (IsClipboardFormatAvailable(UnicodeText))
+            return ReadText() is { } text ? new(sequence, ClipboardClass.Text, Text: text) : null;
+        uint format = IsClipboardFormatAvailable(png) ? png : IsClipboardFormatAvailable(DibV5) ? DibV5 : Dib;
+        if (IsClipboardFormatAvailable(format))
+        {
+            bool isPng = format == png;
+            var bytes = ReadBytes(format, isPng ? ClipboardFormats.PngLimit : Array.MaxLength, out long size);
+            if (isPng && size > ClipboardFormats.PngLimit)
+                return new(sequence, ClipboardClass.Image, OversizedPngBytes: size);
+            if (bytes == null) return null;
+            return isPng ? new(sequence, ClipboardClass.Image, Png: bytes) : new(sequence, ClipboardClass.Image, Dib: bytes);
+        }
+        return IsClipboardFormatAvailable(FileDrop) ? new(sequence, ClipboardClass.Unsupported) : new(sequence, ClipboardClass.Empty);
     }
 
     private static unsafe string? ReadText()

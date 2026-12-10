@@ -38,6 +38,18 @@ public class ClipboardTests
     }
 
     [Fact]
+    public void Incompressible24MiBImageFitsAndOver32MiBThrows()
+    {
+        byte[] image = new byte[24 << 20];
+        new Random(31).NextBytes(image);
+        var packed = Pasteboard.Message([new PasteboardItem(PasteboardTypes.Png, image)]);
+        Assert.True(image.AsSpan().SequenceEqual(Assert.Single(Decode(packed)).Data));
+        byte[] tooLarge = new byte[(32 << 20) + 1];
+        new Random(32).NextBytes(tooLarge);
+        Assert.Throws<ArgumentException>(() => Pasteboard.Message([new PasteboardItem(PasteboardTypes.Png, tooLarge)]));
+    }
+
+    [Fact]
     public void EmptyArchiveHasNoItems() => Assert.Empty(Pasteboard.Parse([]));
 
     [Fact]
@@ -111,6 +123,21 @@ public class ClipboardTests
         var session = new RfbSession(new("localhost", "fixture")) { ClipboardClock = clock ?? TimeProvider.System };
         await session.Initialize(new Transport(stream, null), new RecordLayer(wrap), ct);
         return (session, stream);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task UserSessionChangeRaisesOnlyItsOwnEvent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("140000040001000B")), ct);
+        await using var _ = session;
+        using var __ = stream;
+        int sessionChanges = 0, boardChanges = 0;
+        session.UserSessionChanged += () => sessionChanges++;
+        session.ClipboardChanged += () => boardChanges++;
+        await session.ReadMessageAsync(ct);
+        Assert.Equal(1, sessionChanges);
+        Assert.Equal(0, boardChanges);
     }
 
     [Fact(Timeout = 5000)]

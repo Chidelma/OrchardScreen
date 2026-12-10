@@ -52,7 +52,18 @@ internal readonly record struct InputMessage(InputKind Kind, int X, int Y, Point
         new(InputKind.DragMove, x, y, buttons, 0, false) { PreservePosition = preservePosition };
     public static InputMessage DragCancel(uint id) => new(InputKind.DragCancel, 0, 0, 0, 0, false) { DragId = id };
 
-    public static InputMessage Key(uint symbol, bool down) => new(InputKind.Key, 0, 0, 0, symbol, down);
+    internal Task? Barrier { get; private init; }
+
+    public static InputMessage Key(uint symbol, bool down, Func<CancellationToken, Task>? paste = null) =>
+        new(InputKind.Key, 0, 0, 0, symbol, down) { Barrier = paste == null ? null : WaitForPaste(paste) };
+
+    private static async Task WaitForPaste(Func<CancellationToken, Task> reconcile)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        try { await reconcile(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+    }
+
     public static InputMessage Pointer(int x, int y, PointerButtons buttons, bool move = false) =>
         new(move ? InputKind.Move : InputKind.Pointer, x, y, buttons, 0, false);
     public static InputMessage Wheel(int x, int y, PointerButtons held, WheelDelta scroll,
@@ -85,11 +96,13 @@ internal sealed class InputQueue
     public async ValueTask<InputMessage> Next()
     {
         await available.WaitAsync().ConfigureAwait(false);
+        InputMessage message;
         lock (pending)
         {
-            var message = pending.First!.Value;
+            message = pending.First!.Value;
             pending.RemoveFirst();
-            return message;
         }
+        if (message.Barrier != null) await message.Barrier.ConfigureAwait(false);
+        return message;
     }
 }

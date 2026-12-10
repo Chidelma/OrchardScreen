@@ -13,26 +13,28 @@ internal sealed record WindowsContent(string? Text, ClipboardBitmap? Bitmap)
 // One kind of content per sync: text when there is text, otherwise an image.
 internal static class ClipboardFormats
 {
-    internal const int TextLimit = 4 << 20, PngLimit = 16 << 20;
+    internal const int TextLimit = 4 << 20, PngLimit = 24 << 20;
 
     internal static string MacNewlines(string text) => text.Replace("\r\n", "\n");
     internal static string WindowsNewlines(string text) => MacNewlines(text).Replace("\n", "\r\n");
 
-    internal static (IReadOnlyList<PasteboardItem> Items, string? Notice) ToMac(
+    internal static (IReadOnlyList<PasteboardItem> Items, string? Notice, long Bytes) ToMac(
         string? text, byte[]? png, long oversizedPngBytes = 0)
     {
         var items = new List<PasteboardItem>(1);
         string? notice = null;
+        long bytes = png?.Length ?? oversizedPngBytes;
         // Text wins: Excel and Word put a picture of the selection beside the text.
         if (text != null)
         {
             string normalized = MacNewlines(text);
-            if (Fits(Encoding.UTF8.GetByteCount(normalized), TextLimit, "text", ref notice))
+            bytes = Encoding.UTF8.GetByteCount(normalized);
+            if (bytes != 0 && Fits(bytes, TextLimit, "text", ref notice))
                 items.Add(new(PasteboardTypes.Utf8Text, Encoding.UTF8.GetBytes(normalized)));
         }
-        else if (Fits(png?.Length ?? oversizedPngBytes, PngLimit, "image", ref notice) && png is { Length: > 0 })
+        else if (Fits(bytes, PngLimit, "image", ref notice) && png is { Length: > 0 })
             items.Add(new(PasteboardTypes.Png, png));
-        return (items, items.Count == 0 ? notice : null);
+        return (items, notice, bytes);
     }
 
     internal static async Task<(WindowsContent Content, string? Notice)> FromMacAsync(

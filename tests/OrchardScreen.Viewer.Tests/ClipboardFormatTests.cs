@@ -94,7 +94,7 @@ public class ClipboardFormatTests
     [Fact]
     public async Task ImageLimitAppliesToEncodedPngAndOnlyReportsIfNothingElseTransfers()
     {
-        byte[] big = new byte[24 << 20];
+        byte[] big = new byte[(24 << 20) + 1];
         var text = new PasteboardItem(PasteboardTypes.Utf8Text, "hi"u8.ToArray());
         var png = new PasteboardItem(PasteboardTypes.Png, big);
         var (mixed, quiet) = await ClipboardFormats.FromMacAsync([text, png], _ => throw new InvalidOperationException());
@@ -104,14 +104,14 @@ public class ClipboardFormatTests
         var (empty, notice) = await ClipboardFormats.FromMacAsync([new(PasteboardTypes.Tiff, [1])],
             _ => Task.FromResult<ClipboardBitmap?>(new(big, [])));
         Assert.True(empty.IsEmpty);
-        Assert.Equal("Clipboard not synced: image is 24 MB (limit 16 MB).", notice);
+        Assert.Equal("Clipboard not synced: image is 24.1 MB (limit 24 MB).", notice);
 
         var partial = ClipboardFormats.ToMac("hi", big);
         Assert.Equal(PasteboardTypes.Utf8Text, Assert.Single(partial.Items).Type);
         Assert.Null(partial.Notice);
         Assert.Equal(notice, ClipboardFormats.ToMac(null, big).Notice);
         // A native PNG can exceed the CLR array limit. Its length alone suffices.
-        Assert.Equal("Clipboard not synced: image is 3072 MB (limit 16 MB).",
+        Assert.Equal("Clipboard not synced: image is 3072 MB (limit 24 MB).",
             ClipboardFormats.ToMac(null, null, 3L << 30).Notice);
         Assert.Null(ClipboardFormats.ToMac("hi", null, 3L << 30).Notice);
         Assert.Single(ClipboardFormats.ToMac(null, new byte[ClipboardFormats.PngLimit]).Items);

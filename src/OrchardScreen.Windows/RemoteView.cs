@@ -341,7 +341,10 @@ public sealed partial class RemoteView : UserControl
         }
     }
 
-    private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down));
+    internal Func<CancellationToken, Task>? BeforePaste { get; set; }
+
+    private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down,
+        keys.IsPaste(symbol, down) ? BeforePaste : null));
 
     private void Blur()
     {
