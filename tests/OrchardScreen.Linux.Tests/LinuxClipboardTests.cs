@@ -76,7 +76,7 @@ public sealed class LinuxClipboardTests : IDisposable
     }
 
     [Fact(Timeout = 10000)]
-    public async Task AnotherAppsCopyEndsTheMacCopyAndCanBeRead()
+    public void AnotherAppsCopyEndsTheMacCopyAndCanBeRead()
     {
         var ct = TestContext.Current.CancellationToken;
         var linux = new LinuxClipboard(clipboard, thread);
@@ -89,10 +89,9 @@ public sealed class LinuxClipboardTests : IDisposable
         Assert.True(linux.Refresh());
         Assert.False(linux.Owned);
         Assert.NotEqual(published, linux.Sequence);
-        Assert.Equal(PasteboardTypes.Utf8Text, linux.Inspect());
-        var read = await linux.ReadAsync(linux.Sequence);
-        Assert.Equal("from linux", read?.Text);
-        Assert.Null(await linux.ReadAsync(linux.Sequence + 1));
+        var read = linux.Read(linux.Sequence);
+        Assert.Equal((ClipboardClass.Text, "from linux"), (read?.Class, read?.Text));
+        Assert.Null(linux.Read(linux.Sequence + 1));
     }
 
     [Fact(Timeout = 10000)]
@@ -131,7 +130,7 @@ public sealed class LinuxClipboardTests : IDisposable
             return true;
         }, ct);
         Assert.True(linux.Refresh());
-        Assert.Null(linux.Inspect());
+        Assert.Equal((ClipboardClass.Secret, null), (linux.Read(linux.Sequence)?.Class, linux.Read(linux.Sequence)?.Text));
     }
 
     [Fact(Timeout = 10000)]

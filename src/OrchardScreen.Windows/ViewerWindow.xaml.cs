@@ -113,11 +113,9 @@ public sealed partial class ViewerWindow : Window
         clipboard = new(settings.SyncClipboard, text => noticeQueue.TryEnqueue(() =>
         {
             if (!closed) ShowNotice(text, seconds: 4);
-        }), value =>
-        {
-            ClipboardItem.IsChecked = value;
-            SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = value });
-        });
+        }), value => ClipboardItem.IsChecked = value,
+            value => SettingsStore.Save(SettingsStore.Load() with { SyncClipboard = value }));
+        Remote.BeforePaste = clipboard.BeforePaste;
         ClipboardItem.IsChecked = settings.SyncClipboard;
         Activated += (_, e) =>
         {
@@ -177,7 +175,7 @@ public sealed partial class ViewerWindow : Window
         {
             DetachDisplay();
             clipboard.Detach();
-            Remote.Detach();
+            return Remote.Detach();
         };
         // The final row is written after the session has ended, so its errors are not tied to the current session.
         scope.Metrics = settings.SaveMetrics ? new MetricsRecorder(session, SettingsStore.MetricsDirectory,

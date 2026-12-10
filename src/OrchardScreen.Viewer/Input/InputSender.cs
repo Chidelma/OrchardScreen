@@ -3,7 +3,7 @@ using OrchardScreen.Client;
 namespace OrchardScreen.Viewer.Input;
 
 // One consumer keeps keys, button transitions, scroll events and moves in order.
-internal sealed class InputSender : IDisposable
+internal sealed class InputSender
 {
     private readonly RfbSession session;
     private readonly Func<PresentationRegion> presentedRegion;
@@ -69,9 +69,10 @@ internal sealed class InputSender : IDisposable
         return session.SendPointerAsync(m.X, m.Y, m.Buttons, region: m.Region);
     }
 
-    public void Dispose()
+    /// <summary>Ends the queue after the messages already added. The task completes once they are written.</summary>
+    public Task Close()
     {
         Queue.Add(new(InputKind.End, 0, 0, 0, 0, false));
-        worker.GetAwaiter().GetResult();
+        return worker;
     }
 }

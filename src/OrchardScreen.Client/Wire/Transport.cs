@@ -168,13 +168,12 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     }
 
     /// <summary>Send each body as its own record, all in one network write.</summary>
-    internal async ValueTask SendBatch(string name, IReadOnlyList<byte[]> bodies, CancellationToken ct, bool finishWrite = false, Action? beginWrite = null)
+    internal async ValueTask SendBatch(string name, IReadOnlyList<byte[]> bodies, CancellationToken ct, bool finishWrite = false)
     {
         await writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
-            beginWrite?.Invoke();
             await WriteBatch(bodies, finishWrite ? CancellationToken.None : ct).ConfigureAwait(false);
         }
         finally { writer.Release(); }

@@ -19,6 +19,7 @@ internal static class PhysicalKeys
         LWin = 0x15b, RWin = 0x15c, LShift = 0x2a, RShift = 0x36, CapsLock = 0x3a;
     // Live Mac: Meta = Option; Alt and Super both = Command.
     private const uint OptionL = 0xffe7, OptionR = 0xffe8, CommandL = 0xffeb, CommandR = 0xffec;
+    internal static bool IsCommand(uint symbol) => symbol is CommandL or CommandR;
     private static readonly Dictionary<int, (ModifierMask Mask, uint Positional, uint Labels)> Modifiers = new()
     {
         [LCtrl] = (ModifierMask.Ctrl, 0xffe3, 0xffe3), [RCtrl] = (ModifierMask.Ctrl, 0xffe4, 0xffe4),
@@ -98,6 +99,7 @@ internal sealed class KeyboardState(CharacterMap? characters = null)
     private readonly CharacterMap characters = characters ?? PhysicalKeys.UsCharacter;
     /// <summary>The client's Caps Lock. Caps Lock itself is never sent; it changes letter keysyms.</summary>
     public bool CapsLock { get; set; }
+    public bool IsPaste(uint symbol, bool down) => down && symbol is 'v' or 'V' && sent.Values.Any(PhysicalKeys.IsCommand);
     /// <summary>Restart the one-shot timer on each new prefix key, or stop it when the prefix clears.</summary>
     public event Action<bool>? PrefixTimerChanged;
 

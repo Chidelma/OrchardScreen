@@ -137,9 +137,14 @@ internal sealed class RemoteView : Control
         if (next.Media is { } media) StartVideo(next, media);
     }
 
-    /// <summary>Releases held keys and buttons while the connection can still send them, then stops sending.</summary>
-    public void Detach()
+    // An earlier detach owns the drain that a later call returns.
+    private Task inputWritten = Task.CompletedTask;
+
+    /// <summary>Releases held keys and buttons while the connection can still send them, then stops sending. The task
+    /// completes once the input queued before detaching is written.</summary>
+    public Task Detach()
     {
+        if (sender is null) return inputWritten;
         detachEvents?.Invoke();
         detachEvents = null;
         drop?.Detach();
@@ -149,10 +154,11 @@ internal sealed class RemoteView : Control
         EndVideo(null);
         ReleaseInput();
         modifierTimer.Stop();
-        sender?.Dispose();
+        inputWritten = sender.Close();
         sender = null;
         session = null;
         Cursor = null;
+        return inputWritten;
     }
 
     /// <summary>What the view shows: the video canvas or the framebuffer, the part of the Mac's desktop it covers,
@@ -532,7 +538,11 @@ internal sealed class RemoteView : Control
         buttons = PointerButtons.None;
     }
 
-    private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down));
+    /// <summary>Runs before Command+V reaches the Mac, so the latest Linux copy is there to paste.</summary>
+    internal Func<CancellationToken, Task>? BeforePaste { get; set; }
+
+    private void SendKey(uint symbol, bool down) => sender?.Queue.Add(InputMessage.Key(symbol, down,
+        keys.IsPaste(symbol, down) ? BeforePaste : null));
 
     public void CancelTransfers() => transfers?.Cancel();
 

@@ -15,11 +15,6 @@ public sealed record ClipboardMessage(byte Flags, uint RequestId, IReadOnlyList<
     public bool IsPromise => (Flags & 1) != 0;
 }
 
-/// <summary>A single reply to one Mac paste request. Only valid for the declaration that received it.</summary>
-public delegate Task ClipboardReply(IReadOnlyList<PasteboardItem> flavors, CancellationToken cancellationToken);
-
-public delegate Task ClipboardDemand(ClipboardReply reply, CancellationToken expires);
-
 public static class PasteboardTypes
 {
     public const string Utf8Text = "public.utf8-plain-text", Utf16Text = "public.utf16-plain-text",
@@ -107,22 +102,9 @@ internal static class Pasteboard
     internal static byte[] Message(ClipboardMessage board)
     {
         using var archive = new MemoryStream();
-        foreach (var item in board.Items)
-        {
-            if (board.IsPromise && item.Any(flavor => flavor.Data.Length != 0))
-                throw new ArgumentException("Clipboard declarations must contain only formats.", nameof(board));
-            WriteItem(archive, item);
-        }
-        // One item with zero flavors is the empty data reply. A zero-length promise revokes ownership.
-        if (board.Items.Count == 0 && !board.IsPromise) WriteItem(archive, []);
-        if (archive.Length == 0 && board.IsPromise)
-        {
-            byte[] revoke = new byte[16];
-            revoke[0] = 0x1f;
-            revoke[2] = board.Flags;
-            Wire.Put32(revoke, 4, board.RequestId);
-            return revoke;
-        }
+        foreach (var item in board.Items) WriteItem(archive, item);
+        // One item with zero flavors is the empty data reply.
+        if (board.Items.Count == 0) WriteItem(archive, []);
         var message = PackedMessage(0x1f, board.RequestId, archive.GetBuffer().AsSpan(0, checked((int)archive.Length)));
         message[2] = board.Flags;
         return message;
@@ -160,8 +142,9 @@ internal static class Pasteboard
         output.Write(new byte[16]);
         using (var deflater = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(archive);
-        if (output.Length - 16 > 0x700000)
-            throw new ArgumentException("Compressed pasteboard exceeds 7 MiB.");
+        int limitMiB = type == 0x1f ? 32 : 7;
+        if (output.Length - 16 > limitMiB << 20)
+            throw new ArgumentException($"Compressed pasteboard exceeds {limitMiB} MiB.");
         byte[] message = output.ToArray();
         message[0] = type;
         Wire.Put32(message, 4, id);

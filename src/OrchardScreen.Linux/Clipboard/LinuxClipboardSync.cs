@@ -16,12 +16,14 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
     private ClipboardBinding? binding;
 
     // notify and updateMenu post to the viewer's UI thread; neither notices nor rendering wait for it.
-    internal LinuxClipboardSync(IClipboard clipboard, bool enabled, Action<string> notify, Action<bool> updateMenu)
+    internal LinuxClipboardSync(IClipboard clipboard, bool enabled, Action<string> notify, Action<bool> updateMenu,
+        Action<bool> savePreference)
     {
         notice = notify;
-        preference = new(enabled, updateMenu);
+        preference = new(enabled, updateMenu, savePreference);
         linux = new(clipboard);
-        state = new(linux, image => Task.FromResult(Decode(image)), Post);
+        // Linux copies are PNG already; only Windows reads DIB bitmaps that need encoding.
+        state = new(linux, image => Task.FromResult(Decode(image)), _ => Task.FromResult<byte[]?>(null), Post);
         state.Notice += notify;
         linux.RenderRequested = flavor => worker.Invoke(() => state.Render(flavor));
     }
@@ -50,6 +52,8 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
         var owner = new ClipboardBinding(session);
         Volatile.Write(ref binding, owner);
         owner.Changed = () => Post(() => { if (Volatile.Read(ref binding) == owner) state.MacChanged(); });
+        owner.UserChanged = () => Post(() => { if (Volatile.Read(ref binding) == owner) state.UserSessionChanged(); });
+        session.UserSessionChanged += owner.UserChanged;
         session.ClipboardChanged += owner.Changed;
         var permit = preference.Token;
         bool sync = preference.Enabled, monitorFailed = false;
@@ -76,6 +80,7 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
         var old = Interlocked.Exchange(ref binding, null);
         if (old == null) return;
         old.Session.ClipboardChanged -= old.Changed;
+        old.Session.UserSessionChanged -= old.UserChanged;
         old.Disconnected.Cancel();
         Post(() => { state.Detach(); old.Disconnected.Dispose(); });
     }
@@ -83,10 +88,30 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
     /// <summary>The viewer became active: a copy made in another app is read now, and sent if it changed.</summary>
     public void Activated() => Post(() =>
     {
-        if (Volatile.Read(ref binding) == null) return;
-        if (linux.Refresh()) state.OwnershipLost();
-        state.WindowsChanged();
+        if (ReadLinuxCopy()) state.Reconcile();
     });
+
+    /// <summary>Command+V is about to reach the Mac: waits until the latest Linux copy has been sent there.</summary>
+    public async Task BeforePaste(CancellationToken ct)
+    {
+        Task ready = Task.CompletedTask;
+        try
+        {
+            await worker.Invoke(() => ready = ReadLinuxCopy() ? state.BeforePaste() : Task.CompletedTask).WaitAsync(ct).ConfigureAwait(false);
+            await ready.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception error) { notice($"Clipboard: {error.Message}"); }
+    }
+
+    // Linux has no clipboard change event, so a copy made in another app is only seen when read. Worker only.
+    private bool ReadLinuxCopy()
+    {
+        if (Volatile.Read(ref binding) == null) return false;
+        if (linux.Refresh()) state.OwnershipLost();
+        return true;
+    }
 
     public Task SetEnabledAsync(bool value) => preference.SetAsync(value,
         token => worker.Invoke(() => state.Enable(token)), SettleAsync);

@@ -12,7 +12,11 @@ internal sealed class SessionScope(RfbSession session) : IAsyncDisposable
     internal RfbSession Session => session;
     internal MetricsRecorder? Metrics { get; set; }
     internal IAsyncDisposable? Audio { get; set; }
-    internal Action? Detach { get; set; }
+    /// <summary>Detaches input and rendering. The task completes once the input queued before detaching is written.</summary>
+    internal Func<Task>? Detach { get; set; }
+    // Long enough for key releases queued behind one in-flight message on a working link. A write the Mac
+    // never reads would otherwise hold the close; closing the socket ends it.
+    internal static readonly TimeSpan InputDrain = TimeSpan.FromSeconds(1);
     private Task reader = Task.CompletedTask;
     private Task? closing;
 
@@ -24,22 +28,32 @@ internal sealed class SessionScope(RfbSession session) : IAsyncDisposable
 
     // 1. Detach input and rendering while the connection can still send key releases.
     // 2. Freeze the connection's values for the final row, then stop audio and the reader.
-    // 3. Wait for audio, whose last packet and retired device belong in the final row.
-    // 4. Release the connection. Closing its socket also ends a reader blocked on a write.
+    // 3. Wait for audio, whose last packet and retired device belong in the final row,
+    //    and up to InputDrain for the input queued before detaching.
+    // 4. Release the connection. Closing its socket also ends a reader or input write blocked on the socket.
     // 5. Write the final row once nothing can record any more.
     private async Task CloseCoreAsync()
     {
         var stoppingRetry = retry?.DisposeAsync() ?? ValueTask.CompletedTask;
         using var stop = reading;
         await using var recorder = Metrics;
-        try { Detach?.Invoke(); }
+        Task input = Task.CompletedTask;
+        try { input = Detach?.Invoke().WaitAsync(InputDrain) ?? Task.CompletedTask; }
         finally
         {
             Metrics?.FreezeConnection();
             ValueTask audio = default;
             try { audio = Audio?.DisposeAsync() ?? ValueTask.CompletedTask; }
             finally { stop.Cancel(); }
-            try { await audio.ConfigureAwait(false); }
+            try
+            {
+                try { await audio.ConfigureAwait(false); }
+                finally
+                {
+                    try { await input.ConfigureAwait(false); }
+                    catch (TimeoutException) { }
+                }
+            }
             finally
             {
                 try { await session.DisposeAsync().ConfigureAwait(false); }

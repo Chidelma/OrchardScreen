@@ -420,14 +420,12 @@ public sealed partial class RfbSession
     private async ValueTask ReadMiscStatus(byte[] prefix, CancellationToken ct)
     {
         var body = await io.Bytes(Wire.U16(prefix, 2), ct).ConfigureAwait(false);
-        long received = ClipboardClock.GetTimestamp();
-        var declaration = clipboardDeclaration;
         ClipboardHeader?.Invoke(false, prefix.Concat(body).ToArray());
         if (body.Length < 4) return;
         ushort command = Wire.U16(body, 2);
         MiscStatusReceived?.Invoke(command);
         if (command == 2) ClipboardChanged?.Invoke();
-        if (command == 3 && declaration != null) NotifyClipboardDataRequested(declaration, received);
+        if (command == 11) UserSessionChanged?.Invoke();
     }
 
     private async ValueTask ReadDropReply(byte type, CancellationToken ct)

@@ -1,7 +1,7 @@
 namespace OrchardScreen.Viewer.Clipboard;
 
 // Owned by the UI. Revoking this token also stops publications already queued on the clipboard thread.
-internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu)
+internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu, Action<bool> savePreference)
 {
     private CancellationTokenSource? permit = enabled ? new() : null;
     internal bool Enabled { get; private set; } = enabled;
@@ -28,6 +28,7 @@ internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu)
         {
             StopPublishing();
             updateMenu(Enabled = false);
+            savePreference(false);
             await settle();
             return;
         }
@@ -35,6 +36,10 @@ internal sealed class ClipboardPreference(bool enabled, Action<bool> updateMenu)
         var token = Token;
         try { await enable(token); }
         catch { EnableFailed(token); throw; }
-        if (token == Token) updateMenu(Enabled = true);
+        if (token == Token)
+        {
+            updateMenu(Enabled = true);
+            savePreference(true);
+        }
     }
 }

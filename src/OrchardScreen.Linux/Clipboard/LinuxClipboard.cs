@@ -17,7 +17,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
     private readonly Lock gate = new();
     private uint sequence = 1;
     private bool owned;
-    private string? signature, type;
+    private string? signature;
     private MacClipboardTransfer? published;
     private readonly Dictionary<ClipboardFlavor, TaskCompletionSource<object?>> pending = [];
 
@@ -26,9 +26,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
 
     public uint Sequence { get { lock (gate) return sequence; } }
     public bool Owned { get { lock (gate) return owned; } }
-    public string? Inspect() { lock (gate) return type; }
-
-    private sealed record ClipboardRead(bool Ours, string Signature, string? Type);
+    private sealed record ClipboardRead(bool Ours, string Signature);
 
     /// <summary>Reads the clipboard; returns true when another app replaced the Mac's copy.</summary>
     public bool Refresh()
@@ -40,7 +38,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
             bool lost = owned;
             if (lost) (owned, published) = (false, null);
             if (lost || read.Signature != signature) sequence++;
-            (signature, type) = (read.Signature, read.Type);
+            signature = read.Signature;
             return lost;
         }
     }
@@ -48,36 +46,43 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
     private async Task<ClipboardRead> ReadState()
     {
         using var data = await clipboard.TryGetDataAsync();
-        if (data is null) return new(false, "", null);
+        if (data is null) return new(false, "");
         var formats = data.Formats;
         if (formats.Contains(OwnerFormat) && await data.TryGetValueAsync(OwnerFormat) is { } id)
         {
             MacClipboardTransfer? current;
             lock (gate) current = published;
-            if (current is not null && id.AsSpan().SequenceEqual(current.Id)) return new(true, "", null);
+            if (current is not null && id.AsSpan().SequenceEqual(current.Id)) return new(true, "");
         }
         string? text = formats.Contains(DataFormat.Text) ? await data.TryGetTextAsync() : null;
         byte[]? png = text is null && formats.Contains(MacClipboardTransfer.Png) ? await data.TryGetValueAsync(MacClipboardTransfer.Png) : null;
-        bool secret = formats.Contains(MacClipboardTransfer.PasswordHint);
         string digest = Convert.ToHexString(SHA256.HashData(text is not null ? System.Text.Encoding.UTF8.GetBytes(text) : png ?? []));
-        string? kind = secret ? null : text is not null ? PasteboardTypes.Utf8Text : png is { Length: > 0 } ? PasteboardTypes.Png : null;
-        return new(false, $"{string.Join(',', formats)}|{digest}", kind);
+        return new(false, $"{string.Join(',', formats)}|{digest}");
     }
 
-    public Task<WindowsSnapshot?> ReadAsync(uint expectedSequence)
+    /// <summary>The copy as the shared state pushes it, with the same classes as Windows: a password manager's copy
+    /// is secret, and copied files are unsupported, so the Mac gets the reminder to drag them instead.</summary>
+    public WindowsSnapshot? Read(uint expectedSequence)
     {
-        if (Sequence != expectedSequence || Owned) return Task.FromResult<WindowsSnapshot?>(null);
-        return ui.Run(async () =>
-        {
-            using var data = await clipboard.TryGetDataAsync();
-            if (data is null || data.Formats.Contains(MacClipboardTransfer.PasswordHint)) return (WindowsSnapshot?)null;
-            string? text = data.Formats.Contains(DataFormat.Text) ? await data.TryGetTextAsync() : null;
-            byte[]? png = text is null && data.Formats.Contains(MacClipboardTransfer.Png)
-                ? await data.TryGetValueAsync(MacClipboardTransfer.Png) : null;
-            if (Sequence != expectedSequence) return null;
-            long oversized = png is { Length: > ClipboardFormats.PngLimit } ? png.Length : 0;
-            return (WindowsSnapshot?)new WindowsSnapshot(expectedSequence, text, oversized > 0 ? null : png, oversized);
-        });
+        if (Sequence != expectedSequence || Owned) return null;
+        var snapshot = OnUi(() => Snapshot(expectedSequence));
+        return Sequence == expectedSequence ? snapshot : null;
+    }
+
+    private async Task<WindowsSnapshot?> Snapshot(uint sequence)
+    {
+        using var data = await clipboard.TryGetDataAsync();
+        if (data is null) return new(sequence, ClipboardClass.Empty);
+        var formats = data.Formats;
+        if (formats.Contains(MacClipboardTransfer.PasswordHint)) return new(sequence, ClipboardClass.Secret);
+        if (formats.Contains(DataFormat.File)) return new(sequence, ClipboardClass.Unsupported);
+        if (formats.Contains(DataFormat.Text))
+            return await data.TryGetTextAsync() is { } text ? new(sequence, ClipboardClass.Text, Text: text) : null;
+        if (!formats.Contains(MacClipboardTransfer.Png)) return new(sequence, ClipboardClass.Empty);
+        if (await data.TryGetValueAsync(MacClipboardTransfer.Png) is not { } png) return null;
+        return png.Length > ClipboardFormats.PngLimit
+            ? new(sequence, ClipboardClass.Image, OversizedPngBytes: png.Length)
+            : new(sequence, ClipboardClass.Image, Png: png);
     }
 
     public bool Publish(ClipboardFlavor formats, bool concealed, uint expectedSequence)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OrchardScreen.Client;
 
 namespace OrchardScreen.Viewer.Clipboard;
@@ -10,9 +11,7 @@ internal interface IMacClipboard
 {
     Task Monitor(bool enabled, CancellationToken ct);
     Task<ClipboardMessage> Fetch(bool formats, CancellationToken ct);
-    Task Declare(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct);
     Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct);
-    Task Revoke(CancellationToken ct);
 }
 
 // The Mac can report our own write as a local copy. Only this exact flavor identifies that write.
@@ -24,14 +23,15 @@ internal sealed class ClipboardWriteMarker
         formats.IsPromise && formats.Items.Any(item => item.Any(flavor => flavor.Type == Flavor.Type));
 }
 
-internal sealed record WindowsSnapshot(uint Sequence, string? Text, byte[]? Png, long OversizedPngBytes = 0);
+internal enum ClipboardClass { Text, Image, Secret, Unsupported, Empty }
+internal sealed record WindowsSnapshot(uint Sequence, ClipboardClass Class, string? Text = null, byte[]? Png = null,
+    byte[]? Dib = null, long OversizedPngBytes = 0);
 
 internal interface IWindowsClipboard
 {
     uint Sequence { get; }
     bool Owned { get; }
-    string? Inspect();
-    Task<WindowsSnapshot?> ReadAsync(uint expectedSequence);
+    WindowsSnapshot? Read(uint expectedSequence);
     bool Publish(ClipboardFlavor formats, bool concealed, uint expectedSequence);
     bool Render(ClipboardFlavor format, WindowsContent content);
     bool RenderAll(ClipboardFlavor formats, WindowsContent content);
@@ -39,14 +39,12 @@ internal interface IWindowsClipboard
 }
 
 // Mutations and all native clipboard calls run on the clipboard window's thread.
-// Only format replies are posted back. WM_RENDERFORMAT must return with its data installed.
+// Push results and format replies return to this thread. WM_RENDERFORMAT installs data synchronously.
 internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardItem, Task<ClipboardBitmap?>> decode,
-    Action<Action> post, Action<CancellationTokenSource, TimeSpan>? scheduleDeadline = null)
+    Func<byte[], Task<byte[]?>> encodeDib, Action<Action> post, Action<CancellationTokenSource, TimeSpan>? scheduleDeadline = null)
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
     private readonly Action<CancellationTokenSource, TimeSpan> armDeadline = scheduleDeadline ?? ((source, delay) => source.CancelAfter(delay));
-    // Commit a replacement and retire its predecessor before releasing any queued cmd=3 replies.
-    // The transport serializes records, but cannot see the lifetime of a clipboard declaration.
     private readonly SemaphoreSlim writes = new(1, 1);
     private IMacClipboard? mac;
     private CancellationToken disconnected, publications;
@@ -59,27 +57,16 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     private bool enabled, refreshing, concealed;
     private (long Generation, uint Sequence)? nextRefresh;
     private long generation, refreshNumber;
-    private uint? localSequence;
+    private uint? syncedSequence;
     private ClipboardWriteMarker? lastWrite;
-    // The reader can receive cmd=3 while the STA is blocked inside another process's GetClipboardData.
-    private sealed class Declaration
-    {
-        internal readonly CancellationToken Requests;
-        private CancellationTokenSource? pending;
-        internal Declaration(CancellationToken cycle)
-        {
-            pending = CancellationTokenSource.CreateLinkedTokenSource(cycle);
-            Requests = pending.Token;
-        }
-        // Only the STA retires declarations; the reader holds the captured token.
-        internal void Retire()
-        {
-            pending?.Cancel();
-            pending?.Dispose();
-            pending = null;
-        }
-    }
-    private volatile Declaration? outstanding;
+    private Task<PushResult>? pushing;
+    private uint pushingSequence;
+    private bool pushInvalidated, reconcileAfterPush;
+    // The Windows sequence when a Mac change arrived during a push; that Mac copy is newer than it.
+    private uint? deferredMac;
+    private TaskCompletionSource? pasteReady;
+    private sealed record PushResult(bool Sent, ClipboardWriteMarker? Marker = null, string? Notice = null);
+    private const string FilesNotice = "Clipboard not synced: files can't be copied — drag them into the viewer instead.";
     private Task<WindowsContent>? cached;
     private ClipboardFlavor remaining;
     internal Origin Origin { get; private set; }
@@ -91,14 +78,16 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         (mac, this.disconnected) = (session, disconnected);
         if (!sync || publications.IsCancellationRequested) return;
         StartMonitoring(publications);
-        if (windows.Owned || !WindowsChanged()) MacChanged();
+        if (windows.Owned || windows.Sequence == syncedSequence) MacChanged();
+        else Reconcile();
     }
 
     public void Enable(CancellationToken publications = default)
     {
         if (CanPublish || mac == null) return;
         StartMonitoring(publications);
-        if (outstanding == null) localSequence = windows.Sequence;
+        syncedSequence = null;
+        Reconcile();
     }
 
     private void StartMonitoring(CancellationToken publications)
@@ -116,73 +105,146 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         enabled = true;
     }
 
-    // A supported Windows copy takes precedence at attach, even when its data exceeds the limit.
-    public bool WindowsChanged()
+    public void UserSessionChanged()
     {
-        if (!CanPublish || mac == null || windows.Owned || windows.Sequence == localSequence) return false;
-        var sequence = windows.Sequence;
-        var type = windows.Inspect();
-        if (windows.Owned || windows.Sequence != sequence) return false;
-        using var limit = Deadline(publishing: true);
-        // Preserve an existing obligation if the writer lock times out. A later cmd=3 must
-        // still get an empty answer for that older sequence. Once started, these writes finish.
-        if (type == PasteboardTypes.Utf8Text)
-        {
-            var read = windows.ReadAsync(sequence).WaitAsync(limit.Token).GetAwaiter().GetResult();
-            if (read?.Text == null || windows.Owned || windows.Sequence != read.Sequence) return true;
-            sequence = read.Sequence;
-            var (flavors, notice) = ClipboardFormats.ToMac(read.Text, null);
-            if (notice != null) Notice?.Invoke(notice);
-            if (flavors.Count != 0)
-            {
-                SendLocal(mac, sequence, flavors, LocalWrite.Publish, limit.Token);
-                return true;
-            }
-        }
-        else if (type != null)
-        {
-            SendLocal(mac, sequence, [new(type, [])], LocalWrite.Declare, limit.Token);
-            return true;
-        }
-        if (Origin == Origin.Windows) SendLocal(mac, sequence, [], LocalWrite.Declare, limit.Token);
-        else { ResetOrigin(); localSequence = sequence; }
-        return type != null;
+        syncedSequence = null;
+        pushInvalidated = pushing != null;
+        reconcileAfterPush = false;
+        deferredMac = null;
+        ++refreshNumber;
+        refreshing = false;
+        nextRefresh = null;
     }
 
-    private enum LocalWrite { Declare, Publish, PublishAndStop }
-
-    private void SendLocal(IMacClipboard session, uint sequence, IReadOnlyList<PasteboardItem> flavors,
-        LocalWrite kind, CancellationToken ct)
+    public Task BeforePaste()
     {
-        var marker = flavors.Count == 0 ? null : new ClipboardWriteMarker();
-        PasteboardItem[] board = marker == null ? [] : [.. flavors, kind == LocalWrite.Declare ? marker.Flavor : marker.DataFlavor];
-        writes.Wait(ct);
+        Reconcile();
+        if (!CanPublish || windows.Owned || windows.Sequence == syncedSequence) return Task.CompletedTask;
+        pasteReady ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return pasteReady.Task;
+    }
+
+    public void Reconcile()
+    {
+        long start = Stopwatch.GetTimestamp();
+        uint sequence = windows.Sequence;
+        if (!CanPublish || mac == null || windows.Owned || sequence == syncedSequence || pushing != null)
+        {
+            if (pushing != null) reconcileAfterPush = true;
+            Log(sequence, null, "skipped", 0, start);
+            return;
+        }
+        WindowsSnapshot? snapshot;
+        try { snapshot = windows.Read(sequence); }
+        catch (Exception error) when (ClipboardFailure(error)) { snapshot = null; }
+        if (snapshot == null || snapshot.Sequence != sequence || windows.Sequence != sequence || windows.Owned)
+        {
+            Log(sequence, snapshot?.Class, "read-failed", 0, start);
+            return;
+        }
+
+        if (!CanPublish)
+        {
+            Log(sequence, snapshot.Class, "skipped", 0, start);
+            return;
+        }
+        var session = mac;
+        // The budget covers the write, not the image encoding; Push arms it.
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
+        pushingSequence = sequence;
+        var work = pushing = Task.Run(() => Push(session, snapshot, start, limit));
+        _ = CompletePush(work);
+    }
+
+    private static void Log(uint sequence, ClipboardClass? kind, string action, long bytes, long start) =>
+        Trace.WriteLine($"Clipboard sequence={sequence} class={kind?.ToString() ?? "unknown"} action={action} bytes={bytes} elapsedMs={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0}");
+
+    private async Task<PushResult> Push(IMacClipboard session, WindowsSnapshot snapshot, long start, CancellationTokenSource limit)
+    {
+        long bytes = snapshot.OversizedPngBytes;
         try
         {
-            var next = kind == LocalWrite.Declare && marker != null ? new Declaration(Lifetime) : null;
-            try
+            var png = snapshot.Png;
+            if (snapshot.Dib != null)
             {
-                if (kind != LocalWrite.Declare) session.Publish(board, kind == LocalWrite.Publish, ct).GetAwaiter().GetResult();
-                else if (next != null) session.Declare(board, (reply, expires) => DataRequested(next, reply, expires), ct).GetAwaiter().GetResult();
-                else session.Revoke(ct).GetAwaiter().GetResult();
+                png = await encodeDib(snapshot.Dib).ConfigureAwait(false);
+                if (png == null)
+                {
+                    Log(snapshot.Sequence, snapshot.Class, "read-failed", snapshot.Dib.Length, start);
+                    return new(false);
+                }
             }
-            catch { next?.Retire(); throw; }
-            ResetOrigin(next);
-            localSequence = sequence;
-            lastWrite = marker;
-            if (marker != null) Origin = Origin.Windows;
+            var mapped = ClipboardFormats.ToMac(snapshot.Text, png, snapshot.OversizedPngBytes);
+            bytes = mapped.Bytes;
+            var marker = mapped.Items.Count == 0 ? null : new ClipboardWriteMarker();
+            PasteboardItem[] board = marker == null ? [] : [.. mapped.Items, marker.DataFlavor];
+            armDeadline(limit, Budget);
+            await writes.WaitAsync(limit.Token).ConfigureAwait(false);
+            try { await session.Publish(board, true, limit.Token).ConfigureAwait(false); }
+            finally { writes.Release(); }
+            string action = marker != null ? "pushed" : mapped.Notice != null ? "over-limit" : "cleared";
+            Log(snapshot.Sequence, snapshot.Class, action, bytes, start);
+            return new(true, marker, snapshot.Class == ClipboardClass.Unsupported ? FilesNotice : mapped.Notice);
         }
-        finally { writes.Release(); }
+        catch (Exception error)
+        {
+            Log(snapshot.Sequence, snapshot.Class, "push-failed", bytes, start);
+            return new(false, Notice: error is OperationCanceledException ? null : $"Clipboard: {error.Message}");
+        }
+        finally { limit.Dispose(); }
     }
 
-    public void MacChanged()
+    private async Task CompletePush(Task<PushResult> work)
+    {
+        await work.ConfigureAwait(false);
+        post(() => FinishPush(work));
+    }
+
+    private void FinishPush(Task<PushResult> work)
+    {
+        if (pushing != work) return;
+        pushing = null;
+        var result = work.GetAwaiter().GetResult();
+        if (result.Sent)
+        {
+            // Keep the marker even after cmd=11, so the Mac's echo of this write is still recognized.
+            ResetOrigin();
+            if (!pushInvalidated) syncedSequence = pushingSequence;
+            lastWrite = result.Marker;
+            if (lastWrite != null) Origin = Origin.Windows;
+        }
+        if (!pushInvalidated && result.Notice != null) Notice?.Invoke(result.Notice);
+        bool follow = reconcileAfterPush || !pushInvalidated && windows.Sequence != pushingSequence;
+        pushInvalidated = reconcileAfterPush = false;
+        if (follow && CanPublish) Reconcile();
+        if (pushing != null) return;
+        if (windows.Owned || syncedSequence == windows.Sequence || !CanPublish) ReleasePaste();
+        // The marker check in Refresh drops the Mac's echo of this push; a real Mac copy is newer and wins.
+        if (deferredMac is { } since)
+        {
+            deferredMac = null;
+            MacChanged(since);
+        }
+    }
+
+    private void ReleasePaste()
+    {
+        pasteReady?.TrySetResult();
+        pasteReady = null;
+    }
+
+    public void MacChanged() => MacChanged(null);
+
+    // since: the Windows sequence when the Mac reported the change, if it was deferred.
+    private void MacChanged(uint? since)
     {
         if (!CanPublish || mac == null) return;
-        if (refreshing) { nextRefresh = (generation, windows.Sequence); return; }
+        var sequence = since ?? windows.Sequence;
+        if (pushing != null) { deferredMac = sequence; return; }
+        if (refreshing) { nextRefresh = (generation, sequence); return; }
         refreshing = true;
         var number = ++refreshNumber;
         var stamp = generation;
-        var sequence = windows.Sequence;
         _ = Refresh(mac, number, stamp, sequence);
     }
 
@@ -204,13 +266,16 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
                 if (generation == latest.Generation && (currentSequence == latest.Sequence || windows.Owned)) MacChanged();
                 return;
             }
+            if (pushing != null) { deferredMac = sequence; return; }
             if (generation != stamp || (currentSequence != sequence && !windows.Owned)) return;
             if (reply == null || !reply.IsPromise) return;
             if (lastWrite is { } marker)
             {
                 if (marker.IsIn(reply)) return;
-                ResetOrigin(); // The Mac replaced the declaration, even if Windows is busy and publication fails.
+                ResetOrigin(); // The Mac replaced our copy, even if Windows is busy and publication fails.
             }
+            // This Mac copy is newer than a Windows copy not yet pushed, even if Windows is busy below.
+            if (!windows.Owned) syncedSequence = currentSequence;
             var item = reply.Items.FirstOrDefault() ?? [];
             bool has(string type) => item.Any(f => f.Type == type);
             var formats = has(PasteboardTypes.Utf8Text) || has(PasteboardTypes.Utf16Text) ? ClipboardFlavor.Text :
@@ -227,6 +292,7 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
                 remaining = formats;
                 concealed = sensitive;
                 Origin = Origin.Mac;
+                ReleasePaste();
             }
         });
     }
@@ -236,10 +302,8 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         if (Origin == Origin.Mac) ResetOrigin();
     }
 
-    private void ResetOrigin(Declaration? declaration = null)
+    private void ResetOrigin()
     {
-        if (!ReferenceEquals(outstanding, declaration)) outstanding?.Retire();
-        outstanding = declaration;
         lastWrite = null;
         generation++;
         Origin = Origin.None;
@@ -250,9 +314,9 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         cached = null;
     }
 
-    private CancellationTokenSource Deadline(bool publishing = false)
+    private CancellationTokenSource Deadline()
     {
-        var limit = CancellationTokenSource.CreateLinkedTokenSource(Lifetime, publishing ? publications : default);
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
         armDeadline(limit, Budget);
         return limit;
     }
@@ -297,61 +361,6 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
 
     public void RenderAll() => Render(remaining, true, null);
 
-    // Called directly by the session reader. Start the fallback timer at receipt, even if the STA
-    // is busy. Only the clipboard read is posted; writing the reply never needs the UI or the STA.
-    private async Task DataRequested(Declaration declaration, ClipboardReply reply, CancellationToken expires)
-    {
-        using var valid = CancellationTokenSource.CreateLinkedTokenSource(declaration.Requests, expires);
-        var cycle = valid.Token;
-        if (cycle.IsCancellationRequested) return;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cycle);
-        armDeadline(limit, Budget);
-        var ct = limit.Token;
-        var snapshot = new TaskCompletionSource<IReadOnlyList<PasteboardItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        post(() =>
-        {
-            try { snapshot.TrySetResult(ReadImage(declaration, ct)); }
-            catch (Exception error) when (ClipboardFailure(error)) { snapshot.TrySetResult([]); }
-        });
-        try
-        {
-            var flavors = await snapshot.Task.WaitAsync(ct).ConfigureAwait(false);
-            await SendReply(flavors, ct).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is ArgumentException or OperationCanceledException)
-        {
-            // Encoding or waiting for a write can fail before the token is spent.
-            if (!cycle.IsCancellationRequested)
-            {
-                try { await SendReply([], cycle).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
-            }
-        }
-
-        async Task SendReply(IReadOnlyList<PasteboardItem> flavors, CancellationToken token)
-        {
-            await writes.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                await reply(flavors, token).ConfigureAwait(false);
-            }
-            finally { writes.Release(); }
-        }
-    }
-
-    private IReadOnlyList<PasteboardItem> ReadImage(Declaration declaration, CancellationToken ct)
-    {
-        if (ct.IsCancellationRequested || !ReferenceEquals(outstanding, declaration) ||
-            localSequence is not { } sequence || windows.Owned || windows.Sequence != sequence) return [];
-        var read = windows.ReadAsync(sequence).WaitAsync(ct).GetAwaiter().GetResult();
-        if (read == null || windows.Owned || windows.Sequence != read.Sequence) return [];
-        localSequence = read.Sequence;
-        var mapped = ClipboardFormats.ToMac(null, read.Png, read.OversizedPngBytes);
-        if (mapped.Notice != null) Notice?.Invoke(mapped.Notice);
-        return mapped.Items;
-    }
-
     // The power callback's deadline includes waiting for the STA. A native GetClipboardData call
     // or a record already on the wire cannot be interrupted; neither holds up the power callback.
     public async Task SuspendAsync(CancellationToken ct)
@@ -377,22 +386,8 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     private void SuspendOnClipboardThread(CancellationToken ct)
     {
         if (!CanPublish || mac == null || ct.IsCancellationRequested) return;
-        if (outstanding is { } declaration)
-        {
-            using var permit = CancellationTokenSource.CreateLinkedTokenSource(ct, publications);
-            SettleImage(mac, declaration, LocalWrite.Publish, permit.Token);
-        }
-        else if (Origin == Origin.Mac) Render(remaining, true, ct);
-    }
-
-    private bool SettleImage(IMacClipboard session, Declaration declaration, LocalWrite kind, CancellationToken ct)
-    {
-        var data = ReadImage(declaration, ct);
-        ct.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(outstanding, declaration) || localSequence is not { } sequence) return false;
-        try { SendLocal(session, sequence, data, kind, ct); }
-        catch (ArgumentException) { SendLocal(session, sequence, [], kind, ct); }
-        return true;
+        if (pushing != null) Wait(pushing, ct);
+        if (Origin == Origin.Mac) Render(remaining, true, ct);
     }
 
     public void Settle(CancellationToken ct)
@@ -408,21 +403,18 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         ct = limit.Token;
         try
         {
-            if (outstanding is { } declaration && SettleImage(mac, declaration, LocalWrite.PublishAndStop, ct))
+            if (pushing is { } work)
             {
-                MonitoringStopped();
-                return;
+                Wait(work, ct);
+                FinishPush(work);
             }
             if (Origin == Origin.Mac) Render(remaining, true, ct);
         }
         catch (Exception error) when (ClipboardFailure(error)) { }
 
-        // Even if rendering used the whole budget, queue selector=2. Keep the old
-        // obligations until it actually goes out. A subsequent enable waits for this stop.
+        // Even after the deadline, selector=2 must follow any push that resumes monitoring.
         var cycle = monitoring;
-        Task stop;
-        try { stopping = stop = mac.Monitor(false, Lifetime); }
-        catch (Exception error) when (ClipboardFailure(error)) { return; }
+        var stop = stopping = StopAfterPush(mac, pushing, Lifetime);
         try { Wait(stop, ct); MonitoringStopped(); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { _ = FinishStop(); }
         catch (Exception error) when (ClipboardFailure(error)) { stopping = null; }
@@ -440,10 +432,18 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
         }
     }
 
+    private static async Task StopAfterPush(IMacClipboard session, Task? push, CancellationToken ct)
+    {
+        if (push != null) await push.ConfigureAwait(false);
+        await session.Monitor(false, ct).ConfigureAwait(false);
+    }
+
     private void MonitoringStopped()
     {
         stopping = null;
         enabled = false;
+        if (pushing is { IsCompleted: true } work) FinishPush(work);
+        ReleasePaste();
         DetachFormats();
         EndMonitoringCycle();
     }
@@ -471,10 +471,17 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     public void Detach()
     {
         stopping = null;
-        EndMonitoringCycle();
-        DetachFormats();
-        mac = null;
-        localSequence = null;
         enabled = false;
+        // A push that reached the Mac before the disconnect still counts; the reconnect must not repeat it.
+        if (pushing is { IsCompleted: true } done) FinishPush(done);
+        EndMonitoringCycle();
+        var marker = lastWrite;
+        DetachFormats();
+        lastWrite = marker;
+        pushing = null;
+        pushInvalidated = reconcileAfterPush = false;
+        deferredMac = null;
+        ReleasePaste();
+        mac = null;
     }
 }

@@ -22,7 +22,7 @@ public class WindowsClipboardTests
     [Theory]
     [InlineData("PNG")]
     [InlineData(null)] // CF_UNICODETEXT
-    public async Task AFormatItsOwnerHasNotRenderedLeavesTheCopyForTheNextRead(string? format)
+    public void AFormatItsOwnerHasNotRenderedLeavesTheCopyForTheNextRead(string? format)
     {
         nint owner = MessageWindow(), reader = MessageWindow();
         try
@@ -37,7 +37,7 @@ public class WindowsClipboardTests
             finally { CloseClipboard(); }
 
             var clipboard = new WindowsClipboard(reader);
-            Assert.Null(await clipboard.ReadAsync(clipboard.Sequence));
+            Assert.Null(clipboard.Read(clipboard.Sequence));
         }
         finally
         {
@@ -55,44 +55,68 @@ public class WindowsClipboardTests
     public async Task FailedEnableRestoresMenuAndRevokesPublicationPermission()
     {
         bool menu = true; // The toggle was just clicked.
-        var preference = new ClipboardPreference(false, value => menu = value);
+        var saved = new List<bool>();
+        var preference = new ClipboardPreference(false, value => menu = value, saved.Add);
         CancellationToken permit = default;
         await Assert.ThrowsAsync<IOException>(() => preference.SetAsync(true, token =>
         {
             permit = token;
             return Task.FromException(new IOException("monitoring failed"));
         }, () => Task.CompletedTask));
+        Assert.Empty(saved);
         Assert.False(menu);
         Assert.False(preference.Enabled);
         Assert.True(permit.IsCancellationRequested);
     }
 
+    [Fact]
+    public async Task AttachFailureLeavesStoredPreferenceAndOnlyExplicitTogglesSave()
+    {
+        var saved = new List<bool>();
+        bool menu = true;
+        var preference = new ClipboardPreference(true, value => menu = value, saved.Add);
+        preference.EnableFailed(preference.Token);
+        Assert.False(menu);
+        Assert.Empty(saved);
+        await preference.SetAsync(true, _ => Task.CompletedTask, () => Task.CompletedTask);
+        Assert.True(menu);
+        await preference.SetAsync(false, _ => Task.CompletedTask, () => Task.CompletedTask);
+        Assert.False(menu);
+        Assert.Equal([true, false], saved);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnotherClipboardWindowSkipsOnlyExcludedCopies(bool text)
+    public async Task HistoryPickReadsTextOrImageAndExcludeAloneIsSecret(bool text)
     {
         var flavor = text ? ClipboardFlavor.Text : ClipboardFlavor.Png;
         WindowsClipboard first = null!, second = null!;
-        var a = new ClipboardThread(h => first = new(h), (_, _) => { });
+        nint owner = 0;
+        var a = new ClipboardThread(h => { owner = h; first = new(h); }, (_, _) => { });
         var b = new ClipboardThread(h => second = new(h), (_, _) => { });
         try
         {
-            foreach (bool concealed in new[] { true, false })
+            await a.Invoke(() =>
             {
-                await a.Invoke(() =>
-                {
-                    Assert.True(first.Publish(flavor, concealed, first.Sequence));
-                    Assert.True(first.RenderAll(flavor, new("test", new([1], [2]))));
-                });
-                await b.Invoke(() =>
-                {
-                    Assert.False(second.Owned);
-                    Assert.Equal(concealed ? null : flavor == ClipboardFlavor.Text ? PasteboardTypes.Utf8Text : PasteboardTypes.Png, second.Inspect());
-                    var read = second.ReadAsync(second.Sequence).GetAwaiter().GetResult();
-                    if (concealed) Assert.Null(read); else Assert.NotNull(read);
-                });
-            }
+                Assert.True(first.Publish(flavor, true, first.Sequence));
+                Assert.True(first.RenderAll(flavor, new("test", new([1], [2]))));
+            });
+            await b.Invoke(() => Assert.Equal(ClipboardClass.Secret, second.Read(second.Sequence)?.Class));
+            await a.Invoke(() =>
+            {
+                Assert.True(OpenClipboard(owner));
+                try { WindowsClipboard.Delay(RegisterClipboardFormatW("ClipboardHistoryItemId")); }
+                finally { CloseClipboard(); }
+            });
+            await b.Invoke(() =>
+            {
+                var read = second.Read(second.Sequence);
+                Assert.NotNull(read);
+                Assert.Equal(text ? ClipboardClass.Text : ClipboardClass.Image, read.Class);
+                if (text) Assert.Equal("test", read.Text);
+                else Assert.Equal(1, read.Png![0]);
+            });
         }
         finally { await a.Invoke(first.ClearOwned); await a.Stop(); await b.Stop(); }
     }
@@ -107,8 +131,6 @@ public class WindowsClipboardTests
                 new PasteboardItem[][] { [new(PasteboardTypes.Png, formats ? [] : [1, 2, 3])] }));
         }
         public Task Monitor(bool enabled, CancellationToken ct) => Task.CompletedTask;
-        public Task Declare(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct) => throw new InvalidOperationException();
-        public Task Revoke(CancellationToken ct) => throw new InvalidOperationException();
         public Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct) => throw new InvalidOperationException();
     }
 
@@ -127,7 +149,7 @@ public class WindowsClipboardTests
             ownerId = Environment.CurrentManagedThreadId;
             windows = new(hwnd);
             state = new(windows, _ => Task.FromResult<ClipboardBitmap?>(new([1, 2, 3],
-                PackedDib.FromBgra(1, 1, [0, 0, 0, 255]))), action =>
+                PackedDib.FromBgra(1, 1, [0, 0, 0, 255]))), ClipboardImages.DibToPngAsync, action =>
             {
                 _ = owner!.Invoke(() => { action(); published.TrySetResult(); });
             });

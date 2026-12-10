@@ -11,14 +11,13 @@ public class ClipboardStateTests
     private sealed class Mac : IMacClipboard
     {
         public readonly List<bool> Monitoring = [];
-        public readonly List<IReadOnlyList<PasteboardItem>> Offers = [];
-        public readonly List<IReadOnlyList<PasteboardItem>> Replies = [];
+        public readonly List<IReadOnlyList<PasteboardItem>> Boards = [];
         public readonly Queue<Task<ClipboardMessage>> Formats = new();
         public Task<ClipboardMessage> Data = Task.FromResult(Board(false, new PasteboardItem(PasteboardTypes.Png, [1])));
         public readonly TaskCompletionSource DataFetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int FormatRequests, DataRequests, Revokes;
+        public int FormatRequests, DataRequests;
         public bool RejectData, RejectMonitor;
-        public Func<Task>? BeforeMarkedWrite;
+        public Task? WriteGate;
         public Task? PendingStop;
         public Task Monitor(bool enable, CancellationToken ct)
         {
@@ -38,53 +37,43 @@ public class ClipboardStateTests
             return Formats.TryDequeue(out var next) ? next :
                 Task.FromResult(Board(true, new PasteboardItem(PasteboardTypes.Png, []), new(PasteboardTypes.Concealed, [])));
         }
-        public ClipboardDemand? Demand;
-        public Action? BeforeDeclare;
-        public Task Request() => Demand?.Invoke(Fulfil, CancellationToken.None) ?? Task.CompletedTask;
-        public Task Declare(IReadOnlyList<PasteboardItem> formats, ClipboardDemand demand, CancellationToken ct)
+        public async Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct)
         {
-            BeforeDeclare?.Invoke();
-            Offers.Add(formats);
-            Demand = demand;
-            return Task.CompletedTask;
+            Assert.True(resumeMonitoring);
+            if (WriteGate != null) await WriteGate.WaitAsync(ct);
+            if (RejectData) throw new IOException("write failed");
+            Boards.Add(flavors);
         }
-        public int Publications;
-        public Task Publish(IReadOnlyList<PasteboardItem> flavors, bool resumeMonitoring, CancellationToken ct)
-        {
-            Publications++;
-            if (!resumeMonitoring) Monitoring.Add(false);
-            return Fulfil(flavors, ct);
-        }
-        public async Task Fulfil(IReadOnlyList<PasteboardItem> flavors, CancellationToken ct)
-        {
-            if (flavors.Count == 2 && BeforeMarkedWrite != null) await BeforeMarkedWrite().ConfigureAwait(false);
-            if (RejectData && flavors.Count != 0) throw new ArgumentException("Compressed size");
-            Replies.Add(flavors);
-        }
-        public Task Revoke(CancellationToken ct) { Revokes++; return Task.CompletedTask; }
     }
 
     private sealed class Windows : IWindowsClipboard
     {
         public uint Sequence { get; set; } = 1;
-        public bool Owned { get; set; }
-        public string? Type;
+        public bool Owned { get; set; } = true;
+        public ClipboardClass Kind = ClipboardClass.Text;
+        public long Oversized;
         public string Text = "hello";
         internal static readonly byte[] Image = [0x89, 0x50];
-        public bool Busy, Concealed;
+        public bool Busy, Concealed, RejectPublish;
         public int Reads, Clears;
         public ClipboardFlavor Published, Rendered;
-        public string? Inspect() => Type;
-        public Task<WindowsSnapshot?> ReadAsync(uint expectedSequence)
+        public WindowsSnapshot? Read(uint expectedSequence)
         {
             Assert.Equal(Sequence, expectedSequence);
             Reads++;
-            return Task.FromResult<WindowsSnapshot?>(Busy ? null : Type == PasteboardTypes.Png
-                ? new(Sequence, null, Image) : new(Sequence, Text, null));
+            if (Busy) return null;
+            return Kind switch
+            {
+                ClipboardClass.Text => new(Sequence, Kind, Text: Text),
+                ClipboardClass.Image when Oversized != 0 => new(Sequence, Kind, OversizedPngBytes: Oversized),
+                ClipboardClass.Image => new(Sequence, Kind, Png: Image),
+                _ => new(Sequence, Kind)
+            };
         }
         public bool Publish(ClipboardFlavor formats, bool concealed, uint expected)
         {
             Assert.Equal(Sequence, expected);
+            if (RejectPublish) return false;
             (Owned, Published, Concealed) = (true, formats, concealed);
             Sequence++;
             return true;
@@ -105,7 +94,7 @@ public class ClipboardStateTests
     private readonly Channel<Action> posted = Channel.CreateUnbounded<Action>();
     private Action<CancellationTokenSource, TimeSpan>? nextDeadline;
     public ClipboardStateTests() => state = new(win, image => Task.FromResult<ClipboardBitmap?>(new(image.Data, [2])),
-        action => posted.Writer.TryWrite(action), (source, due) => Interlocked.Exchange(ref nextDeadline, null)?.Invoke(source, due));
+        _ => throw new InvalidOperationException(), action => posted.Writer.TryWrite(action), (source, due) => Interlocked.Exchange(ref nextDeadline, null)?.Invoke(source, due));
 
     // Observe the real requested budget and let the test choose when the timer fires.
     private async Task<CancellationTokenSource> NextDeadline(int seconds = 5)
@@ -118,29 +107,13 @@ public class ClipboardStateTests
     }
 
     private void Attach(bool enabled = true) => state.Attach(mac, enabled, TestContext.Current.CancellationToken);
-    private async Task Dispatch() => (await posted.Reader.ReadAsync(TestContext.Current.CancellationToken))();
-
-    [Fact]
-    public void UnreadableTextLeavesPreviousDeclarationAndRetriesTheSameSequence()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        win.Sequence++;
-        win.Type = PasteboardTypes.Utf8Text;
-        win.Busy = true;
-        state.WindowsChanged();
-        Assert.Equal(0, mac.Revokes);
-        Assert.Equal(Origin.Windows, state.Origin);
-        win.Busy = false;
-        state.WindowsChanged();
-        Assert.Equal(1, mac.Publications);
-    }
+    private async Task Dispatch(CancellationToken ct) => (await posted.Reader.ReadAsync(ct))();
 
     [Fact(Timeout = 5000)]
     public async Task LateDataServesTheNextRenderWithOneFetch()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         var data = mac.Data;
         var pending = new TaskCompletionSource<ClipboardMessage>();
         mac.Data = pending.Task;
@@ -157,188 +130,20 @@ public class ClipboardStateTests
         Assert.Equal(1, mac.DataRequests);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void MonitoringWriteFailureLeavesSyncDisabledAndCanEnableLater(bool attach)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        mac.RejectMonitor = true;
-        if (attach) Assert.Throws<IOException>(() => Attach());
-        else { Attach(false); Assert.Throws<IOException>(() => state.Enable(ct)); }
-        Assert.False(state.Enabled);
-        win.Type = PasteboardTypes.Png;
-        Assert.False(state.WindowsChanged());
-        Assert.Empty(mac.Offers);
-        mac.RejectMonitor = false;
-        state.Enable(ct);
-        Assert.True(state.Enabled);
-    }
-
-    [Fact(Timeout = 5000)]
-    public async Task EnableWaitsForPendingStopAndPreservesOldDemandUntilItCommits()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        mac.PendingStop = stop.Task;
-        state.Settle(new CancellationToken(true));
-        var ct = TestContext.Current.CancellationToken;
-        var timer = NextDeadline();
-        var enable = Task.Run(() => state.Enable(ct), ct);
-        (await timer.WaitAsync(ct)).Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => enable);
-        Assert.Equal([true, false], mac.Monitoring);
-        Assert.True(state.Enabled); // Last confirmed wire state, with publications still disabled.
-        var demand = mac.Request();
-        await Dispatch();
-        await demand;
-        Assert.Equal(Windows.Image, Assert.Single(Assert.Single(mac.Replies)).Data);
-        stop.SetResult();
-        state.Enable(TestContext.Current.CancellationToken);
-        await Dispatch(); // The old stop completion must not disable the new monitoring cycle.
-        Assert.True(state.Enabled);
-        Assert.Equal(Origin.None, state.Origin);
-        Assert.Equal([true, false, true], mac.Monitoring);
-    }
-
-    [Fact]
-    public async Task SyncOffStopsQueuedWindowsAndMacPublicationsBeforeSettle()
-    {
-        using var permit = new CancellationTokenSource();
-        state.Attach(mac, true, TestContext.Current.CancellationToken, permit.Token);
-        permit.Cancel();
-        win.Sequence++;
-        win.Type = PasteboardTypes.Utf8Text;
-        Assert.False(state.WindowsChanged());
-        await Dispatch(); // Mac formats were requested before off, but are only now dispatched.
-        Assert.False(win.Owned);
-        state.Settle(TestContext.Current.CancellationToken);
-        win.Sequence++;
-        Assert.False(state.WindowsChanged());
-        Assert.Empty(mac.Replies);
-        Assert.Empty(mac.Offers);
-    }
-
-    [Fact]
-    public async Task FailedReplacementLeavesItsPredecessorsDemandAnswerable()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        win.Sequence++;
-        Task? demand = null;
-        mac.BeforeDeclare = () => { demand = mac.Request(); throw new OperationCanceledException(); };
-        Assert.Throws<OperationCanceledException>(() => state.WindowsChanged());
-        await Dispatch();
-        await demand!;
-        Assert.Empty(Assert.Single(mac.Replies));
-        Assert.Single(mac.Offers);
-        Assert.Equal(Origin.Windows, state.Origin);
-    }
-
-    [Fact]
-    public void ScreenshotBeforeConnectionIsDeclaredWithoutReading()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        Assert.Equal([true], mac.Monitoring);
-        Assert.Contains(Assert.Single(mac.Offers), f => f.Type == PasteboardTypes.Png);
-        Assert.Equal(0, win.Reads);
-        Assert.Equal(0, mac.FormatRequests);
-        win.Sequence++;
-        win.Type = null;
-        state.WindowsChanged();
-        Assert.Equal(1, mac.Revokes);
-        Assert.Equal(Origin.None, state.Origin);
-    }
-
-    [Fact]
-    public async Task NewTextIsSentWithItsMarkerAndNoDemandCanOverwriteIt()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var oldImageRequest = mac.Request();
-        win.Type = PasteboardTypes.Utf8Text;
-        win.Text = "new\r\ntext";
-        win.Sequence++;
-        state.WindowsChanged();
-        await Dispatch();
-        await oldImageRequest;
-        var sent = Assert.Single(mac.Replies);
-        Assert.Equal("new\ntext"u8.ToArray(), Assert.Single(sent, f => f.Type == PasteboardTypes.Utf8Text).Data);
-        Marker(sent, data: true);
-        Assert.Equal(1, mac.Publications);
-        await mac.Request();
-        Assert.Single(mac.Replies);
-        Assert.Single(mac.Offers);
-        Assert.Equal(1, win.Reads);
-    }
-
-    [Fact]
-    public async Task EagerTextEchoPreservesWindowsRichClipboard()
-    {
-        win.Type = PasteboardTypes.Utf8Text;
-        Attach();
-        var marker = Marker(Assert.Single(mac.Replies), data: true);
-        uint before = win.Sequence;
-        mac.Formats.Enqueue(Task.FromResult(Board(true, new PasteboardItem(PasteboardTypes.Utf8Text, []), marker with { Data = [] })));
-        state.MacChanged();
-        await Dispatch();
-        Assert.False(win.Owned);
-        Assert.Equal(before, win.Sequence);
-        Assert.Equal(Origin.Windows, state.Origin);
-        Assert.Empty(mac.Offers);
-        await mac.Request();
-        Assert.Single(mac.Replies);
-    }
-
-    [Fact]
-    public void OversizedTextReportsTheLimitAndReleasesPreviousImage()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        string? notice = null;
-        state.Notice += n => notice = n;
-        win.Type = PasteboardTypes.Utf8Text;
-        win.Text = new string('a', ClipboardFormats.TextLimit + 1);
-        win.Sequence++;
-        state.WindowsChanged();
-        Assert.Contains("limit 4 MB", notice);
-        Assert.Empty(mac.Replies);
-        Assert.Single(mac.Offers);
-        Assert.Equal(1, mac.Revokes);
-    }
-
     [Fact]
     public async Task AttachPublishesDelayedFormatsAndIgnoresItsOwnUpdates()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.Equal(ClipboardFlavor.Png | ClipboardFlavor.Dib, win.Published);
         Assert.True(win.Concealed);
-        state.WindowsChanged();
-        Assert.Empty(mac.Offers);
+        state.Reconcile();
+        Assert.Empty(mac.Boards);
         Assert.Equal(0, mac.DataRequests);
         mac.Formats.Enqueue(Task.FromResult(Board(true, new PasteboardItem("unsupported", []))));
         state.MacChanged();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.Equal(1, win.Clears);
-    }
-
-    [Fact]
-    public void EnableIgnoresExistingCopyEvenIfAnUpdateIsQueued()
-    {
-        win.Type = PasteboardTypes.Utf8Text;
-        Attach(false);
-        win.Sequence++;
-        state.Enable(TestContext.Current.CancellationToken);
-        state.WindowsChanged();
-        Assert.Empty(mac.Offers);
-        Assert.Equal(0, mac.FormatRequests);
-        Assert.Equal([true], mac.Monitoring);
-        win.Sequence++;
-        state.WindowsChanged();
-        Assert.Single(mac.Replies);
     }
 
     [Fact]
@@ -348,9 +153,9 @@ public class ClipboardStateTests
         state.MacChanged();
         state.MacChanged();
         Assert.Equal(1, mac.FormatRequests);
-        await Dispatch();
-        Assert.False(win.Owned);
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(ClipboardFlavor.None, win.Published);
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.Equal(2, mac.FormatRequests);
         Assert.True(win.Owned);
     }
@@ -362,96 +167,18 @@ public class ClipboardStateTests
     {
         Attach();
         win.Sequence++;
-        win.Type = PasteboardTypes.Utf8Text;
-        if (notified) state.WindowsChanged();
-        await Dispatch();
+        win.Owned = false;
+        win.Kind = ClipboardClass.Text;
+        if (notified) state.Reconcile();
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.False(win.Owned);
-    }
-
-    private static PasteboardItem Marker(IReadOnlyList<PasteboardItem> offer, bool data = false)
-    {
-        var marker = Assert.Single(offer, f => f.Type.StartsWith("dev.orchardscreen.declaration.", StringComparison.Ordinal));
-        Assert.Equal(data ? new byte[] { 1 } : [], marker.Data);
-        return marker;
-    }
-
-    [Fact]
-    public async Task EchoPreservesWindowsCopyAndFulfilsRequestsBeforeAndAfterFormatReply()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        uint sequence = win.Sequence;
-        var formats = new TaskCompletionSource<ClipboardMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        mac.Formats.Enqueue(formats.Task);
-        state.MacChanged();
-        Assert.Equal(Origin.Windows, state.Origin);
-        await RequestImage();
-
-        // The Mac can add flavors and change their order. Find the marker across the whole archive.
-        formats.SetResult(new(1, 12, [[new(PasteboardTypes.Utf8Text, [])], [Marker(Assert.Single(mac.Offers))]]));
-        await Dispatch();
-        Assert.Equal(Origin.Windows, state.Origin);
-        Assert.False(win.Owned);
-        Assert.Equal(sequence, win.Sequence);
-        Assert.Equal(0, win.Clears);
-        Assert.Equal(0, mac.DataRequests);
-        await RequestImage();
-
-        async Task RequestImage()
-        {
-            var reply = mac.Request();
-            Assert.False(reply.IsCompleted);
-            await Dispatch();
-            await reply;
-            var flavor = Assert.Single(mac.Replies[^1]);
-            Assert.Equal(PasteboardTypes.Png, flavor.Type);
-            Assert.Equal(Windows.Image, flavor.Data);
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RealMacCopyAfterDeclarationPublishesEvenWithAnOlderMarker(bool includeOlderMarker)
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var old = Marker(Assert.Single(mac.Offers));
-        win.Sequence++;
-        state.WindowsChanged();
-        Assert.NotEqual(old.Type, Marker(mac.Offers[^1]).Type);
-
-        PasteboardItem text = new(PasteboardTypes.Utf8Text, []);
-        mac.Formats.Enqueue(includeOlderMarker ? Task.FromResult(Board(true, text, old)) : Task.FromResult(Board(true, text)));
-        state.MacChanged();
-        await Dispatch();
-        Assert.True(win.Owned);
-        Assert.Equal(ClipboardFlavor.Text, win.Published);
-        Assert.Equal(Origin.Mac, state.Origin);
-        await mac.Request();
-        Assert.Empty(mac.Replies);
-    }
-
-    [Fact]
-    public async Task LateEchoOfOldDeclarationCannotRetireNewerWindowsCopy()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        mac.Formats.Enqueue(Task.FromResult(Board(true, mac.Offers[0].ToArray())));
-        state.MacChanged();
-        win.Sequence++;
-        state.WindowsChanged();
-        await Dispatch();
-        Assert.Equal(Origin.Windows, state.Origin);
-        Assert.False(win.Owned);
-        Assert.Equal(2, mac.Offers.Count);
     }
 
     [Fact]
     public async Task PngAndDibRenderFromOneFetch()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         state.Render(ClipboardFlavor.Png);
         state.Render(ClipboardFlavor.Dib);
         Assert.Equal(win.Published, win.Rendered);
@@ -465,7 +192,7 @@ public class ClipboardStateTests
     {
         using var lifetime = new CancellationTokenSource();
         state.Attach(mac, true, lifetime.Token);
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         mac.Data = new TaskCompletionSource<ClipboardMessage>().Task;
         var ct = TestContext.Current.CancellationToken;
         var timer = NextDeadline();
@@ -479,137 +206,34 @@ public class ClipboardStateTests
     }
 
     [Fact]
-    public async Task RequestsGetDataOrEmptyOnlyWhenWeOwnTheDeclaration()
-    {
-        Attach(false);
-        await mac.Request();
-        state.Enable(TestContext.Current.CancellationToken);
-        await mac.Request();
-        Assert.Empty(mac.Replies);
-        win.Type = PasteboardTypes.Png;
-        win.Sequence++;
-        state.WindowsChanged();
-        await Request();
-        Assert.Equal(Windows.Image, Assert.Single(mac.Replies[0]).Data);
-        Assert.Equal(0, mac.Publications);
-        mac.RejectData = true;
-        await Request();
-        Assert.Empty(mac.Replies[1]);
-        win.Busy = true;
-        await Request();
-        Assert.Empty(mac.Replies[2]);
-
-        async Task Request()
-        {
-            var response = mac.Request();
-            await Dispatch();
-            await response;
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SettlesTheOwedSideBeforeStoppingMonitoring(bool fromWindows)
-    {
-        if (fromWindows) win.Type = PasteboardTypes.Png;
-        Attach();
-        if (!fromWindows) await Dispatch();
-        state.Settle(TestContext.Current.CancellationToken);
-        Assert.Equal([true, false], mac.Monitoring);
-        if (fromWindows) { Assert.Single(mac.Replies); Assert.Equal(1, mac.Publications); }
-        else Assert.Equal(win.Published, win.Rendered);
-        Assert.Equal(Origin.None, state.Origin);
-    }
-
-    [Fact]
-    public async Task SuspendSendsTheImageRetiresQueuedDemandsAndKeepsSyncEnabled()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var declarationMarker = Marker(Assert.Single(mac.Offers));
-        var settled = state.SuspendAsync(TestContext.Current.CancellationToken);
-        var queuedDemand = mac.Request();
-        await Dispatch();
-        await settled;
-        await Dispatch();
-        await queuedDemand;
-        await mac.Request();
-        var full = Assert.Single(mac.Replies);
-        Assert.Equal(Windows.Image, Assert.Single(full, f => f.Type == PasteboardTypes.Png).Data);
-        var settledMarker = Marker(full, data: true);
-        Assert.Equal(1, mac.Publications);
-        Assert.NotEqual(declarationMarker.Type, settledMarker.Type);
-        Assert.Equal([true], mac.Monitoring);
-
-        mac.Formats.Enqueue(Task.FromResult(Board(true, settledMarker with { Data = [] })));
-        state.MacChanged();
-        await Dispatch();
-        Assert.False(win.Owned);
-        win.Sequence++;
-        state.WindowsChanged();
-        Assert.Equal(2, mac.Offers.Count);
-    }
-
-    [Fact]
     public async Task SuspendRendersEveryMacFormatAndContinuesToObserveMacChanges()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         state.Render(ClipboardFlavor.Png);
         var settle = state.SuspendAsync(TestContext.Current.CancellationToken);
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         await settle;
         Assert.Equal(win.Published, win.Rendered);
         Assert.Equal(1, mac.DataRequests);
         Assert.Equal([true], mac.Monitoring);
         state.MacChanged();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.Equal(2, mac.FormatRequests);
-    }
-
-    [Fact(Timeout = 5000)]
-    public async Task DemandDeadlineCannotQueueAnEmptyReplyBehindTheSuspendWrite()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        mac.BeforeMarkedWrite = () => { entered.SetResult(); return finish.Task; };
-        var suspend = state.SuspendAsync(ct);
-        var sta = Task.Run(Dispatch, ct);
-        await entered.Task.WaitAsync(ct);
-        // Expire the read before it can run on the STA. Request returns once its
-        // empty fallback is waiting for the writer held by suspend.
-        nextDeadline = (source, due) => { Assert.Equal(TimeSpan.FromSeconds(5), due); source.Cancel(); };
-        Task demand;
-        try
-        {
-            demand = mac.Request();
-            Assert.False(demand.IsCompleted);
-            Assert.Empty(mac.Replies);
-        }
-        finally { finish.SetResult(); }
-        await sta;
-        await suspend;
-        await Dispatch();
-        await demand;
-        Assert.Equal(Windows.Image, Assert.Single(Assert.Single(mac.Replies), f => f.Type == PasteboardTypes.Png).Data);
     }
 
     [Fact(Timeout = 5000)]
     public async Task TimedOutSuspendLeavesMacFormatsAvailableForALaterPaste()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         var data = mac.Data;
         var pending = new TaskCompletionSource<ClipboardMessage>();
         mac.Data = pending.Task;
         using var deadline = new CancellationTokenSource();
         var suspend = state.SuspendAsync(deadline.Token);
         var ct = TestContext.Current.CancellationToken;
-        var rendering = Task.Run(Dispatch, ct);
+        var rendering = Task.Run(() => Dispatch(ct), ct);
         await mac.DataFetchStarted.Task.WaitAsync(ct);
         deadline.Cancel();
         await rendering.WaitAsync(ct);
@@ -622,31 +246,10 @@ public class ClipboardStateTests
     }
 
     [Fact(Timeout = 5000)]
-    public async Task SuspendBudgetIncludesTimeQueuedBehindABusySta()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var ct = TestContext.Current.CancellationToken;
-        var timer = NextDeadline(2);
-        var suspended = state.SuspendAsync(ct);
-        Assert.False(suspended.IsCompleted);
-        (await timer.WaitAsync(ct)).Cancel();
-        await suspended.WaitAsync(ct);
-        await Dispatch();
-        Assert.Empty(mac.Replies);
-        Assert.Equal(0, win.Reads);
-        Assert.Equal([true], mac.Monitoring);
-        var demand = mac.Request();
-        await Dispatch();
-        await demand;
-        Assert.Single(mac.Replies);
-    }
-
-    [Fact(Timeout = 5000)]
     public async Task SettlementSharesOneDeadlineWithRenderAndDisable()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         mac.Data = new TaskCompletionSource<ClipboardMessage>().Task;
         var ct = TestContext.Current.CancellationToken;
         var timer = NextDeadline();
@@ -659,46 +262,12 @@ public class ClipboardStateTests
     }
 
     [Fact]
-    public async Task ClosingWithAQueuedDemandPreservesTheSettledData()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        var queued = mac.Request();
-        state.Settle(TestContext.Current.CancellationToken);
-        await Dispatch();
-        await queued;
-        Assert.Equal(Windows.Image, Assert.Single(Assert.Single(mac.Replies), f => f.Type == PasteboardTypes.Png).Data);
-        Assert.Equal([true, false], mac.Monitoring);
-    }
-
-    [Fact(Timeout = 5000)]
-    public async Task BusyClipboardThreadStillAnswersEachOwedRequest()
-    {
-        win.Type = PasteboardTypes.Png;
-        Attach();
-        // Leave both posted reads in the queue until their deadlines pass.
-        var ct = TestContext.Current.CancellationToken;
-        for (int i = 0; i < 2; i++)
-        {
-            var timer = NextDeadline();
-            var request = mac.Request();
-            (await timer.WaitAsync(ct)).Cancel();
-            await request.WaitAsync(ct);
-        }
-        Assert.Equal(2, mac.Replies.Count);
-        Assert.All(mac.Replies, Assert.Empty);
-        await Dispatch();
-        await Dispatch();
-        Assert.Equal(0, win.Reads);
-    }
-
-    [Fact]
     public async Task NewlyConcealedDataCannotRenderIntoAPublicDeclaration()
     {
         mac.Formats.Enqueue(Task.FromResult(Board(true, new PasteboardItem(PasteboardTypes.Png, []))));
         mac.Data = Task.FromResult(Board(false, new PasteboardItem(PasteboardTypes.Png, [1]), new(PasteboardTypes.Concealed, [])));
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         Assert.False(win.Concealed);
         state.Render(ClipboardFlavor.Png);
         Assert.Equal(ClipboardFlavor.None, win.Rendered);
@@ -710,11 +279,390 @@ public class ClipboardStateTests
     public async Task DisconnectFlushesTheRemainingCachedFormat()
     {
         Attach();
-        await Dispatch();
+        await Dispatch(TestContext.Current.CancellationToken);
         state.Render(ClipboardFlavor.Dib);
         state.Detach();
         Assert.Equal(win.Published, win.Rendered);
         Assert.Equal(1, mac.DataRequests);
         Assert.Equal(0, win.Clears);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CopyPushesDataAndRecognizesItsEcho(bool image)
+    {
+        win.Owned = false;
+        win.Kind = image ? ClipboardClass.Image : ClipboardClass.Text;
+        win.Text = "new\r\ntext";
+        Attach();
+        await Dispatch(TestContext.Current.CancellationToken);
+        var sent = Assert.Single(mac.Boards);
+        Assert.Equal(image ? Windows.Image : "new\ntext"u8.ToArray(), sent[0].Data);
+        Assert.Equal(image ? PasteboardTypes.Png : PasteboardTypes.Utf8Text, sent[0].Type);
+        Assert.Equal(new byte[] { 1 }, sent[1].Data);
+        mac.Formats.Enqueue(Task.FromResult(Board(true, sent[1] with { Data = [] })));
+        state.MacChanged();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.False(win.Owned);
+        Assert.Equal(Origin.Windows, state.Origin);
+        state.Reconcile();
+        Assert.Equal(1, win.Reads);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ActivationAfterFailedReadOrWritePushesSameSequence(bool failedRead)
+    {
+        win.Owned = false;
+        win.Busy = failedRead;
+        mac.RejectData = !failedRead;
+        Attach();
+        if (!failedRead) await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Empty(mac.Boards);
+        win.Busy = mac.RejectData = false;
+        state.Reconcile();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Single(mac.Boards);
+        state.Reconcile();
+        Assert.Equal(2, win.Reads);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task MacCopyAfterAFailedWindowsReadWins()
+    {
+        win.Owned = false;
+        win.Busy = true;
+        Attach();
+        Assert.Empty(mac.Boards);
+        state.MacChanged();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(Origin.Mac, state.Origin);
+        Assert.True(win.Owned);
+        win.Busy = false;
+        state.Reconcile();
+        Assert.Empty(mac.Boards);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task MacCopyDuringAFailedPushStillReachesWindows()
+    {
+        win.Owned = false;
+        mac.RejectData = true;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        Attach();
+        state.MacChanged();
+        Assert.Equal(0, mac.FormatRequests);
+        gate.SetResult();
+        await Dispatch(TestContext.Current.CancellationToken);
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(1, mac.FormatRequests);
+        Assert.Equal(Origin.Mac, state.Origin);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task MacCopySupersedesAPendingWindowsCopyEvenWhenWindowsIsBusy()
+    {
+        win.Owned = false;
+        win.Busy = win.RejectPublish = true;
+        Attach();
+        state.MacChanged();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.False(win.Owned);
+        win.Busy = false;
+        state.Reconcile();
+        Assert.Equal(1, win.Reads);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task DeferredMacChangeKeepsTheWindowsSequenceItArrivedWith()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        mac.RejectData = true;
+        win.Owned = false;
+        Attach();
+        state.MacChanged();
+        win.Sequence++;
+        win.Busy = true;
+        gate.SetResult();
+        await Dispatch(ct);
+        await Dispatch(ct);
+        Assert.Equal(1, mac.FormatRequests);
+        Assert.False(win.Owned);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task PushThatReachedTheMacSurvivesADetachBeforeItsCompletion()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        win.Owned = false;
+        Attach();
+        await posted.Reader.WaitToReadAsync(ct);
+        state.Detach();
+        Attach();
+        await Dispatch(ct);
+        Assert.Single(mac.Boards);
+        Assert.Equal(1, mac.FormatRequests);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task EchoOfAPushInterruptedByASessionChangeIsStillRecognized()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        win.Owned = false;
+        Attach();
+        state.UserSessionChanged();
+        gate.SetResult();
+        await Dispatch(ct);
+        var sent = Assert.Single(mac.Boards);
+        mac.Formats.Enqueue(Task.FromResult(Board(true, sent[1] with { Data = [] })));
+        state.MacChanged();
+        await Dispatch(ct);
+        Assert.False(win.Owned);
+        Assert.Equal(Origin.Windows, state.Origin);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task PasteWhileAFailedPushAwaitsCompletionTriesAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        mac.RejectData = true;
+        win.Owned = false;
+        Attach();
+        await posted.Reader.WaitToReadAsync(ct);
+        mac.RejectData = false;
+        var paste = state.BeforePaste();
+        await Dispatch(ct);
+        await Dispatch(ct);
+        await paste;
+        Assert.Single(mac.Boards);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task BurstCoalescesToLatestCopyAndPasteWaitsForBothPushes()
+    {
+        win.Owned = false;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        Attach();
+        for (int i = 1; i <= 5; i++)
+        {
+            win.Sequence++;
+            win.Text = $"copy {i}";
+            state.Reconcile();
+        }
+        var paste = state.BeforePaste();
+        Assert.False(paste.IsCompleted);
+        gate.SetResult();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.False(paste.IsCompleted);
+        await Dispatch(TestContext.Current.CancellationToken);
+        await paste;
+        Assert.Equal(2, win.Reads);
+        Assert.Equal(2, mac.Boards.Count);
+        Assert.Equal("copy 5"u8.ToArray(), mac.Boards[^1][0].Data);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData("Secret", null)]
+    [InlineData("Empty", null)]
+    [InlineData("Unsupported", "Clipboard not synced: files can't be copied — drag them into the viewer instead.")]
+    [InlineData("Image", "Clipboard not synced: image is 25 MB (limit 24 MB).")]
+    [InlineData("Text", null)]
+    public async Task ForeignCopyReplacesMacContentWithEmptyBoard(string kind, string? expectedNotice)
+    {
+        Attach();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(Origin.Mac, state.Origin);
+        string? notice = null;
+        state.Notice += n => notice = n;
+        win.Owned = false;
+        win.Sequence++;
+        win.Kind = Enum.Parse<ClipboardClass>(kind);
+        win.Text = "";
+        win.Oversized = 25 << 20;
+        state.Reconcile();
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Empty(Assert.Single(mac.Boards));
+        Assert.Equal(expectedNotice, notice);
+        state.Reconcile();
+        Assert.Equal(1, win.Reads);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ReconnectRefreshesMacAndSessionChangeInvalidatesWindowsSequence()
+    {
+        win.Owned = false;
+        Attach();
+        await Dispatch(TestContext.Current.CancellationToken);
+        state.Detach();
+        Attach();
+        Assert.Equal(1, mac.FormatRequests);
+        state.UserSessionChanged();
+        Assert.Single(mac.Boards);
+        state.Reconcile();
+        await Dispatch(TestContext.Current.CancellationToken); // The older Mac formats must not replace the Windows copy.
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(2, mac.Boards.Count);
+    }
+
+    [Fact]
+    public async Task OnlyTheLatestMarkerSuppressesAMacCopy()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        win.Owned = false;
+        Attach();
+        await Dispatch(ct);
+        var oldMarker = Assert.Single(mac.Boards)[1];
+        win.Sequence++;
+        state.Reconcile();
+        await Dispatch(ct);
+        mac.Formats.Enqueue(Task.FromResult(Board(true, new PasteboardItem(PasteboardTypes.Utf8Text, []), oldMarker with { Data = [] })));
+        state.MacChanged();
+        await Dispatch(ct);
+        Assert.Equal(ClipboardFlavor.Text, win.Published);
+        Assert.Equal(Origin.Mac, state.Origin);
+    }
+
+    [Fact]
+    public async Task TurningSyncOffStopsQueuedPublications()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var permit = new CancellationTokenSource();
+        state.Attach(mac, true, ct, permit.Token);
+        permit.Cancel();
+        win.Sequence++;
+        win.Owned = false;
+        state.Reconcile();
+        await Dispatch(ct);
+        state.Settle(ct);
+        Assert.Equal(0, win.Reads);
+        Assert.Equal(ClipboardFlavor.None, win.Published);
+        Assert.Empty(mac.Boards);
+    }
+
+    [Fact]
+    public async Task SettleRendersMacFormatsBeforeDisabling()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Attach();
+        await Dispatch(ct);
+        state.Settle(ct);
+        Assert.Equal(ClipboardFlavor.Png | ClipboardFlavor.Dib, win.Rendered);
+        Assert.Equal([true, false], mac.Monitoring);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task SuspendBudgetIncludesTimeQueuedBehindABusySta()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Attach();
+        await Dispatch(ct);
+        var timer = NextDeadline(2);
+        var suspended = state.SuspendAsync(ct);
+        (await timer.WaitAsync(ct)).Cancel();
+        await suspended.WaitAsync(ct);
+        await Dispatch(ct);
+        Assert.Equal(0, mac.DataRequests);
+        Assert.Equal([true], mac.Monitoring);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ReenablePushesCurrentCopyEvenIfSequenceHasNotChanged()
+    {
+        win.Owned = false;
+        Attach();
+        await Dispatch(TestContext.Current.CancellationToken);
+        state.Settle(TestContext.Current.CancellationToken);
+        state.Enable(TestContext.Current.CancellationToken);
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.Equal(2, mac.Boards.Count);
+        Assert.Equal([true, false, true], mac.Monitoring);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MonitoringFailureLeavesSyncDisabled(bool attach)
+    {
+        mac.RejectMonitor = true;
+        if (attach) Assert.Throws<IOException>(() => Attach());
+        else { Attach(false); Assert.Throws<IOException>(() => state.Enable(TestContext.Current.CancellationToken)); }
+        Assert.False(state.Enabled);
+        state.Reconcile();
+        Assert.Empty(mac.Boards);
+        mac.RejectMonitor = false;
+        state.Enable(TestContext.Current.CancellationToken);
+        Assert.True(state.Enabled);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionChangeDuringPushWaitsForAnotherTrigger(bool triggerWhileBusy)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        win.Owned = false;
+        Attach();
+        state.UserSessionChanged();
+        if (triggerWhileBusy) state.Reconcile();
+        gate.SetResult();
+        await Dispatch(ct);
+        if (!triggerWhileBusy)
+        {
+            Assert.Equal(1, win.Reads);
+            state.Reconcile();
+        }
+        await Dispatch(ct);
+        state.Reconcile();
+        Assert.Equal(2, win.Reads);
+        Assert.Equal(2, mac.Boards.Count);
+        Assert.Equal(0, mac.FormatRequests);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ExpiredSettleQueuesMonitorOffAfterThePush()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.WriteGate = gate.Task;
+        win.Owned = false;
+        Attach();
+        state.Settle(new CancellationToken(true));
+        Assert.Equal([true], mac.Monitoring);
+        gate.SetResult();
+        await Dispatch(ct);
+        await Dispatch(ct);
+        Assert.Single(mac.Boards);
+        Assert.Equal([true, false], mac.Monitoring);
+        Assert.False(state.Enabled);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task EnableWaitsForPendingStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Attach();
+        await Dispatch(TestContext.Current.CancellationToken);
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mac.PendingStop = stop.Task;
+        state.Settle(new CancellationToken(true));
+        var timer = NextDeadline();
+        var enable = Task.Run(() => state.Enable(ct), ct);
+        (await timer.WaitAsync(ct)).Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => enable);
+        stop.SetResult();
+        state.Enable(ct);
+        await Dispatch(TestContext.Current.CancellationToken);
+        Assert.True(state.Enabled);
+        Assert.Equal([true, false, true], mac.Monitoring);
     }
 }

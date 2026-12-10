@@ -51,7 +51,8 @@ public sealed partial class ViewerWindow : Window
         BuildMenu();
         Remote.LocalCommand += OnLocalCommand;
         clipboard = new(Clipboard!, settings.SyncClipboard, message => Dispatcher.UIThread.Post(() => ShowNotice(message, seconds: 4)),
-            _ => Dispatcher.UIThread.Post(UpdateMenu));
+            _ => Dispatcher.UIThread.Post(UpdateMenu), value => Save(s => s with { SyncClipboard = value }));
+        Remote.BeforePaste = clipboard.BeforePaste;
         Activated += (_, _) => clipboard.Activated();
         // Short copies finish before the card would appear; slower ones show it after a moment.
         transferTimer.Interval = TimeSpan.FromMilliseconds(350);
@@ -106,7 +107,7 @@ public sealed partial class ViewerWindow : Window
         {
             DetachDisplay();
             clipboard.Detach();
-            Remote.Detach();
+            return Remote.Detach();
         };
         Remote.Attach(session);
         clipboard.Attach(session);
@@ -355,11 +356,8 @@ public sealed partial class ViewerWindow : Window
     private async void ToggleClipboard()
     {
         bool enable = !clipboard.Enabled;
-        try
-        {
-            await clipboard.SetEnabledAsync(enable);
-            Save(s => s with { SyncClipboard = enable });
-        }
+        // The preference saves the choice once the Mac accepted it.
+        try { await clipboard.SetEnabledAsync(enable); }
         catch (Exception error) { ShowNotice($"Clipboard: {error.Message}", seconds: 4); }
         UpdateMenu();
     }
