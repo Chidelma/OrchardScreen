@@ -80,7 +80,10 @@ public class YuvToBgraTests
     private static void RequireFFmpeg()
     {
         if (!OperatingSystem.IsLinux()) Assert.Skip("Requires Linux and the FFmpeg from scripts/build-ffmpeg-linux.sh.");
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libavcodec.so.62")))
-            Assert.Skip("Run scripts/build-ffmpeg-linux.sh into third_party/ffmpeg-linux/<rid> to test decoding.");
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libavcodec.so.62"))) return;
+        const string missing = "Run scripts/build-ffmpeg-linux.sh into third_party/ffmpeg-linux/<rid> to test decoding.";
+        // CI sets this, so a missing library fails there instead of skipping the decoder test silently.
+        if (Environment.GetEnvironmentVariable("ORCHARDSCREEN_REQUIRE_FFMPEG") == "1") Assert.Fail(missing);
+        Assert.Skip(missing);
     }
 }

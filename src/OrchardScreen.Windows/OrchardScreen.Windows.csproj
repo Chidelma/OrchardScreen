@@ -8,8 +8,9 @@
     <!-- Ship the Windows App Runtime beside the exe, so it runs without installing the runtime. -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SatelliteResourceLanguages>en-US;zh-CN</SatelliteResourceLanguages>
-    <Platforms>x64</Platforms>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64;ARM64</Platforms>
+    <!-- x64 by default; pass -r win-arm64 -p:Platform=ARM64 for a native ARM64 build. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>Assets/OrchardScreen.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -39,7 +40,9 @@
   <ItemGroup>
     <Content Remove="Assets/*.svg;Assets/*.ico" />
     <Content Update="Assets/TitleBarIcon.*.png" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../third_party/ffmpeg/avcodec-*.dll;../../third_party/ffmpeg/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- scripts/fetch-ffmpeg.ps1 provides the x64 DLLs; scripts/build-ffmpeg-windows-arm64.sh the ARM64 ones. -->
+    <None Condition="'$(RuntimeIdentifier)' != 'win-arm64'" Include="../../third_party/ffmpeg/avcodec-*.dll;../../third_party/ffmpeg/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Condition="'$(RuntimeIdentifier)' == 'win-arm64'" Include="../../third_party/ffmpeg-arm64/avcodec-*.dll;../../third_party/ffmpeg-arm64/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- WinUI's unpackaged build puts the compiled pages and resource index in bin only. -->
   <Target Name="PublishWinUIResources" AfterTargets="ComputeResolvedFilesToPublishList"
