@@ -82,9 +82,11 @@ public sealed partial class LauncherWindow : Window
         nearbyStop = null;
     }
 
+    // A concrete List lets CsWinRT generate the list's WinRT wrapper at build time. Under NativeAOT an interface such
+    // as IReadOnlyList<T> has none, and the first nearby Mac would end the app with CLASS_E_CLASSNOTAVAILABLE.
     private void ShowNearby()
     {
-        var macs = nearby?.Macs ?? [];
+        var macs = nearby is null ? new List<NearbyMac>() : new List<NearbyMac>(nearby.Macs);
         NearbyList.ItemsSource = macs;
         NearbySection.Visibility = macs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
