@@ -25,6 +25,7 @@ public sealed partial class LauncherWindow : Window
     private SavedHost? menuHost;
     private LauncherForm form;
     private NearbyMacBrowser? nearby;
+    private readonly TailscaleMacFinder tailscale = new();
     private CancellationTokenSource? nearbyStop;
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
@@ -67,9 +68,10 @@ public sealed partial class LauncherWindow : Window
             {
                 nearby = new NearbyMacBrowser();
                 nearby.Changed += _ => DispatcherQueue.TryEnqueue(ShowNearby);
+                tailscale.Changed += _ => DispatcherQueue.TryEnqueue(ShowNearby);
             }
             nearbyStop = new();
-            await nearby.RunAsync(nearbyStop.Token);
+            await Task.WhenAll(nearby.RunAsync(nearbyStop.Token), tailscale.RunAsync(nearbyStop.Token));
         }
         // Without a usable network the launcher still works by address.
         catch (Exception error) when (error is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException) { }
@@ -87,8 +89,11 @@ public sealed partial class LauncherWindow : Window
     private void ShowNearby()
     {
         var macs = nearby is null ? new List<NearbyMac>() : new List<NearbyMac>(nearby.Macs);
+        var tailnet = new List<NearbyMac>(TailscaleMacFinder.Without(tailscale.Macs, macs));
         NearbyList.ItemsSource = macs;
         NearbySection.Visibility = macs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        TailscaleList.ItemsSource = tailnet;
+        TailscaleSection.Visibility = tailnet.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>A Mac with a saved login connects like its Recent card; another one fills the form with its address.</summary>
@@ -480,7 +485,7 @@ public sealed partial class LauncherWindow : Window
         if (busy) ConnectingText.Text = $"Connecting to {name}…";
         Connecting.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled =
-            ConnectButton.IsEnabled = ClearFormButton.IsEnabled = RecentList.IsEnabled = NearbyList.IsEnabled =
+            ConnectButton.IsEnabled = ClearFormButton.IsEnabled = RecentList.IsEnabled = NearbyList.IsEnabled = TailscaleList.IsEnabled =
             SettingsButton.IsEnabled = !busy;
         if (busy) CancelButton.Focus(FocusState.Programmatic);
     }

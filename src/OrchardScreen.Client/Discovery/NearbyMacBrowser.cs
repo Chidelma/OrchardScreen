@@ -4,8 +4,13 @@ using static OrchardScreen.Client.Discovery.DnsMessage;
 
 namespace OrchardScreen.Client.Discovery;
 
-/// <summary>A Mac that announces Screen Sharing (<c>_rfb._tcp</c>) on the local network.</summary>
-public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnlyList<IPAddress> Addresses)
+/// <summary>Where a Mac was found: announcing itself on the local network, or listed by Tailscale.</summary>
+public enum NearbySource { LocalNetwork, Tailscale }
+
+/// <summary>A Mac with Screen Sharing on: one that announces <c>_rfb._tcp</c> on the local network, or a Tailscale
+/// peer that answers on the Screen Sharing port.</summary>
+public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnlyList<IPAddress> Addresses,
+    NearbySource Source = NearbySource.LocalNetwork)
 {
     /// <summary>What to connect to: an IPv4 address when known, since <c>.local</c> names don't resolve on every
     /// PC (Linux needs nss-mdns), else the host name. Includes the port when it isn't 5900.</summary>
@@ -18,7 +23,14 @@ public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnly
         }
     }
 
-    public string Details => Addresses.Count > 0 && Address != HostName ? $"{HostName} · {Address}" : HostName;
+    public string Details
+    {
+        get
+        {
+            string details = Addresses.Count > 0 && Address != HostName ? $"{HostName} · {Address}" : HostName;
+            return Source == NearbySource.Tailscale ? $"{details} · Tailscale" : details;
+        }
+    }
 }
 
 /// <summary>Finds Macs with Screen Sharing on, the way the Mac's Screen Sharing app lists them. Queries are

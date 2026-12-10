@@ -27,7 +27,7 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or sof
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
 2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), extract it, and run `OrchardScreen.exe`.
-3. Pick your Mac under **Nearby**, or connect by IP, `.local` hostname, or Tailscale name, using your macOS login name and password (saved in Windows Credential Manager).
+3. Pick your Mac under **Nearby** (or **On Tailscale** when Tailscale is connected), or connect by IP, `.local` hostname, or Tailscale name, using your macOS login name and password (saved in Windows Credential Manager).
 
 | Requirement | Details |
 |---|---|

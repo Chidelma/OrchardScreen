@@ -24,6 +24,22 @@
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
       </Style>
+      <DataTemplate x:Key="MacTemplate" x:DataType="discovery:NearbyMac">
+        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="8"
+                Padding="16,12" Click="OnNearbyClick"
+                AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Details}">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+            <FontIcon Glyph="&#xE977;" FontSize="24" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                         TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+              <TextBlock Text="{x:Bind Details}" Style="{StaticResource CaptionTextBlockStyle}"
+                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                         TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            </StackPanel>
+          </Grid>
+        </Button>
+      </DataTemplate>
     </Grid.Resources>
 
     <TitleBar x:Name="AppTitleBar" Title="OrchardScreen" BackRequested="OnBack">
@@ -96,30 +112,24 @@
         <!-- Below Recent, so cards that appear while the search runs don't move the Recent cards. -->
         <StackPanel x:Name="NearbySection" Visibility="Collapsed">
           <TextBlock Text="Nearby" Style="{StaticResource SectionHeader}" />
-          <ItemsControl x:Name="NearbyList" IsTabStop="False">
+          <ItemsControl x:Name="NearbyList" IsTabStop="False" ItemTemplate="{StaticResource MacTemplate}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
                 <StackPanel Spacing="4" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="discovery:NearbyMac">
-                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="8"
-                        Padding="16,12" Click="OnNearbyClick"
-                        AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Details}">
-                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
-                    <FontIcon Glyph="&#xE977;" FontSize="24" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                      <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}"
-                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                      <TextBlock Text="{x:Bind Details}" Style="{StaticResource CaptionTextBlockStyle}"
-                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                    </StackPanel>
-                  </Grid>
-                </Button>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- Macs on the tailnet that aren't on the local network; Tailscale lists them, so they appear a little later. -->
+        <StackPanel x:Name="TailscaleSection" Visibility="Collapsed">
+          <TextBlock Text="On Tailscale" Style="{StaticResource SectionHeader}" />
+          <ItemsControl x:Name="TailscaleList" IsTabStop="False" ItemTemplate="{StaticResource MacTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
           </ItemsControl>
         </StackPanel>
 

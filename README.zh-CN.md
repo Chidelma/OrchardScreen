@@ -27,7 +27,7 @@
 
 1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
 2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases) 下载 `OrchardScreen-v<version>-win-x64.zip`，解压后运行 `OrchardScreen.exe`。
-3. 在 **Nearby**（附近）中选择你的 Mac，或输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
+3. 在 **Nearby**（附近）中选择你的 Mac（连接 Tailscale 时也可在 **On Tailscale** 中选择），或输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
 
 | 要求 | 说明 |
 |---|---|

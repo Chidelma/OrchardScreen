@@ -5,6 +5,16 @@
         x:Class="OrchardScreen.Linux.LauncherWindow"
         Title="OrchardScreen" Width="520" Height="680" MinWidth="420" MinHeight="480"
         WindowStartupLocation="CenterScreen">
+  <Window.Resources>
+    <DataTemplate x:Key="MacTemplate" x:DataType="discovery:NearbyMac">
+      <Button Classes="host" Click="OnNearbyClick" ToolTip.Tip="{Binding Details}">
+        <StackPanel>
+          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding Details}" Classes="description" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        </StackPanel>
+      </Button>
+    </DataTemplate>
+  </Window.Resources>
   <Window.Styles>
     <Style Selector="Border.card">
       <Setter Property="Padding" Value="16" />
@@ -78,22 +88,24 @@
         <!-- Below Recent, so cards that appear while the search runs don't move the Recent cards. -->
         <StackPanel x:Name="NearbySection" IsVisible="False">
           <TextBlock Text="Nearby" Classes="section" />
-          <ItemsControl x:Name="NearbyList">
+          <ItemsControl x:Name="NearbyList" ItemTemplate="{StaticResource MacTemplate}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
                 <StackPanel Spacing="4" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="discovery:NearbyMac">
-                <Button Classes="host" Click="OnNearbyClick" ToolTip.Tip="{Binding Details}">
-                  <StackPanel>
-                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding Details}" Classes="description" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                  </StackPanel>
-                </Button>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- Macs on the tailnet that aren't on the local network; Tailscale lists them, so they appear a little later. -->
+        <StackPanel x:Name="TailscaleSection" IsVisible="False">
+          <TextBlock Text="On Tailscale" Classes="section" />
+          <ItemsControl x:Name="TailscaleList" ItemTemplate="{StaticResource MacTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
           </ItemsControl>
         </StackPanel>
 
