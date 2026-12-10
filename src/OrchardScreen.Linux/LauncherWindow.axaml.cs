@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using OrchardScreen.Client;
 using OrchardScreen.Client.Discovery;
+using OrchardScreen.Media;
 using OrchardScreen.Viewer.Sessions;
 
 namespace OrchardScreen.Linux;
@@ -53,6 +54,10 @@ public sealed partial class LauncherWindow : Window
         var settings = SettingsStore.Load();
         ResolutionBox.SelectedIndex = Math.Max(0, Array.IndexOf(Resolutions, settings.Resolution));
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
+        VideoSwitch.IsChecked = settings.Video && VideoAvailable;
+        VideoSwitch.IsEnabled = VideoAvailable;
+        if (!VideoAvailable) VideoDescription.Text = "Needs the FFmpeg libraries that come with OrchardScreen; they weren't found next to the app.";
+        VideoSwitch.IsCheckedChanged += (_, _) => Save(s => s with { Video = VideoSwitch.IsChecked == true });
         ResolutionBox.SelectionChanged += (_, _) =>
         {
             if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
@@ -64,6 +69,19 @@ public sealed partial class LauncherWindow : Window
     }
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));
+
+    /// <summary>HEVC video and audio need the bundled FFmpeg; without it the Mac is asked for screen updates only.</summary>
+    private static bool VideoAvailable { get; } = LoadFFmpeg();
+
+    private static bool LoadFFmpeg()
+    {
+        try
+        {
+            FFmpegLibrary.Initialize();
+            return true;
+        }
+        catch (Exception error) when (error is DllNotFoundException or NotSupportedException or EntryPointNotFoundException) { return false; }
+    }
 
     // Searching only while the launcher shows keeps a long session from querying the network for hours.
     private async void StartNearby()
@@ -301,8 +319,8 @@ public sealed partial class LauncherWindow : Window
         Control next = ConnectButton;
         try
         {
-            // HEVC video and audio need decoders this app doesn't have yet, so the Mac sends framebuffer updates.
-            var settings = SettingsStore.Load() with { Video = false };
+            var stored = SettingsStore.Load();
+            var settings = stored with { Video = stored.Video && VideoAvailable };
             var desktop = settings.InitialSize(null);
             var session = new RfbSession(settings.CreateConnectionOptions(host, desktop));
             await connection.ConnectAsync(session, ct => session.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),

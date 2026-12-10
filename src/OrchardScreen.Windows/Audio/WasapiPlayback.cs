@@ -3,11 +3,13 @@ using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
+using OrchardScreen.Media.Audio;
+
 namespace OrchardScreen.Windows.Audio;
 
 /// <summary>One remote audio stream, played on the default multimedia endpoint.
 /// The decoder worker owns Write and Dispose; WASAPI reads the buffer on its render thread.</summary>
-internal sealed class WasapiPlayback : IDisposable
+internal sealed class WasapiPlayback : IAudioOutput
 {
     private readonly PcmPlaybackBuffer buffer;
     private readonly MMDevice device;
@@ -36,11 +38,11 @@ internal sealed class WasapiPlayback : IDisposable
         catch { device.Dispose(); throw; }
     }
 
-    internal PcmPlaybackBuffer Buffer => buffer;
-    internal int DeviceLatencyMs => output.LatencyMilliseconds;
-    internal bool LowLatency => output.LowLatencyActive;
-    internal string? LowLatencyUnavailableReason => output.LowLatencyUnavailableReason;
-    internal double? EndpointMs
+    public PcmPlaybackBuffer Buffer => buffer;
+    public int DeviceLatencyMs => output.LatencyMilliseconds;
+    public bool LowLatency => output.LowLatencyActive;
+    public string? LowLatencyUnavailableReason => output.LowLatencyUnavailableReason;
+    public double? EndpointMs
     {
         get
         {

@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Rendering;
-using OrchardScreen.Windows.Video;
 using SharpGen.Runtime;
 using Vortice.DXGI;
 using Vortice.Direct3D;

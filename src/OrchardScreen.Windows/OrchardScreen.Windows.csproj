@@ -17,7 +17,6 @@
     <RootNamespace>OrchardScreen.Windows</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="FFmpeg.AutoGen" Version="8.0.0.1" />
     <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
@@ -27,11 +26,15 @@
   <ItemGroup>
     <Using Include="OrchardScreen.Viewer" />
     <Using Include="OrchardScreen.Viewer.Hosts" />
+    <Using Include="OrchardScreen.Media" />
+    <Using Include="OrchardScreen.Media.Audio" />
+    <Using Include="OrchardScreen.Media.Video" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
     <ProjectReference Include="..\OrchardScreen.Client\OrchardScreen.Client.csproj" />
     <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <ProjectReference Include="../OrchardScreen.Media/OrchardScreen.Media.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Content Remove="Assets/*.svg;Assets/*.ico" />

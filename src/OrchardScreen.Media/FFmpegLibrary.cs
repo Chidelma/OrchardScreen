@@ -1,6 +1,6 @@
 using FFmpeg.AutoGen;
 
-namespace OrchardScreen.Windows;
+namespace OrchardScreen.Media;
 
 internal static class FFmpegLibrary
 {

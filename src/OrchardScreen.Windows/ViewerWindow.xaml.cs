@@ -189,7 +189,8 @@ public sealed partial class ViewerWindow : Window
         MatchItem.Visibility = settings.AllowDisplayResize ? Visibility.Visible : Visibility.Collapsed;
         if (!settings.AllowDisplayResize) MatchItem.IsChecked = false;
         AttachDisplay(session, desktop, fitFirstLayout: !settings.AllowDisplayResize);
-        scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics);
+        scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics,
+            (rate, channels, recordQueueDepth) => new WasapiPlayback(rate, channels, recordQueueDepth));
         clipboard.Attach(session);
         FocusRemote();
         scope.StartReader(async token =>

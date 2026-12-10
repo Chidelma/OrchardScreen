@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using OrchardScreen.Client;
+using OrchardScreen.Media.Audio;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
 using OrchardScreen.Viewer.Sessions;
@@ -20,6 +21,7 @@ public sealed partial class ViewerWindow : Window
         fullScreenItem = new() { InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+Alt+Shift+F") },
         disconnectItem = new() { Header = "Disconnect" };
     private bool closed;
+    private readonly DispatcherTimer noticeTimer = new();
 
     public SavedHost Host { get; }
 
@@ -52,6 +54,9 @@ public sealed partial class ViewerWindow : Window
         var scope = connection.Scope!;
         scope.Detach = Remote.Detach;
         Remote.Attach(session);
+        void Dispatch(Action update) => Dispatcher.UIThread.Post(() => { if (connection.Current == session) update(); });
+        scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), null,
+            (rate, channels, recordQueueDepth) => new PulsePlayback(rate, channels, recordQueueDepth));
         scope.StartReader(async token =>
         {
             try
@@ -60,10 +65,26 @@ public sealed partial class ViewerWindow : Window
             }
             catch (Exception error)
             {
-                if (!token.IsCancellationRequested)
-                    Dispatcher.UIThread.Post(() => { if (connection.Current == session) ShowEnded(Errors.DescribeEnded(error, Host), signIn: false); });
+                if (!token.IsCancellationRequested) Dispatch(() => ShowEnded(Errors.DescribeEnded(error, Host), signIn: false));
             }
         });
+    }
+
+    private void ShowNotice(string message, int seconds)
+    {
+        NoticeText.Text = message;
+        Notice.IsVisible = true;
+        noticeTimer.Stop();
+        noticeTimer.Interval = TimeSpan.FromSeconds(seconds);
+        noticeTimer.Tick -= HideNotice;
+        noticeTimer.Tick += HideNotice;
+        noticeTimer.Start();
+    }
+
+    private void HideNotice(object? sender, EventArgs e)
+    {
+        noticeTimer.Stop();
+        Notice.IsVisible = false;
     }
 
     private void ShowEnded(string message, bool signIn)

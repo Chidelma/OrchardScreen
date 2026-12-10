@@ -1,5 +1,4 @@
 using OrchardScreen.Client;
-using OrchardScreen.Windows.Video;
 using Vortice.DXGI;
 using Vortice.Direct3D11;
 using Vortice.Mathematics;

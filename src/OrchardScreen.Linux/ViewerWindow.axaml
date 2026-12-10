@@ -6,6 +6,10 @@
         WindowStartupLocation="CenterScreen">
   <Grid>
     <local:RemoteView x:Name="Remote" />
+    <Border x:Name="Notice" IsVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16" MaxWidth="560"
+            Padding="16,10" CornerRadius="8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <TextBlock x:Name="NoticeText" TextWrapping="Wrap" />
+    </Border>
     <Border x:Name="Ended" IsVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480"
             Padding="24" CornerRadius="8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
       <StackPanel Spacing="16">

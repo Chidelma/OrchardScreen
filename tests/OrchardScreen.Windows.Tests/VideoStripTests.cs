@@ -7,7 +7,6 @@ using OrchardScreen.Client.Tests;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Rendering;
 using OrchardScreen.Windows.Rendering;
-using OrchardScreen.Windows.Video;
 using Vortice.Direct3D;
 
 namespace OrchardScreen.Windows.Tests;

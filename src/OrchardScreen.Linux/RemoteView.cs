@@ -8,14 +8,18 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using OrchardScreen.Client;
+using OrchardScreen.Media.Video;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
+using PixelFormat = Avalonia.Platform.PixelFormat;
 
 namespace OrchardScreen.Linux;
 
-/// <summary>Draws the Mac's framebuffer and sends the keyboard, pointer and wheel to the Mac. Framebuffer updates
+/// <summary>Draws the Mac's screen and sends the keyboard, pointer and wheel to the Mac. Framebuffer updates
 /// arrive on the session's reader thread; they are copied into a staging buffer there and into the picture on the
-/// UI thread, once per rendered frame however many updates arrived.</summary>
+/// UI thread, once per rendered frame however many updates arrived. HEVC video, when the Mac sends it, is decoded by
+/// the shared <see cref="VideoFeed"/>, converted to BGRA on a worker, and shown once every strip has arrived; when
+/// video stops, the framebuffer shows again.</summary>
 internal sealed class RemoteView : Control
 {
     private const int WheelNotch = 120;
@@ -39,6 +43,19 @@ internal sealed class RemoteView : Control
     private PointerButtons buttons;
     private int lastX, lastY;
     private PresentationRegion lastRegion;
+
+    // Video. convertGate orders batches; the feed's threads never take it, so Take can't deadlock with them.
+    private readonly Lock videoGate = new(), convertGate = new();
+    private MediaSession? video;
+    private VideoFeed? feed;
+    private Action<MediaState>? videoState;
+    private int videoPending;
+    private byte[]? videoStaging;
+    private int videoWidth, videoHeight, stripHeight;
+    private bool[] covered = [];
+    private (int Top, int Bottom)? videoDirty;
+    private bool videoFlushPosted, videoComplete;
+    private WriteableBitmap? videoPicture;
 
     public ModifierLayout Modifiers { get; set; }
 
@@ -79,15 +96,19 @@ internal sealed class RemoteView : Control
         void Frame(FrameUpdate update) => Copy(update);
         void CursorShape(CursorShape shape) => Dispatcher.UIThread.Post(() => { if (session == next) SetCursor(shape); });
         void Layout(DisplayLayout layout) => Dispatcher.UIThread.Post(InvalidateVisual);
+        void Media(MediaSession media) => StartVideo(next, media);
         next.FrameUpdated += Frame;
         next.CursorChanged += CursorShape;
         next.LayoutChanged += Layout;
+        next.MediaStarted += Media;
         detachEvents = () =>
         {
             next.FrameUpdated -= Frame;
             next.CursorChanged -= CursorShape;
             next.LayoutChanged -= Layout;
+            next.MediaStarted -= Media;
         };
+        if (next.Media is { } media) StartVideo(next, media);
     }
 
     /// <summary>Releases held keys and buttons while the connection can still send them, then stops sending.</summary>
@@ -95,6 +116,7 @@ internal sealed class RemoteView : Control
     {
         detachEvents?.Invoke();
         detachEvents = null;
+        EndVideo(null);
         ReleaseInput();
         modifierTimer.Stop();
         sender?.Dispose();
@@ -103,8 +125,27 @@ internal sealed class RemoteView : Control
         Cursor = null;
     }
 
+    /// <summary>What the view shows: the video canvas or the framebuffer, the part of the Mac's desktop it covers,
+    /// and its size in pixels. Pointer coordinates map through the region, so both sources address the same desktop.</summary>
+    private (PresentationRegion Region, int Width, int Height, bool Video) Presentation
+    {
+        get
+        {
+            lock (videoGate)
+            {
+                if (videoComplete && video is { State: MediaState.Active } && session is { } current)
+                    return (current.Layout is { } layout ? current.PresentedVideoRegion(layout, (videoWidth, videoHeight))
+                        : new(new(0, 0, videoWidth, videoHeight), videoWidth, videoHeight), videoWidth, videoHeight, true);
+            }
+            var region = FramebufferRegion;
+            return (region, region.Pixels.Width, region.Pixels.Height, false);
+        }
+    }
+
+    private PresentationRegion Region => Presentation.Region;
+
     /// <summary>The part of the framebuffer this session shows, in pixels and in logical desktop points.</summary>
-    private PresentationRegion Region
+    private PresentationRegion FramebufferRegion
     {
         get
         {
@@ -120,12 +161,13 @@ internal sealed class RemoteView : Control
 
     private double RenderScaling => TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
 
-    private Viewport View()
+    private Viewport View() => View(Presentation);
+
+    private Viewport View((PresentationRegion Region, int Width, int Height, bool Video) shown)
     {
-        var region = Region;
         float dpi = (float)RenderScaling;
-        return Viewport.Create(SurfaceSize.FromDips(Bounds.Width, Bounds.Height, dpi, dpi), region, scale, 0, 0,
-            (region.Pixels.Width, region.Pixels.Height));
+        return Viewport.Create(SurfaceSize.FromDips(Bounds.Width, Bounds.Height, dpi, dpi), shown.Region, scale, 0, 0,
+            (shown.Width, shown.Height));
     }
 
     private void Copy(FrameUpdate update)
@@ -204,13 +246,139 @@ internal sealed class RemoteView : Control
     public override void Render(DrawingContext context)
     {
         context.FillRectangle(Brushes.Black, new Rect(Bounds.Size));
-        if (picture is null) return;
-        var view = View();
+        var shown = Presentation;
+        var bitmap = shown.Video ? videoPicture : picture;
+        if (bitmap is null) return;
+        var view = View(shown);
         if (view.Scale <= 0) return;
         double dpi = RenderScaling;
-        var pixels = view.Region.Pixels;
-        context.DrawImage(picture, new Rect(pixels.X, pixels.Y, pixels.Width, pixels.Height),
-            new Rect(view.Left / dpi, view.Top / dpi, view.DrawWidth / dpi, view.DrawHeight / dpi));
+        // The video canvas is the presented region itself; the framebuffer holds every display.
+        var source = shown.Video ? new Rect(0, 0, shown.Width, shown.Height)
+            : new Rect(shown.Region.Pixels.X, shown.Region.Pixels.Y, shown.Width, shown.Height);
+        context.DrawImage(bitmap, source, new Rect(view.Left / dpi, view.Top / dpi, view.DrawWidth / dpi, view.DrawHeight / dpi));
+    }
+
+    // Raised on the session reader for each media negotiation, including retries after a failure.
+    private void StartVideo(RfbSession owner, MediaSession media)
+    {
+        lock (videoGate)
+        {
+            if (session != owner || media == video) return;
+            EndVideoLocked();
+            if (media.State is MediaState.Unavailable or MediaState.Failed) return;
+            video = media;
+            var framebuffer = owner.Framebuffer;
+            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged);
+            videoState = state => { if (state == MediaState.Failed) EndVideo(media); };
+            media.StateChanged += videoState;
+            if (media.State == MediaState.Failed) EndVideoLocked();
+        }
+    }
+
+    /// <summary>Ends <paramref name="media"/>'s video, or any video when null, and shows the framebuffer again.</summary>
+    private void EndVideo(MediaSession? media)
+    {
+        lock (videoGate)
+        {
+            if (media is not null && media != video) return;
+            EndVideoLocked();
+        }
+        Dispatcher.UIThread.Post(InvalidateVisual);
+    }
+
+    private void EndVideoLocked()
+    {
+        if (video is null) return;
+        video.StateChanged -= videoState;
+        var ended = feed;
+        (video, feed, videoState, videoComplete) = (null, null, null, false);
+        covered = [];
+        // Disposing waits for the decode worker, which may be waiting to report a change; never under videoGate.
+        if (ended is not null) Task.Run(ended.Dispose);
+    }
+
+    // Called by the decode worker and the feed's release timer, sometimes while the feed holds its own lock.
+    private void VideoChanged()
+    {
+        if (Interlocked.Exchange(ref videoPending, 1) == 0) ThreadPool.QueueUserWorkItem(_ => ConvertVideo());
+    }
+
+    private void ConvertVideo()
+    {
+        lock (convertGate)
+        {
+            Volatile.Write(ref videoPending, 0);
+            VideoFeed? current;
+            lock (videoGate) current = feed;
+            if (current?.Take() is not { } batch) return;
+            bool post;
+            try
+            {
+                lock (videoGate)
+                {
+                    if (feed != current) return;
+                    ApplyBatch(batch);
+                    post = videoDirty is not null && !videoFlushPosted;
+                    if (post) videoFlushPosted = true;
+                }
+            }
+            finally
+            {
+                foreach (var strip in batch.Pictures) strip.Picture.Dispose();
+            }
+            if (post) Dispatcher.UIThread.Post(FlushVideo, DispatcherPriority.Render);
+        }
+    }
+
+    /// <summary>Converts each strip into its rows of the canvas: strip i starts at row i × strip height.</summary>
+    private void ApplyBatch(DecodedStripBatch batch)
+    {
+        var first = batch.Pictures[0].Picture;
+        if ((first.Width, batch.CanvasHeight, first.Height) != (videoWidth, videoHeight, stripHeight) || videoStaging is null)
+        {
+            (videoWidth, videoHeight, stripHeight) = (first.Width, batch.CanvasHeight, first.Height);
+            videoStaging = new byte[videoWidth * videoHeight * 4];
+            covered = new bool[(videoHeight + stripHeight - 1) / stripHeight];
+            videoComplete = false;
+        }
+        foreach (var strip in batch.Pictures)
+        {
+            if ((uint)strip.Strip >= covered.Length || (strip.Picture.Width, strip.Picture.Height) != (videoWidth, stripHeight)) continue;
+            int top = strip.Strip * stripHeight, rows = Math.Min(stripHeight, videoHeight - top);
+            if (strip.Picture.IsHardware)
+            {
+                using var host = strip.Picture.Download();
+                YuvToBgra.Convert(host, videoStaging, videoWidth * 4, top, rows);
+            }
+            else YuvToBgra.Convert(strip.Picture, videoStaging, videoWidth * 4, top, rows);
+            covered[strip.Strip] = true;
+            videoDirty = videoDirty is { } known ? (Math.Min(known.Top, top), Math.Max(known.Bottom, top + rows)) : (top, top + rows);
+        }
+        if (!videoComplete && covered.Length > 0 && Array.TrueForAll(covered, c => c)) videoComplete = true;
+    }
+
+    private void FlushVideo()
+    {
+        lock (videoGate)
+        {
+            videoFlushPosted = false;
+            if (videoStaging is null || videoDirty is not { } rows) return;
+            var size = new PixelSize(videoWidth, videoHeight);
+            if (videoPicture is null || videoPicture.PixelSize != size)
+            {
+                videoPicture?.Dispose();
+                videoPicture = new WriteableBitmap(size, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+                rows = (0, videoHeight);
+            }
+            using (var buffer = videoPicture.Lock())
+            {
+                int rowBytes = videoWidth * 4;
+                for (int y = rows.Top; y < rows.Bottom; y++)
+                    Marshal.Copy(videoStaging, y * rowBytes, buffer.Address + y * buffer.RowBytes, rowBytes);
+            }
+            videoDirty = null;
+        }
+        InvalidateVisual();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -320,6 +488,11 @@ internal sealed class RemoteView : Control
         base.OnDetachedFromVisualTree(e);
         picture?.Dispose();
         picture = null;
+        lock (videoGate)
+        {
+            videoPicture?.Dispose();
+            videoPicture = null;
+        }
         cursorBitmap?.Dispose();
         cursorBitmap = null;
     }

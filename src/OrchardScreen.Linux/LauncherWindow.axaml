@@ -157,8 +157,18 @@
         <Border Classes="card">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
             <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="HEVC video" />
+              <TextBlock x:Name="VideoDescription" Classes="description"
+                         Text="Smoother motion and Mac audio. Falls back to standard screen updates when the Mac doesn't send video." />
+            </StackPanel>
+            <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" VerticalAlignment="Center" OnContent="" OffContent="" />
+          </Grid>
+        </Border>
+        <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
               <TextBlock Text="Color depth" />
-              <TextBlock Text="16-bit uses less bandwidth, but gradients may show banding." Classes="description" />
+              <TextBlock Text="Used when HEVC video is off or unavailable. 16-bit uses less bandwidth, but gradients may show banding." Classes="description" />
             </StackPanel>
             <ComboBox x:Name="DepthBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="190">
               <ComboBoxItem Content="Full color (32-bit)" />
@@ -172,8 +182,6 @@
           <StackPanel Spacing="2">
             <TextBlock x:Name="VersionText" />
             <TextBlock Text="Open-source client for macOS Screen Sharing. MIT license." Classes="description" />
-            <TextBlock Text="HEVC video and audio aren't available on Linux yet; the Mac's screen comes as standard screen updates."
-                       Classes="description" />
           </StackPanel>
         </Border>
       </StackPanel>

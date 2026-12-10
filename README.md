@@ -53,12 +53,17 @@ Launcher **Settings** (apply to new connections): **Mac display** (`Match window
 
 ## Linux (preview)
 
-`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows the Mac's screen through standard screen updates; HEVC video, audio, clipboard sync and file copy aren't there yet. It needs X11 or XWayland, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Clipboard sync, file copy and **Match window** resizing aren't there yet. It needs X11 or XWayland, glibc 2.35 or newer, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
+
+On Ubuntu 22.04 (`scripts/build-ffmpeg-linux.sh` lists the packages; it builds natively or cross-compiles the other architecture):
 
 ```sh
+scripts/build-ffmpeg-linux.sh x86_64 third_party/ffmpeg-linux/linux-x64
 dotnet publish src/OrchardScreen.Linux -c Release -r linux-x64 --self-contained -o out/linux-x64
 ./out/linux-x64/orchardscreen
 ```
+
+Without the FFmpeg libraries next to `orchardscreen`, the app turns HEVC video off and uses standard screen updates.
 
 ## Development
 

@@ -2,7 +2,7 @@ using System.Threading.Channels;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 
-namespace OrchardScreen.Windows.Audio;
+namespace OrchardScreen.Media.Audio;
 
 /// <summary>Plays system audio for one viewer connection. Device and decoder errors leave video running.</summary>
 internal sealed class SessionAudio : IAsyncDisposable
@@ -13,20 +13,22 @@ internal sealed class SessionAudio : IAsyncDisposable
     private readonly Task worker;
 
     private readonly MetricsRecorder? metrics;
+    private readonly AudioOutputFactory open;
     private readonly Func<short[], int, int, long> write;
     private readonly Lock playbackLock = new();
     private readonly PlaybackHistory history = new();
-    private WasapiPlayback? output;
+    private IAudioOutput? output;
     private PcmPlaybackBuffer? buffer;
     private int latency;
     private bool lowLatency;
     private string? unavailableReason;
 
     internal SessionAudio(RfbSession session, Action<string> report, MetricsRecorder? metrics,
-        Func<short[], int, int, long>? write = null)
+        AudioOutputFactory open, Func<short[], int, int, long>? write = null)
     {
         this.session = session;
         this.metrics = metrics;
+        this.open = open;
         this.write = write ?? WriteSamples;
         metrics?.SetAudioPlaybackSource(TakeSnapshot);
         lock (playbackLock)
@@ -99,7 +101,7 @@ internal sealed class SessionAudio : IAsyncDisposable
         if (output is null || output.Buffer.WaveFormat.SampleRate != rate || output.Buffer.WaveFormat.Channels != channels)
         {
             RetireOutput();
-            var opened = new WasapiPlayback(rate, channels, metrics is not null);
+            var opened = open(rate, channels, metrics is not null);
             lock (playbackLock)
             {
                 output = opened;
@@ -120,7 +122,7 @@ internal sealed class SessionAudio : IAsyncDisposable
 
     private void RetireOutput()
     {
-        WasapiPlayback? previous;
+        IAudioOutput? previous;
         lock (playbackLock) (previous, output) = (output, null);
         if (previous is null) return;
         try { previous.Dispose(); }

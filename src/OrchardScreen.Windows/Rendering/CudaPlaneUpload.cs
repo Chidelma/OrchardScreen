@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen;
-using OrchardScreen.Windows.Video;
 using Vortice.DXGI;
 using ID3D11Texture2D = Vortice.Direct3D11.ID3D11Texture2D;
 

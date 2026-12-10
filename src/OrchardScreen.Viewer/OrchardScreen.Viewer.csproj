@@ -4,6 +4,7 @@
     <InternalsVisibleTo Include="orchardscreen-cli" />
     <InternalsVisibleTo Include="OrchardScreen" />
     <InternalsVisibleTo Include="orchardscreen" />
+    <InternalsVisibleTo Include="OrchardScreen.Media" />
     <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
     <InternalsVisibleTo Include="OrchardScreen.Viewer.Tests" />

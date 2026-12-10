@@ -2,6 +2,7 @@
   <Project Path="src/OrchardScreen.Client/OrchardScreen.Client.csproj" />
   <Project Path="src/OrchardScreen.Cli/OrchardScreen.Cli.csproj" />
   <Project Path="src/OrchardScreen.Linux/OrchardScreen.Linux.csproj" />
+  <Project Path="src/OrchardScreen.Media/OrchardScreen.Media.csproj" />
   <Project Path="src/OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
   <Project Path="tests/OrchardScreen.Client.Tests/OrchardScreen.Client.Tests.csproj" />
   <Project Path="tests/OrchardScreen.Linux.Tests/OrchardScreen.Linux.Tests.csproj" />
