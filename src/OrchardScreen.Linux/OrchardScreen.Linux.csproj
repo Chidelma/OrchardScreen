@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>orchardscreen</AssemblyName>
+    <RootNamespace>OrchardScreen.Linux</RootNamespace>
+    <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
+    <Using Include="OrchardScreen.Viewer" />
+    <Using Include="OrchardScreen.Viewer.Hosts" />
+  </ItemGroup>
+</Project>

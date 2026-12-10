@@ -1,4 +1,4 @@
-namespace OrchardScreen.Windows;
+namespace OrchardScreen.Viewer.Hosts;
 
 /// <summary>The card that supplied the login form and whether the user chose Edit. A Mac picked from Nearby
 /// that has no saved card supplies only its name.</summary>

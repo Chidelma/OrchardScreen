@@ -1,8 +1,6 @@
-using System.IO;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Input;
 
-namespace OrchardScreen.Windows.Input;
+namespace OrchardScreen.Viewer.Input;
 
 // One consumer keeps keys, button transitions, scroll events and moves in order.
 internal sealed class InputSender : IDisposable

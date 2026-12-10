@@ -51,6 +51,15 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 
 Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
 
+## Linux (preview)
+
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows the Mac's screen through standard screen updates; HEVC video, audio, clipboard sync and file copy aren't there yet. It needs X11 or XWayland, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
+
+```sh
+dotnet publish src/OrchardScreen.Linux -c Release -r linux-x64 --self-contained -o out/linux-x64
+./out/linux-x64/orchardscreen
+```
+
 ## Development
 
 Requires **.NET 11 SDK**.
