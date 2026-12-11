@@ -111,6 +111,15 @@ public class TailscaleTests
     }
 
     [Fact]
+    public void StatusIsReadAsUtf8WhateverTheCodePage()
+    {
+        // Live: on Chinese Windows the launcher decoded "shenxianovoのMac mini" with GBK and listed no Macs.
+        var start = TailscaleMacFinder.StatusCommand("tailscale");
+        Assert.Equal(System.Text.Encoding.UTF8.WebName, start.StandardOutputEncoding?.WebName);
+        Assert.Equal(["status", "--json"], start.ArgumentList);
+    }
+
+    [Fact]
     public void MacsAlreadyOnTheLocalNetworkAreListedOnce()
     {
         NearbyMac Tailnet(string name, string host, string ip) => new(name, host, 5900, [IPAddress.Parse(ip)], NearbySource.Tailscale);
