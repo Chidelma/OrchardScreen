@@ -40,9 +40,7 @@
   <ItemGroup>
     <Content Remove="Assets/*.svg;Assets/*.ico" />
     <Content Update="Assets/TitleBarIcon.*.png" CopyToOutputDirectory="PreserveNewest" />
-    <!-- scripts/fetch-ffmpeg.ps1 provides the x64 DLLs; scripts/build-ffmpeg-windows-arm64.sh the ARM64 ones. -->
-    <None Condition="'$(RuntimeIdentifier)' != 'win-arm64'" Include="../../third_party/ffmpeg/avcodec-*.dll;../../third_party/ffmpeg/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <None Condition="'$(RuntimeIdentifier)' == 'win-arm64'" Include="../../third_party/ffmpeg-arm64/avcodec-*.dll;../../third_party/ffmpeg-arm64/avutil-*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../third_party/ffmpeg/$(RuntimeIdentifier)/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- WinUI's unpackaged build puts the compiled pages and resource index in bin only. -->
   <Target Name="PublishWinUIResources" AfterTargets="ComputeResolvedFilesToPublishList"

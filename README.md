@@ -4,40 +4,44 @@
 
 <h1 align="center">OrchardScreen</h1>
 
-<p align="center">Open-source, native Windows client for macOS Screen Sharing.</p>
+<p align="center">Open-source Windows and Linux client for macOS Screen Sharing.</p>
 
 <p align="center">
   <a href="https://github.com/shenxianovo/OrchardScreen/releases"><img src="https://img.shields.io/github/v/release/shenxianovo/OrchardScreen?include_prereleases&filter=v*&style=flat-square" alt="Release"></a>
   <a href="https://github.com/shenxianovo/OrchardScreen/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/shenxianovo/OrchardScreen/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/shenxianovo/OrchardScreen?style=flat-square" alt="License"></a>
-  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=flat-square" alt="Windows 10/11">
 </p>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a> · <a href="https://home.pwq.cat/projects/orchardscreen">Project homepage</a></p>
 
 ---
 
-Turn on **Screen Sharing** on your Mac and connect from Windows over LAN or Tailscale. Nothing gets installed on the Mac, there are no third-party accounts or relay servers, and headless Macs work without an HDMI dummy plug.
+Turn on **Screen Sharing** on your Mac and connect from Windows or Linux over LAN or Tailscale. Nothing gets installed on the Mac, there are no third-party accounts or relay servers, and headless Macs work without an HDMI dummy plug.
 
-Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or software decode), AAC-ELD system audio, dynamic Retina virtual displays, native two-axis smooth scrolling, two-way text/image clipboard sync, and drag-and-drop file copy to the Mac — packaged as a ~29 MB portable WinUI 3 ZIP.
+Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC on Windows x64, software decode on all platforms), AAC-ELD system audio, dynamic Retina virtual displays, native two-axis smooth scrolling, two-way text/image clipboard sync, and drag-and-drop file copy to the Mac.
 
 <!-- Add screenshot or demo GIF here -->
 
 ## Download
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
-2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), extract it, and run `OrchardScreen.exe`.
-3. Pick your Mac under **Nearby** (or **On Tailscale** when Tailscale is connected), or connect by IP, `.local` hostname, or Tailscale name, using your macOS login name and password (saved in Windows Credential Manager).
+2. Download the archive for your operating system and processor from [Releases](https://github.com/shenxianovo/OrchardScreen/releases). Each name starts with `OrchardScreen-v<version>-`.
+3. Extract the entire archive and start the app as shown below. Pick your Mac under **Nearby** or **On Tailscale**, or enter its IP, `.local` hostname or Tailscale name. Sign in with your macOS login name and password. Windows stores saved passwords in Credential Manager.
+
+| Download | Start | Requirements |
+|---|---|---|
+| `win-x64.zip` or `win-arm64.zip` | Open `OrchardScreen.exe` | Windows 10 2004+ or Windows 11 |
+| `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Extract with `tar -xzf`, then run `./orchardscreen` in the extracted folder | glibc 2.35+, Fontconfig, ICU and X11 or XWayland. For sound, install the PulseAudio client library and use PulseAudio or PipeWire with PulseAudio support |
 
 | Requirement | Details |
 |---|---|
-| Windows | Windows 10 2004+ or Windows 11, x64. NVIDIA GPUs use NVDEC; AMD/Intel decode in software |
 | Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
 | Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB. **Nearby** uses multicast DNS (UDP 5353) on the local network |
 
 Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
 
-## Usage
+## Windows usage
 
 | Control | Behavior |
 |---|---|
@@ -53,36 +57,30 @@ Launcher **Settings** (apply to new connections): **Mac display** (`Match window
 
 ## Linux (preview)
 
-`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows. It needs X11 or XWayland, glibc 2.35 or newer, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
-
-On Ubuntu 22.04 (`scripts/build-ffmpeg-linux.sh` lists the packages; it builds natively or cross-compiles the other architecture):
-
-```sh
-scripts/build-ffmpeg-linux.sh x86_64 third_party/ffmpeg-linux/linux-x64
-dotnet publish src/OrchardScreen.Linux -c Release -r linux-x64 --self-contained -o out/linux-x64
-./out/linux-x64/orchardscreen
-```
-
-Without the FFmpeg libraries next to `orchardscreen`, the app turns HEVC video off and uses standard screen updates.
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows, except that a Mac image needs a PNG version, which screenshots and most apps provide. Keys type the characters of the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet. Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
 
 ## Development
 
-Requires **.NET 11 SDK**.
+Install the **.NET 11 SDK**. On Linux, fetch the pinned libraries for this machine, run the tests, then launch the app (use `linux-arm64` on ARM):
 
 ```sh
+scripts/fetch-ffmpeg.sh
 dotnet test
+dotnet run --project src/OrchardScreen.Linux -r linux-x64
 ```
 
-On Windows x64 (`scripts/build-ffmpeg.sh` rebuilds the pinned minimal LGPL FFmpeg DLLs):
+On Windows, run the following in PowerShell 7. Use `win-arm64` and `ARM64` on Windows on ARM.
 
 ```powershell
 ./scripts/fetch-ffmpeg.ps1
-dotnet build src/OrchardScreen.Windows
-dotnet test --project tests/OrchardScreen.Windows.Tests
+dotnet build src/OrchardScreen.Windows -r win-x64 -p:Platform=x64
+dotnet test --project tests/OrchardScreen.Windows.Tests -r win-x64 -p:Platform=x64
 ```
+
+Both fetch scripts verify the archive against `scripts/ffmpeg.sha256` and the bundled recipe against the checkout before installing in `third_party/ffmpeg/<rid>/`. To rebuild FFmpeg from source, run `scripts/build-ffmpeg.sh <rid> <empty-output-dir>` on Ubuntu 22.04. The recipe lists the required packages. Linux builds require a matching host architecture.
 
 Protocol: [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md).
 
 ## License
 
-[MIT](LICENSE). Bundled component notices are listed in `THIRD-PARTY-NOTICES.txt` inside the release ZIP. Microsoft Windows App SDK components follow Microsoft Software License Terms (`licenses/Microsoft.WindowsAppSDK.WinUI-LICENSE.txt`); FFmpeg is LGPL 2.1+ with exact sources attached to the corresponding `ffmpeg-*` release.
+[MIT](LICENSE). Bundled component notices are listed in `THIRD-PARTY-NOTICES.txt` inside each release archive. Microsoft Windows App SDK components follow Microsoft Software License Terms (`licenses/Microsoft.WindowsAppSDK.WinUI-LICENSE.txt`); FFmpeg is LGPL 2.1+ with exact sources attached to the corresponding `ffmpeg-*` release.

@@ -243,7 +243,17 @@ function main(argv) {
 
     let body = entry.notes;
     if (args.append) {
-      const footer = readFileSync(args.append, 'utf8').trim();
+      let footer = readFileSync(args.append, 'utf8').trim();
+      if (footer.includes('{{FFMPEG_TAG}}')) {
+        const pin = readFileSync(new URL('./ffmpeg.sha256', import.meta.url), 'utf8').trim();
+        const tags = pin.split(/\r?\n/).map(line => {
+          const match = /^[a-f0-9]{64}  (ffmpeg-\d+\.\d+\.\d+-r\d+)-(?:win-(?:x64|arm64)\.zip|linux-(?:x64|arm64)\.tar\.gz)$/.exec(line);
+          if (!match) throw new Error('Invalid archive in scripts/ffmpeg.sha256.');
+          return match[1];
+        });
+        if (new Set(tags).size !== 1) throw new Error('Expected one pinned FFmpeg release.');
+        footer = footer.replaceAll('{{FFMPEG_TAG}}', tags[0]);
+      }
       if (footer) body = `${body}\n\n${footer}`;
     }
     body += '\n';

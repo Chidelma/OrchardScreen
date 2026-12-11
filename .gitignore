@@ -6,5 +6,3 @@ obj/
 /.ref/
 /scripts/win.local
 /third_party/ffmpeg/
-/third_party/ffmpeg-linux/
-/third_party/ffmpeg-arm64/

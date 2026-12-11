@@ -7,7 +7,7 @@
     <Company>shenxianovo</Company>
     <Authors>shenxianovo</Authors>
     <Copyright>© 2026 shenxianovo</Copyright>
-    <Description>Windows client for macOS Screen Sharing</Description>
+    <Description>Windows and Linux client for macOS Screen Sharing</Description>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
