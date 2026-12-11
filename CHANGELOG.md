@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+Adds a Linux app (preview), native Windows on ARM, and Macs found on your network and tailnet, and reworks clipboard sync.
+
 - **Clipboard**: Windows images up to 24 MB transfer when copied. Win+V history picks sync, and copying files shows a reminder to drag them into the viewer. A failed attempt to enable sync no longer switches it off permanently.
 - **Smoother Match window resizing**: After you resize the window, the old picture stays on screen while the Mac changes resolution, instead of a blank or out-of-date moment, then stretches into the new shape over a quarter second while the new picture fades in, like a screen rotation. When the Mac restarts video at the same size, the old picture stays until video is back and then fades into it. With Windows' **Animation effects** off, or GNOME's animations off on Linux, the new picture replaces the old one without the animation. Like the old picture after a resize, the picture that stands in during the change ignores clicks.
 - **Match window without High-Performance mode**: When the Mac refuses High-Performance mode, it keeps its own screen and can't resize it, so the black bars beside the picture stayed with no explanation. The viewer now says so, and greys out **Match window** as "Match window (needs High-Performance mode)" for that session. Fullscreen on a screen with the Mac's shape avoids the bars.
