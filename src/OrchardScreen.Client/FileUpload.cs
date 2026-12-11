@@ -109,8 +109,8 @@ internal sealed class FileUpload(uint id, Func<byte[], ValueTask> write,
             }
             if (done.Task.IsCompleted) return await ReceiverResult();
             ct.ThrowIfCancellationRequested();
-            ended = true;
             await Send(FileCopy.End(id)).ConfigureAwait(false);
+            ended = true;
             try { return await done.Task.WaitAsync(doneTimeout, ct).ConfigureAwait(false); }
             catch (TimeoutException) { failure = new(UploadStatus.TimedOut); }
         }
@@ -129,6 +129,7 @@ internal sealed class FileUpload(uint id, Func<byte[], ValueTask> write,
             {
                 await Send(FileCopy.Stop(id)).ConfigureAwait(false);
                 var stopped = await done.Task.WaitAsync(stopTimeout).ConfigureAwait(false);
+                if (ended && stopped.Status == UploadStatus.Success) return stopped;
                 if (stopped.Status == UploadStatus.Disconnected && failure.Status != UploadStatus.TimedOut) return stopped;
                 failure = failure with { FinalName = stopped.FinalName };
             }

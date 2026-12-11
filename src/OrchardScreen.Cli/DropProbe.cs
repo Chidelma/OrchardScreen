@@ -13,9 +13,8 @@ internal sealed record DropProbe(IReadOnlyList<string> Paths, (int X, int Y) Ent
         Console.WriteLine($"ServerInit name field ({nameField.Length} bytes) hex={Convert.ToHexString(nameField.Span)}");
         foreach (byte opcode in new byte[] { 0x0e, 0x20, 0x22 })
         {
-            string advertised = nameField.Length < 6 + 16 ? "unknown (short name field)"
-                : ((nameField.Span[6 + opcode / 8] & (0x80 >> (opcode % 8))) != 0).ToString();
-            Console.WriteLine($"Assuming bitmap at name[6..22]: 0x{opcode:x2} advertised={advertised}");
+            string advertised = session.HasApplePrefix ? session.ServerCommandSupported(opcode).ToString() : "unknown (no Apple prefix)";
+            Console.WriteLine($"0x{opcode:x2} advertised={advertised}");
         }
 
         var sources = UploadSources.Select(Paths);

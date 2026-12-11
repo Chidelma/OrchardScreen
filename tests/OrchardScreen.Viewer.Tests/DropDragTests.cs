@@ -18,12 +18,23 @@ public class DropDragTests : IDisposable
     }
 
     [Fact]
+    public void EnterUsesPreviouslySelectedSourcesWithoutReopeningThem()
+    {
+        string path = Path.Combine(root.FullName, "selected.txt");
+        File.WriteAllText(path, "selected");
+        var selected = UploadSources.Select([path]);
+        File.Delete(path);
+        var drag = new DropDrag(() => true, input, (_, _) => Assert.Fail("Unexpected upload"));
+        Assert.True(drag.Enter(selected));
+    }
+
+    [Fact]
     public async Task EnterFromBorderMovesPressesThenReleasesAtDropAndRegistersSources()
     {
         uint id = 0;
         IReadOnlyList<UploadSource> registered = [];
         var drag = new DropDrag(() => true, input, (n, s) => { id = n; registered = s; });
-        Assert.True(drag.Enter([root.FullName]));
+        Assert.True(drag.Enter(UploadSources.Select([root.FullName])));
         drag.Over(false, -1, -1);
         Assert.Empty(await Drain());
         drag.Over(true, 1, 2);
@@ -38,6 +49,8 @@ public class DropDragTests : IDisposable
         Assert.Equal([InputKind.DragMove, InputKind.DragEnter, InputKind.DragMove, InputKind.DragMove, InputKind.DragMove],
             messages.Select(m => m.Kind));
         Assert.Equal(id, messages[1].DragId);
+        Assert.Equal(id, messages[^1].DragId);
+        Assert.All(messages.Where(m => m.Kind == InputKind.DragMove).SkipLast(1), m => Assert.Equal(0u, m.DragId));
         Assert.Equal(new DragItem(root.Name, true), Assert.Single(messages[1].Items));
         Assert.Equal([(1, 2, PointerButtons.None), (1, 2, PointerButtons.Left), (4, 5, PointerButtons.Left), (6, 7, PointerButtons.None)],
             messages.Where(m => m.Kind == InputKind.DragMove).Select(m => (m.X, m.Y, m.Buttons)));
@@ -50,7 +63,7 @@ public class DropDragTests : IDisposable
     public async Task ExitCancelsAndReleasesAtLastInsidePosition(string how)
     {
         var drag = new DropDrag(() => true, input, (_, _) => Assert.Fail("Unexpected upload"));
-        Assert.True(drag.Enter([root.FullName]));
+        Assert.True(drag.Enter(UploadSources.Select([root.FullName])));
         drag.Over(true, 15, 6);
         drag.Over(false, 99, 19);
         if (how == "outside") drag.Drop(false, 99, 19);
@@ -62,7 +75,7 @@ public class DropDragTests : IDisposable
             messages.Select(m => m.Kind));
         Assert.Equal(messages[1].DragId, messages[3].DragId);
         Assert.Equal((15, 6, PointerButtons.None), (messages[^1].X, messages[^1].Y, messages[^1].Buttons));
-        if (how == "detach") Assert.False(drag.Enter([root.FullName]));
+        if (how == "detach") Assert.False(drag.Enter(UploadSources.Select([root.FullName])));
     }
 
     [Fact]
@@ -70,11 +83,11 @@ public class DropDragTests : IDisposable
     {
         bool supported = false;
         var drag = new DropDrag(() => supported, input, (_, _) => Assert.Fail("Unexpected upload"));
-        Assert.False(drag.Enter([root.FullName]));
+        Assert.False(drag.Enter(UploadSources.Select([root.FullName])));
         drag.Over(true, 1, 1);
         supported = true;
         Assert.False(drag.Enter([]));
-        Assert.True(drag.Enter([root.FullName]));
+        Assert.True(drag.Enter(UploadSources.Select([root.FullName])));
         drag.Drop(false, -1, -1);
         drag.Detach();
         Assert.Empty(await Drain());
@@ -87,7 +100,7 @@ public class DropDragTests : IDisposable
         var drag = new DropDrag(() => true, input, (id, _) => ids.Add(id));
         for (int i = 1; i <= 2; i++)
         {
-            drag.Enter([root.FullName]);
+            drag.Enter(UploadSources.Select([root.FullName]));
             drag.Drop(true, i, i);
         }
         Assert.NotEqual(ids[0], ids[1]);

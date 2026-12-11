@@ -29,12 +29,11 @@ internal sealed class DropDrag
     /// <summary>Entered with files the Mac can receive; the drag hasn't been dropped or left.</summary>
     public bool Accepting => sources.Length != 0;
 
-    public bool Enter(IReadOnlyList<string> paths)
+    public bool Enter(UploadSource[] selected)
     {
         Leave();
         if (detached || !supported()) return false;
-        try { sources = UploadSources.Select(paths); }
-        catch (Exception e) when (UploadSources.IsSourceError(e)) { return false; }
+        sources = selected;
         return sources.Length != 0;
     }
 
@@ -62,7 +61,7 @@ internal sealed class DropDrag
         if (active == 0) Over(true, x, y, region);
         // Register before the consumer can send the release and receive a fast FileRequest.
         register(active, sources);
-        input.Add(InputMessage.DragMove(x, y, PointerButtons.None, preservePosition: true) with { Region = region });
+        input.Add(InputMessage.DragMove(x, y, PointerButtons.None, preservePosition: true) with { Region = region, DragId = active });
         active = 0;
         sources = [];
     }

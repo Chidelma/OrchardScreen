@@ -78,7 +78,10 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public DisplayLayout DesktopLayout => displayLayout ?? requestedLayout;
     internal string Host => options.Host;
     internal ReadOnlyMemory<byte> ServerNameField { get; private set; }
-    public bool CanReceiveFiles => ServerNameField.Length >= 22 && (ServerNameField.Span[6 + 0x20 / 8] & 0xa0) == 0xa0;
+    internal bool HasApplePrefix => ServerNameField.Length >= 22 && ServerNameField.Span[0] == 0 && ServerNameField.Span[1] == 0;
+    internal bool ServerCommandSupported(byte opcode) => HasApplePrefix && opcode < 128 &&
+        (ServerNameField.Span[6 + opcode / 8] & (0x80 >> (opcode % 8))) != 0;
+    public bool CanReceiveFiles => ServerCommandSupported(0x20) && ServerCommandSupported(0x22);
     public event Action<uint, string>? DropTargetReceived;
     private readonly Dictionary<uint, FileUpload> uploads = [];
     private uint nextUploadId;
