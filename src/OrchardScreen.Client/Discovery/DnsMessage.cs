@@ -10,73 +10,58 @@ internal static class DnsMessage
 {
     internal const ushort A = 1, Ptr = 12, Txt = 16, Aaaa = 28, Srv = 33;
     private const ushort ClassIn = 1, ClassMask = 0x7FFF, ResponseFlag = 0x8000;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
     private const int HeaderSize = 12, MaxLabel = 63, MaxName = 255, MaxPointerJumps = 64;
 
     internal readonly record struct Question(string[] Name, ushort Type);
 
-    internal abstract record Answer(string[] Name, TimeSpan Ttl);
-    internal sealed record PtrAnswer(string[] Name, TimeSpan Ttl, string[] Target) : Answer(Name, Ttl);
-    internal sealed record SrvAnswer(string[] Name, TimeSpan Ttl, int Port, string[] Target) : Answer(Name, Ttl);
-    internal sealed record TxtAnswer(string[] Name, TimeSpan Ttl, string[] Entries) : Answer(Name, Ttl);
-    internal sealed record AddressAnswer(string[] Name, TimeSpan Ttl, IPAddress Address) : Answer(Name, Ttl);
-
-    /// <summary>DNS compares names case-insensitively; this key does the same for dictionary lookups.</summary>
-    internal static string Key(string[] name) => string.Join('\0', name).ToLowerInvariant();
+    internal abstract record Answer(string[] Name, ushort Type);
+    internal sealed record PtrAnswer(string[] Name, string[] Target) : Answer(Name, Ptr);
+    internal sealed record SrvAnswer(string[] Name, int Port, string[] Target) : Answer(Name, Srv);
+    internal sealed record TxtAnswer(string[] Name, string[] Entries) : Answer(Name, Txt);
+    internal sealed record AddressAnswer(string[] Name, ushort Type, IPAddress Address) : Answer(Name, Type);
 
     internal static string Display(string[] name) => string.Join('.', name);
+    internal static bool SameName(string[] a, string[] b) => a.SequenceEqual(b, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>A standard query (QU bit clear), so responders multicast their answers.</summary>
-    internal static byte[] Query(ushort id, IReadOnlyList<Question> questions)
+    internal static byte[] Query(ushort id, Question question)
     {
-        var bytes = new List<byte>(HeaderSize + 32 * questions.Count);
+        var bytes = new List<byte>(HeaderSize + 32);
         WriteUInt16(bytes, id);
         WriteUInt16(bytes, 0);
-        WriteUInt16(bytes, (ushort)questions.Count);
+        WriteUInt16(bytes, 1);
         for (int i = 0; i < 3; i++) WriteUInt16(bytes, 0);
-        foreach (var question in questions)
-        {
-            WriteName(bytes, question.Name);
-            WriteUInt16(bytes, question.Type);
-            WriteUInt16(bytes, ClassIn);
-        }
+        WriteName(bytes, question.Name);
+        WriteUInt16(bytes, question.Type);
+        WriteUInt16(bytes, ClassIn);
         return [.. bytes];
     }
 
-    /// <summary>Reads a query's questions; used by tests that stand in for a Mac.</summary>
-    internal static IReadOnlyList<Question> ParseQuestions(ReadOnlySpan<byte> packet)
+    /// <summary>A legacy unicast reply echoes the question (RFC 6762 §6.7). Only use additional
+    /// records when the answer section actually answers that question.</summary>
+    internal static IReadOnlyList<Answer> ParseResponse(ReadOnlySpan<byte> packet, Question question)
     {
         RequireLength(packet, HeaderSize);
-        int count = BinaryPrimitives.ReadUInt16BigEndian(packet[4..]);
+        if ((BinaryPrimitives.ReadUInt16BigEndian(packet[2..]) & 0xF80F) != ResponseFlag ||
+            BinaryPrimitives.ReadUInt16BigEndian(packet[4..]) != 1) return [];
         int offset = HeaderSize;
-        var questions = new List<Question>(count);
-        for (int i = 0; i < count; i++)
-        {
-            var name = ReadName(packet, ref offset);
-            RequireLength(packet, offset + 4);
-            questions.Add(new(name, BinaryPrimitives.ReadUInt16BigEndian(packet[offset..])));
-            offset += 4;
-        }
-        return questions;
-    }
+        var name = ReadName(packet, ref offset);
+        RequireLength(packet, offset + 4);
+        if (!SameName(name, question.Name) || BinaryPrimitives.ReadUInt16BigEndian(packet[offset..]) != question.Type ||
+            BinaryPrimitives.ReadUInt16BigEndian(packet[(offset + 2)..]) != ClassIn) return [];
+        offset += 4;
 
-    /// <summary>Returns every supported record of a response, or nothing for a query.
-    /// Throws <see cref="FormatException"/> for a malformed packet.</summary>
-    internal static IReadOnlyList<Answer> ParseResponse(ReadOnlySpan<byte> packet)
-    {
-        RequireLength(packet, HeaderSize);
-        if ((BinaryPrimitives.ReadUInt16BigEndian(packet[2..]) & ResponseFlag) == 0) return [];
-        int questions = BinaryPrimitives.ReadUInt16BigEndian(packet[4..]);
-        int records = BinaryPrimitives.ReadUInt16BigEndian(packet[6..]) + BinaryPrimitives.ReadUInt16BigEndian(packet[8..]) +
-            BinaryPrimitives.ReadUInt16BigEndian(packet[10..]);
-        int offset = HeaderSize;
-        for (int i = 0; i < questions; i++)
-        {
-            ReadName(packet, ref offset);
-            offset += 4;
-        }
         var result = new List<Answer>();
-        for (int i = 0; i < records; i++)
-            if (ReadRecord(packet, ref offset) is { } record) result.Add(record);
+        int answers = BinaryPrimitives.ReadUInt16BigEndian(packet[6..]);
+        for (int i = 0; i < answers; i++)
+            if (ReadRecord(packet, ref offset) is { } record && record.Type == question.Type && SameName(record.Name, name))
+                result.Add(record);
+        if (result.Count == 0) return result;
+        int authority = BinaryPrimitives.ReadUInt16BigEndian(packet[8..]);
+        for (int i = 0; i < authority; i++) ReadRecord(packet, ref offset);
+        int additional = BinaryPrimitives.ReadUInt16BigEndian(packet[10..]);
+        for (int i = 0; i < additional; i++)
+            if (ReadRecord(packet, ref offset) is { } record && record.Type != Ptr) result.Add(record);
         return result;
     }
 
@@ -86,7 +71,6 @@ internal static class DnsMessage
         RequireLength(packet, offset + 10);
         ushort type = BinaryPrimitives.ReadUInt16BigEndian(packet[offset..]);
         ushort recordClass = (ushort)(BinaryPrimitives.ReadUInt16BigEndian(packet[(offset + 2)..]) & ClassMask);
-        var ttl = TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(packet[(offset + 4)..]) & int.MaxValue);
         int length = BinaryPrimitives.ReadUInt16BigEndian(packet[(offset + 8)..]);
         int start = offset + 10, end = start + length;
         RequireLength(packet, end);
@@ -99,19 +83,19 @@ internal static class DnsMessage
             {
                 int at = start;
                 var target = ReadName(packet, ref at);
-                return at <= end ? new PtrAnswer(name, ttl, target) : throw new FormatException("PTR name overruns its record.");
+                return at <= end ? new PtrAnswer(name, target) : throw new FormatException("PTR name overruns its record.");
             }
             case Srv:
             {
                 if (length < 7) throw new FormatException("SRV record is too short.");
                 int at = start + 6;
                 var target = ReadName(packet, ref at);
-                return at <= end ? new SrvAnswer(name, ttl, BinaryPrimitives.ReadUInt16BigEndian(data[4..]), target)
+                return at <= end ? new SrvAnswer(name, BinaryPrimitives.ReadUInt16BigEndian(data[4..]), target)
                     : throw new FormatException("SRV target overruns its record.");
             }
-            case Txt: return new TxtAnswer(name, ttl, ReadStrings(data));
-            case A when length == 4: return new AddressAnswer(name, ttl, new IPAddress(data));
-            case Aaaa when length == 16: return new AddressAnswer(name, ttl, new IPAddress(data));
+            case Txt: return new TxtAnswer(name, ReadStrings(data));
+            case A when length == 4: return new AddressAnswer(name, type, new IPAddress(data));
+            case Aaaa when length == 16: return new AddressAnswer(name, type, new IPAddress(data));
             default: return null;
         }
     }
@@ -133,7 +117,7 @@ internal static class DnsMessage
     private static string[] ReadName(ReadOnlySpan<byte> packet, ref int offset)
     {
         var labels = new List<string>();
-        int at = offset, total = 0, jumps = 0;
+        int at = offset, total = 1, jumps = 0;
         bool jumped = false;
         while (true)
         {
@@ -155,7 +139,10 @@ internal static class DnsMessage
             RequireLength(packet, at + length);
             total += length + 1;
             if (total > MaxName) throw new FormatException("Name is longer than 255 bytes.");
-            labels.Add(Encoding.UTF8.GetString(packet.Slice(at, length)));
+            var label = packet.Slice(at, length);
+            if (label.Contains((byte)0)) throw new FormatException("Invalid DNS-SD name.");
+            try { labels.Add(Utf8.GetString(label)); }
+            catch (DecoderFallbackException e) { throw new FormatException("Invalid UTF-8 in DNS-SD name.", e); }
             at += length;
         }
         if (!jumped) offset = at;

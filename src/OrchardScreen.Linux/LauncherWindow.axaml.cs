@@ -18,10 +18,12 @@ public sealed partial class LauncherWindow : Window
 {
     private readonly ViewerConnection connection = new();
     private bool savedPasswordShown, filling;
+    // What the launcher itself last put in the form. Avalonia raises TextChanged after the change, so a field that
+    // still holds this value wasn't edited by the user.
+    private (string Address, string User, string Password) filled = ("", "", "");
+    private int fills; // Each fill or clear of the form; a password read for an older one is dropped.
     private LauncherForm form;
-    private NearbyMacBrowser? nearby;
-    private readonly TailscaleMacFinder tailscale = new();
-    private CancellationTokenSource? nearbyStop;
+    private readonly DiscoverySession discovery = new();
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
@@ -33,19 +35,18 @@ public sealed partial class LauncherWindow : Window
         LoadSettings();
         ShowRecent();
         Opened += (_, _) => FocusFirstStep();
-        PropertyChanged += (_, e) =>
+        discovery.Changed += (macs, tailnet) => Dispatcher.UIThread.Post(() => ShowNearby(macs, tailnet));
+        PropertyChanged += async (_, e) =>
         {
             if (e.Property != IsVisibleProperty) return;
-            if (IsVisible) StartNearby();
-            else StopNearby();
+            if (IsVisible) discovery.Start();
+            else await discovery.StopAsync();
         };
+        if (IsVisible) discovery.Start();
         Closed += async (_, _) =>
         {
-            StopNearby();
-            nearby?.Dispose();
-            await connection.DisposeAsync();
+            await Task.WhenAll(discovery.StopAsync(), connection.DisposeAsync().AsTask());
         };
-        StartNearby();
     }
 
     private List<SavedHost> Recent => RecentList.ItemsSource as List<SavedHost> ?? [];
@@ -58,6 +59,8 @@ public sealed partial class LauncherWindow : Window
         VideoSwitch.IsChecked = settings.Video && VideoAvailable;
         VideoSwitch.IsEnabled = VideoAvailable;
         if (!VideoAvailable) VideoDescription.Text = "Needs the FFmpeg libraries that come with OrchardScreen; they weren't found next to the app.";
+        PasswordBox.TextChanged += (_, _) => OnFormEdited();
+        RememberBox.IsCheckedChanged += (_, _) => { if (!filling) fills++; };
         VideoSwitch.IsCheckedChanged += (_, _) => Save(s => s with { Video = VideoSwitch.IsChecked == true });
         ResolutionBox.SelectionChanged += (_, _) =>
         {
@@ -84,36 +87,8 @@ public sealed partial class LauncherWindow : Window
         catch (Exception error) when (error is DllNotFoundException or NotSupportedException or EntryPointNotFoundException) { return false; }
     }
 
-    // Searching only while the launcher shows keeps a long session from querying the network for hours.
-    private async void StartNearby()
+    private void ShowNearby(IReadOnlyList<NearbyMac> macs, IReadOnlyList<NearbyMac> tailnet)
     {
-        if (nearbyStop is not null) return;
-        try
-        {
-            if (nearby is null)
-            {
-                nearby = new NearbyMacBrowser();
-                nearby.Changed += _ => Dispatcher.UIThread.Post(ShowNearby);
-                tailscale.Changed += _ => Dispatcher.UIThread.Post(ShowNearby);
-            }
-            nearbyStop = new();
-            await Task.WhenAll(nearby.RunAsync(nearbyStop.Token), tailscale.RunAsync(nearbyStop.Token));
-        }
-        // Without a usable network the launcher still works by address.
-        catch (Exception error) when (error is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException) { }
-    }
-
-    private void StopNearby()
-    {
-        nearbyStop?.Cancel();
-        nearbyStop?.Dispose();
-        nearbyStop = null;
-    }
-
-    private void ShowNearby()
-    {
-        var macs = nearby is null ? new List<NearbyMac>() : new List<NearbyMac>(nearby.Macs);
-        var tailnet = new List<NearbyMac>(TailscaleMacFinder.Without(tailscale.Macs, macs));
         NearbyList.ItemsSource = macs;
         NearbySection.IsVisible = macs.Count > 0;
         TailscaleList.ItemsSource = tailnet;
@@ -167,16 +142,15 @@ public sealed partial class LauncherWindow : Window
     }
 
     /// <summary>Fills the form for a saved Mac, e.g. when its session asks the user to sign in again.</summary>
-    public void Prefill(SavedHost host, bool focusPassword)
+    public async void Prefill(SavedHost host, bool focusPassword)
     {
         ShowSettings(false);
-        Fill(host);
         if (focusPassword)
         {
-            PasswordBox.Text = "";
-            savedPasswordShown = false;
+            await Fill(host, readPassword: false);
             PasswordBox.Focus();
         }
+        else await Fill(host);
     }
 
     private void ShowRecent()
@@ -188,28 +162,43 @@ public sealed partial class LauncherWindow : Window
         UpdateFormHeader();
     }
 
-    private void Fill(SavedHost host, bool editing = false)
+    /// <summary>Fills the form for a saved Mac. The keyring may take a while, e.g. to ask for its own password,
+    /// so the password arrives later; a newer fill or a cleared form wins.</summary>
+    private async Task Fill(SavedHost host, bool editing = false, bool readPassword = true)
     {
-        filling = true;
-        AddressBox.Text = host.Address;
-        UserBox.Text = host.User;
-        filling = false;
-        string? saved = CredentialStore.Read(host);
-        PasswordBox.Text = saved ?? "";
-        savedPasswordShown = saved != null;
-        RememberBox.IsChecked = saved != null;
+        int generation = ++fills;
+        SetFields(host.Address, host.User, "");
+        savedPasswordShown = false;
         form = new(host, editing);
         UpdateFormHeader();
+        string? saved = readPassword ? await CredentialStore.ReadAsync(host) : null;
+        // The user edited the form meanwhile: the password belongs to what was there before.
+        if (generation != fills) return;
+        SetFields(host.Address, host.User, saved ?? "");
+        filling = true;
+        RememberBox.IsChecked = saved != null;
+        filling = false;
+        savedPasswordShown = saved != null;
     }
+
+    private void SetFields(string address, string user, string password)
+    {
+        filled = (address, user, password);
+        AddressBox.Text = address;
+        UserBox.Text = user;
+        PasswordBox.Text = password;
+    }
+
+    private bool Edited => (AddressBox.Text ?? "", UserBox.Text ?? "", PasswordBox.Text ?? "") != filled;
 
     private void ClearForm()
     {
+        fills++;
+        SetFields("", "", "");
         filling = true;
-        AddressBox.Text = UserBox.Text = "";
-        filling = false;
-        PasswordBox.Text = "";
-        savedPasswordShown = false;
         RememberBox.IsChecked = true;
+        filling = false;
+        savedPasswordShown = false;
         form = default;
         UpdateFormHeader();
     }
@@ -231,9 +220,18 @@ public sealed partial class LauncherWindow : Window
     // A saved password belongs to one account on one Mac; don't send it anywhere else.
     private void OnLoginChanged(object? sender, TextChangedEventArgs e)
     {
-        if (filling || !savedPasswordShown) return;
+        if (!Edited) return;
+        // A password still coming from the keyring belongs to what was there before.
+        fills++;
+        if (!savedPasswordShown) return;
+        filled = filled with { Password = "" };
         PasswordBox.Text = "";
         savedPasswordShown = false;
+    }
+
+    private void OnFormEdited()
+    {
+        if (Edited) fills++;
     }
 
     private void OnRecentClick(object? sender, RoutedEventArgs e)
@@ -242,37 +240,38 @@ public sealed partial class LauncherWindow : Window
         Open(host);
     }
 
-    private void Open(SavedHost host)
+    private async void Open(SavedHost host)
     {
         if (((App)Application.Current!).ActivateViewer(host)) return;
-        Fill(host);
+        int generation = fills + 1;
+        await Fill(host);
+        if (generation != fills) return;
         if (!string.IsNullOrEmpty(PasswordBox.Text)) OnConnect(this, new RoutedEventArgs());
         else PasswordBox.Focus();
     }
 
-    /// <summary>A Mac with a saved login connects like its Recent card; another one fills the form with its address.</summary>
     private void OnNearbyClick(object? sender, RoutedEventArgs e)
     {
         if (connection.IsConnecting || (sender as Control)?.DataContext is not NearbyMac mac) return;
-        if (HostStore.FindSaved(Recent, mac) is { } saved)
+        var login = HostStore.SelectDiscoveryLogin(Recent, mac);
+        if (login.Open is { } saved)
         {
             Open(saved);
             return;
         }
         ClearForm();
-        filling = true;
-        AddressBox.Text = mac.Address;
-        filling = false;
+        SetFields(mac.Address, login.PrefillUser ?? "", "");
         form = new(null, false, mac.Name);
         UpdateFormHeader();
-        UserBox.Focus();
+        if (login.PrefillUser is not null) PasswordBox.Focus();
+        else UserBox.Focus();
     }
 
-    private void OnEdit(object? sender, RoutedEventArgs e)
+    private async void OnEdit(object? sender, RoutedEventArgs e)
     {
         if ((sender as Control)?.DataContext is not SavedHost host) return;
-        Fill(host, editing: true);
         AddressBox.Focus();
+        await Fill(host, editing: true);
     }
 
     private async void OnForget(object? sender, RoutedEventArgs e)
@@ -282,7 +281,7 @@ public sealed partial class LauncherWindow : Window
             $"This removes {host.Login} from Recent and deletes its saved password.", "Forget");
         if (!forget) return;
         HostStore.Forget(host);
-        CredentialStore.Delete(host);
+        _ = CredentialStore.DeleteAsync(host);
         if (form.Host?.Key == host.Key) ClearForm();
         ShowRecent();
     }
@@ -335,13 +334,8 @@ public sealed partial class LauncherWindow : Window
                     string name = accepted.DesktopName.Trim();
                     host = host with { Name = name.Length > 0 ? name : null };
                     HostStore.Remember(host);
-                    if (submitted.RememberPassword) CredentialStore.Write(host, password);
-                    else CredentialStore.Delete(host);
-                    if (submitted.ReplacedHost is { } previous)
-                    {
-                        HostStore.Forget(previous);
-                        if (previous.Key != host.Key) CredentialStore.Delete(previous);
-                    }
+                    _ = SavePasswordAsync(host, submitted.RememberPassword ? password : null, submitted.ReplacedHost);
+                    if (submitted.ReplacedHost is { } previous) HostStore.Forget(previous);
                     ShowRecent();
                     ((App)Application.Current!).OpenViewer(accepted, host, settings, desktop, placement);
                     Save(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now)));
@@ -363,6 +357,15 @@ public sealed partial class LauncherWindow : Window
                 if (next == PasswordBox) PasswordBox.SelectAll();
             }
         }
+    }
+
+    // In the background, in order: the keyring may ask to be unlocked. If it doesn't save, the Recent card asks for
+    // the password next time.
+    private static async Task SavePasswordAsync(SavedHost host, string? password, SavedHost? replaced)
+    {
+        if (password is not null) await CredentialStore.WriteAsync(host, password);
+        else await CredentialStore.DeleteAsync(host);
+        if (replaced is not null && replaced.Key != host.Key) await CredentialStore.DeleteAsync(replaced);
     }
 
     private void ShowError(string message)

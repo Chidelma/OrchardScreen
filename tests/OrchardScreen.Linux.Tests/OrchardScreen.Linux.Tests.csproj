@@ -13,12 +13,7 @@
     <Using Include="Xunit" />
     <None Include="../OrchardScreen.Windows.Tests/Data/strips444.h265" Link="Data/strips444.h265" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- The decoder tests load the FFmpeg that scripts/build-ffmpeg-linux.sh builds for this machine. -->
-  <PropertyGroup>
-    <FFmpegLinuxRid Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">linux-arm64</FFmpegLinuxRid>
-    <FFmpegLinuxRid Condition="'$(FFmpegLinuxRid)' == ''">linux-x64</FFmpegLinuxRid>
-  </PropertyGroup>
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
-    <None Include="../../third_party/ffmpeg-linux/$(FFmpegLinuxRid)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../third_party/ffmpeg/$(NETCoreSdkRuntimeIdentifier)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

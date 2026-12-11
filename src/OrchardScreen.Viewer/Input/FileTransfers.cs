@@ -15,11 +15,12 @@ internal sealed record FileTransferResult(string BatchName, FileTransferOutcome 
 // Filesystem operations and network waits never occupy that consumer or the RFB reader.
 internal sealed class FileTransfers
 {
-    private sealed record Batch(uint Id, IReadOnlyList<UploadSource> Sources, long Released)
+    private sealed record Batch(uint Id, IReadOnlyList<UploadSource> Sources)
     {
         internal string Name => Sources[0].Item.Name;
         internal string Directory { get; set; } = "";
         internal ITimer? Expiry { get; set; }
+        internal long? Released { get; set; }
     }
 
     private readonly Channel<Action> commands = Channel.CreateUnbounded<Action>(new() { SingleReader = true });
@@ -57,15 +58,19 @@ internal sealed class FileTransfers
 
     internal Task Completion { get; }
 
-    internal void Register(uint id, IReadOnlyList<UploadSource> sources)
+    internal void Register(uint id, IReadOnlyList<UploadSource> sources) => Post(() =>
     {
-        // Capture release time on the UI thread, independently of worker scheduling.
+        if (!closed && sources.Count != 0) pending.Add(id, new(id, sources));
+    });
+
+    internal void OnRelease(uint id, bool written)
+    {
         long released = clock.GetTimestamp();
         Post(() =>
         {
-            if (closed || sources.Count == 0) return;
-            var batch = new Batch(id, sources, released);
-            pending.Add(id, batch);
+            if (!pending.TryGetValue(id, out var batch)) return;
+            if (!written) { Expire(batch); return; }
+            batch.Released = released;
             var remaining = TargetTimeout - clock.GetElapsedTime(released);
             batch.Expiry = clock.CreateTimer(_ => Post(() => Expire(batch)), null,
                 remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
@@ -79,7 +84,7 @@ internal sealed class FileTransfers
     {
         if (closed || !pending.TryGetValue(batch.Id, out var waiting) || !ReferenceEquals(batch, waiting)) return;
         pending.Remove(batch.Id);
-        batch.Expiry!.Dispose();
+        batch.Expiry?.Dispose();
         Finish(batch, FileTransferOutcome.NotAccepted, []);
     }
 
@@ -89,9 +94,9 @@ internal sealed class FileTransfers
         Post(() =>
         {
             if (closed || !pending.TryGetValue(id, out var batch)) return;
-            if (clock.GetElapsedTime(batch.Released, arrived) >= TargetTimeout) { Expire(batch); return; }
+            if (batch.Released is long released && clock.GetElapsedTime(released, arrived) >= TargetTimeout) { Expire(batch); return; }
             pending.Remove(id);
-            batch.Expiry!.Dispose();
+            batch.Expiry?.Dispose();
             batch.Directory = directory;
             queue.Enqueue(batch);
             if (current == null) StartNext();
@@ -186,7 +191,6 @@ internal sealed class FileTransfers
     {
         if (outcome == FileTransferOutcome.Disconnected) Detach();
         if (Detached) outcome = FileTransferOutcome.Disconnected;
-        else if (stop!.IsCancellationRequested) outcome = FileTransferOutcome.Cancelled;
         stop!.Dispose();
         stop = null;
         current = null;
@@ -205,7 +209,7 @@ internal sealed class FileTransfers
         stop?.Cancel();
         foreach (var batch in pending.Values)
         {
-            batch.Expiry!.Dispose();
+            batch.Expiry?.Dispose();
             Finish(batch, outcome, []);
         }
         pending.Clear();

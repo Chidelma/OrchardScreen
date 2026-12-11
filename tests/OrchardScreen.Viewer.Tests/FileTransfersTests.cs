@@ -19,12 +19,59 @@ public class FileTransfersTests : IDisposable
 
     private sealed class TimerClock : TimeProvider
     {
+        public long Now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref Now);
         public readonly TaskCompletionSource<(TimeSpan Due, Action Fire)> Timer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan due, TimeSpan period)
         {
             Timer.TrySetResult((due, () => callback(state)));
             return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
         }
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task TargetBeforeReleaseNotificationStillMatchesAfterLongQueueWait()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new TimerClock();
+        var transfers = new FileTransfers((_, _, _, _) => Task.FromResult(new UploadResult(UploadStatus.Success)), clock);
+        var finished = new TaskCompletionSource<FileTransferResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transfers.Completed += result => finished.SetResult(result);
+        transfers.Register(1, [Source("item")]);
+        Interlocked.Add(ref clock.Now, TimeSpan.FromMinutes(1).Ticks);
+        transfers.OnTarget(1, "/drop");
+        transfers.OnRelease(1, written: true);
+        Assert.Equal(FileTransferOutcome.Success, (await finished.Task.WaitAsync(ct)).Outcome);
+        Assert.False(clock.Timer.Task.IsCompleted);
+        transfers.Detach();
+        await transfers.Completion.WaitAsync(ct);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelAfterSuccessfulItemDependsOnUnstartedItems(bool anotherItem)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transfers = new FileTransfers(async (_, _, _, token) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return new(UploadStatus.Success);
+        }, TimeProvider.System);
+        var finished = new TaskCompletionSource<FileTransferResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transfers.Completed += result => finished.SetResult(result);
+        transfers.Register(1, anotherItem ? [Source("item"), Source("later")] : [Source("item")]);
+        transfers.OnTarget(1, "/drop");
+        await started.Task.WaitAsync(ct);
+        transfers.Cancel();
+        var batch = await finished.Task.WaitAsync(ct);
+        Assert.Equal(anotherItem ? FileTransferOutcome.Cancelled : FileTransferOutcome.Success, batch.Outcome);
+        Assert.Equal(UploadStatus.Success, Assert.Single(batch.Items).Result.Status);
+        transfers.Detach();
+        await transfers.Completion.WaitAsync(ct);
     }
 
     [Fact(Timeout = 5000)]
@@ -36,8 +83,10 @@ public class FileTransfersTests : IDisposable
         var results = Channel.CreateUnbounded<FileTransferResult>();
         transfers.Completed += r => results.Writer.TryWrite(r);
         transfers.Register(8, [Source("item")]);
+        Interlocked.Add(ref clock.Now, TimeSpan.FromMinutes(1).Ticks);
+        transfers.OnRelease(8, written: true);
         var (due, expire) = await clock.Timer.Task.WaitAsync(ct);
-        Assert.InRange(due.TotalSeconds, 0, 10);
+        Assert.Equal(TimeSpan.FromSeconds(10), due);
         expire();
         Assert.Equal(FileTransferOutcome.NotAccepted, (await results.Reader.ReadAsync(ct)).Outcome);
         transfers.OnTarget(8, "/late");

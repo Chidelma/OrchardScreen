@@ -6,13 +6,15 @@ namespace OrchardScreen.Viewer.Input;
 internal sealed class InputSender
 {
     private readonly RfbSession session;
+    private readonly FileTransfers? transfers;
     private readonly Func<PresentationRegion> presentedRegion;
     private readonly Task worker;
     public InputQueue Queue { get; }
 
-    public InputSender(RfbSession session, Func<PresentationRegion> presentedRegion)
+    public InputSender(RfbSession session, Func<PresentationRegion> presentedRegion, FileTransfers? transfers = null)
     {
         this.session = session;
+        this.transfers = transfers;
         this.presentedRegion = presentedRegion;
         Queue = new();
         worker = Task.Run(Send);
@@ -38,6 +40,12 @@ internal sealed class InputSender
                 }
                 // A plain move from a superseded picture is dropped. Button, wheel and drag events still go out
                 // where the user aimed in the picture they saw, so a press already sent always gets its release.
+                else if (m.Kind == InputKind.DragMove && m.DragId != 0)
+                {
+                    bool writable = m.Region.LogicalWidth > 0;
+                    if (writable) await SendPointer(m).ConfigureAwait(false);
+                    transfers?.OnRelease(m.DragId, written: writable);
+                }
                 else if (m.Region.LogicalWidth <= 0 || m.Kind == InputKind.Move && m.Region != presentedRegion()) continue;
                 else if (m.Kind == InputKind.DragEnter)
                 {
@@ -52,6 +60,7 @@ internal sealed class InputSender
         {
             // The session read loop owns disconnect reporting.
         }
+        finally { transfers?.Detach(); }
     }
 
     private ValueTask SendGlobal(InputMessage m, GlobalPoint point) => m.Kind switch

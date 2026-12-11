@@ -29,10 +29,54 @@ jobs:
         id: changelog
         run: node scripts/release-changelog.mjs --detect --manifest Directory.Build.props --github-output "$GITHUB_OUTPUT"
 
-  release:
+  package:
     needs: detect
     if: needs.detect.outputs.should_release == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, runner: windows-latest, platform: x64 }
+          - { rid: win-arm64, runner: windows-11-arm, platform: ARM64 }
+          - { rid: linux-x64, runner: ubuntu-22.04 }
+          - { rid: linux-arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      RID: ${{ matrix.rid }}
+      RELEASE_VERSION: ${{ needs.detect.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.100'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          scripts/fetch-ffmpeg.sh "$RID"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/fetch-ffmpeg.ps1 -Runtime $env:RID
+      - run: dotnet test
+        env:
+          ORCHARDSCREEN_REQUIRE_FFMPEG: ${{ runner.os == 'Linux' && '1' || '' }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: dotnet test --project tests/OrchardScreen.Windows.Tests -r $env:RID -p:Platform=${{ matrix.platform }}
+      - name: Package app
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -Runtime $env:RID -Output out/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.rid }}
+          path: out/release/*
+          if-no-files-found: error
+
+  release:
+    needs: [detect, package]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
@@ -43,35 +87,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/download-artifact@v4
         with:
-          dotnet-version: '11.0.100'
-      - name: Test protocol and CLI
-        run: dotnet test
-      - name: Fetch FFmpeg
-        run: ./scripts/fetch-ffmpeg.ps1
-      - name: Test Windows app
-        run: dotnet test --project tests/OrchardScreen.Windows.Tests
-      - name: Package the portable GUI
-        run: ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -Output out/release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OrchardScreen-${{ needs.detect.outputs.tag }}-win-x64-symbols
-          path: out/release/OrchardScreen.pdb
-          if-no-files-found: error
+          pattern: package-*
+          path: out/release
+          merge-multiple: true
       - name: Prepare release notes
-        run: node scripts/release-changelog.mjs --notes --version $env:RELEASE_VERSION --append .github/release-notes-common.md --out out/release/notes.md
+        run: node scripts/release-changelog.mjs --notes --version "$RELEASE_VERSION" --append .github/release-notes-common.md --out out/notes.md
       - name: Publish GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $ghArgs = @(
-            'release', 'create', $env:RELEASE_TAG,
-            '--target', $env:GITHUB_SHA,
-            '--title', "OrchardScreen $env:RELEASE_TAG",
-            '--notes-file', 'out/release/notes.md',
-            "out/release/OrchardScreen-$env:RELEASE_TAG-win-x64.zip",
-            'out/release/SHA256SUMS.txt'
-          )
-          if ($env:RELEASE_PRERELEASE -eq 'true') { $ghArgs += '--prerelease' }
-          gh @ghArgs
+          cd out/release
+          archives=(OrchardScreen-"$RELEASE_TAG"-win-{x64,arm64}.zip OrchardScreen-"$RELEASE_TAG"-linux-{x64,arm64}.tar.gz)
+          for file in "${archives[@]}"; do cat "$file.sha256"; done > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          args=()
+          if [[ $RELEASE_PRERELEASE == true ]]; then args+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "OrchardScreen $RELEASE_TAG" \
+            --notes-file ../notes.md "${args[@]}" "${archives[@]}" SHA256SUMS.txt

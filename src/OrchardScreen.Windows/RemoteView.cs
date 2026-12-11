@@ -179,8 +179,8 @@ public sealed partial class RemoteView : UserControl
                 renderError.Visibility = Visibility.Visible;
             }));
         renderer = loop;
-        sender = new InputSender(session, () => loop.InputView.Region);
         var copies = new FileTransfers(session);
+        sender = new InputSender(session, () => loop.InputView.Region, copies);
         transfers = copies;
         copies.StateChanged += state => ui.TryEnqueue(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
         copies.Completed += result => ui.TryEnqueue(() => { if (transfers == copies) TransferCompleted?.Invoke(result); });
@@ -419,6 +419,9 @@ public sealed partial class RemoteView : UserControl
                 DrainKeys();
                 if (!DesktopPointerActive) return;
                 var buttons = PressedButtons(point.Properties);
+                // With no picture taking input, e.g. during a resize transition, a held button still releases
+                // but nothing new is pressed, as with the local pointer.
+                if (InputView.Scale <= 0) buttons &= desktopPointer.Buttons;
                 if (buttons != desktopPointer.Buttons &&
                     (desktopContact.HasValue || change == PointerChange.Pressed && picture.CapturePointer(e.Pointer)))
                 {
@@ -489,7 +492,7 @@ public sealed partial class RemoteView : UserControl
         int x = 0, y = 0;
         var buttons = DesktopPointerActive ? desktopPointer.Buttons :
             pointer.WheelButtons(true, keyboard?.IsForeground == true, PressedButtons(p));
-        if (buttons is { } held && (DesktopPointerActive || view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out x, out y)))
+        if (buttons is { } held && (DesktopPointerActive ? view.Scale > 0 : view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out x, out y)))
         {
             int units = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
             step = wheel.Add(p.MouseWheelDelta, units, p.IsHorizontalMouseWheel, touchpad);
@@ -530,7 +533,10 @@ public sealed partial class RemoteView : UserControl
             // A newer drag, or a detach and reattach, happened while the source was answering.
             if (generation != dragGeneration || target != drop) return;
             var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToArray();
-            if (paths.Length == 0 || !target.Enter(paths)) return;
+            UploadSource[] selected;
+            try { selected = await Task.Run(() => UploadSources.Select(paths)); }
+            catch (Exception error) when (UploadSources.IsSourceError(error)) { selected = []; }
+            if (generation != dragGeneration || target != drop || !target.Enter(selected)) return;
             var p = e.GetPosition(picture);
             var view = InputView;
             bool inside = view.Map(p.X, p.Y, false, out int x, out int y);

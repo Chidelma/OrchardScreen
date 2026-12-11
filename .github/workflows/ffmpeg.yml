@@ -1,0 +1,122 @@
+name: FFmpeg
+
+# A pull request checks that the recipe still builds; a tag builds the revision to release.
+on:
+  push:
+    branches: [main]
+    tags: ['ffmpeg-*']
+    paths: &recipe
+      - scripts/build-ffmpeg.sh
+      - scripts/notices/sha2-BSD.txt
+      - scripts/notices/compiler-rt-LICENSE.txt
+      - .github/workflows/ffmpeg.yml
+  pull_request:
+    paths: *recipe
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-22.04 }
+          - { rid: linux-arm64, runner: ubuntu-22.04-arm }
+          - { rid: win-x64, runner: ubuntu-22.04 }
+          - { rid: win-arm64, runner: ubuntu-22.04 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config curl xz-utils nasm patchelf zip
+          scripts/build-ffmpeg.sh "$RID" build
+      - name: Archive libraries and notices
+        run: |
+          version=$(sed -n 's/^FFMPEG_VERSION=//p' scripts/build-ffmpeg.sh)
+          name=ffmpeg-$version-dev-$RID
+          if [[ $GITHUB_REF_TYPE == tag ]]; then name=$GITHUB_REF_NAME-$RID; fi
+          mkdir artifacts
+          cd build
+          if [[ $RID == win-x64 && $GITHUB_REF_TYPE == tag ]]; then
+            mkdir ../sources
+            mv ./*.tar.* ../sources/
+          else
+            rm ./*.tar.*
+          fi
+          if [[ $RID == win-* ]]; then
+            zip -qr "../artifacts/$name.zip" .
+          else
+            tar -czf "../artifacts/$name.tar.gz" ./*
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.rid }}
+          path: artifacts/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && matrix.rid == 'win-x64'
+        with:
+          name: ffmpeg-sources
+          path: sources/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffmpeg-*
+          path: assets
+          merge-multiple: true
+      - name: Create draft FFmpeg release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^FFMPEG_VERSION=//p' scripts/build-ffmpeg.sh)
+          headers=$(sed -n 's/^NVHEADERS_VERSION=//p' scripts/build-ffmpeg.sh)
+          tag=$GITHUB_REF_NAME
+          revision=${tag#"ffmpeg-$version-r"}
+          [[ $tag == "ffmpeg-$version-r$revision" && $revision =~ ^[0-9]+$ ]] || {
+            echo "Expected tag ffmpeg-$version-r<N>, got $tag" >&2
+            exit 1
+          }
+          cd assets
+          files=("$tag"-win-{x64,arm64}.zip "$tag"-linux-{x64,arm64}.tar.gz
+                 "ffmpeg-$version.tar.xz" "nv-codec-headers-$headers.tar.gz")
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          cat > ../notes.md <<BODY
+          Minimal shared FFmpeg libraries for OrchardScreen, licensed under GNU LGPL 2.1 or later.
+          All four builds decode HEVC and AAC (including AAC-ELD). Windows x64 also supports HEVC NVDEC.
+
+          | File | Contents |
+          |---|---|
+          | \`$tag-win-x64.zip\` | Windows x64 DLLs with NVIDIA decoding |
+          | \`$tag-win-arm64.zip\` | Windows ARM64 DLLs for software decoding |
+          | \`$tag-linux-x64.tar.gz\` | Linux x64 shared libraries for software decoding |
+          | \`$tag-linux-arm64.tar.gz\` | Linux arm64 shared libraries for software decoding |
+          | \`ffmpeg-$version.tar.xz\` | Exact FFmpeg source used by all four builds |
+          | \`nv-codec-headers-$headers.tar.gz\` | NVIDIA codec headers used by Windows x64 |
+          | \`SHA256SUMS.txt\` | SHA256 checksums for all six archives |
+
+          Each binary archive contains avcodec, avutil, license texts, notices, the recipe and its configure line in \`BUILD.txt\`.
+          To rebuild, check out \`$tag\` and run \`scripts/build-ffmpeg.sh <rid> <empty-output-dir>\` on Ubuntu 22.04.
+          Linux builds use the host architecture. Windows builds use the pinned llvm-mingw toolchain.
+          BODY
+          # A prerelease, so the app's own release stays Latest.
+          gh release create "$tag" --verify-tag --draft --prerelease --latest=false \
+            --title "FFmpeg $version for OrchardScreen (r$revision)" --notes-file ../notes.md "${files[@]}" SHA256SUMS.txt

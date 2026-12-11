@@ -24,14 +24,24 @@ internal static class DesktopAnimations
         };
         foreach (var argument in new[] { "get", "org.gnome.desktop.interface", "enable-animations" }) start.ArgumentList.Add(argument);
         using var limit = new CancellationTokenSource(Timeout);
-        try
+        Process process;
+        try { process = Process.Start(start)!; }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException) { return true; }
+        using (process)
         {
-            using var process = Process.Start(start)!;
-            var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-            _ = process.StandardError.ReadToEndAsync(limit.Token);
-            await process.WaitForExitAsync(limit.Token);
-            return process.ExitCode != 0 || Parse(await output);
+            try
+            {
+                var output = process.StandardOutput.ReadToEndAsync(limit.Token);
+                _ = process.StandardError.ReadToEndAsync(limit.Token);
+                await process.WaitForExitAsync(limit.Token);
+                return process.ExitCode != 0 || Parse(await output);
+            }
+            catch (OperationCanceledException)
+            {
+                // A hung gsettings would otherwise outlive the app's interest in it.
+                try { process.Kill(); } catch (InvalidOperationException) { }
+                return true;
+            }
         }
-        catch (Exception error) when (error is Win32Exception or OperationCanceledException or InvalidOperationException) { return true; }
     }
 }

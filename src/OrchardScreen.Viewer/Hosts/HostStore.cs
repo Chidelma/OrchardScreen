@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OrchardScreen.Client.Discovery;
@@ -34,14 +35,21 @@ public static class HostStore
     public static void Remember(SavedHost host) =>
         Save([host, .. Load().Where(h => h.Key != host.Key)]);
 
-    /// <summary>The most recent saved login for a Mac found nearby, matched by its host name or any of its
-    /// addresses, since the user may have typed either.</summary>
-    public static SavedHost? FindSaved(IEnumerable<SavedHost> saved, NearbyMac mac) =>
-        saved.Where(h => h.Port == mac.Port && Names(mac).Contains(h.Host.TrimEnd('.'), StringComparer.OrdinalIgnoreCase))
-            .MaxBy(h => h.LastConnected);
+    // An address can change hands. Only a matching host name can authorize opening a saved login.
+    internal static (SavedHost? Open, string? PrefillUser) SelectDiscoveryLogin(IEnumerable<SavedHost> saved, NearbyMac mac)
+    {
+        var named = FindSaved(saved, mac, includeAddresses: false);
+        return named is not null ? (named, null) : (null, FindSaved(saved, mac)?.User);
+    }
 
-    private static string[] Names(NearbyMac mac) =>
-        [mac.HostName.TrimEnd('.'), .. mac.Addresses.Select(a => a.ToString())];
+    public static SavedHost? FindSaved(IEnumerable<SavedHost> saved, NearbyMac mac, bool includeAddresses = true)
+    {
+        string name = mac.HostName.TrimEnd('.');
+        return saved.Where(h => h.Port == mac.Port && (IPAddress.TryParse(h.Host.TrimEnd('.'), out var ip)
+                ? includeAddresses && mac.Addresses.Contains(ip)
+                : name.Equals(h.Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)))
+            .MaxBy(h => h.LastConnected);
+    }
 
     public static void Forget(SavedHost host) => Save([.. Load().Where(h => h.Key != host.Key)]);
 

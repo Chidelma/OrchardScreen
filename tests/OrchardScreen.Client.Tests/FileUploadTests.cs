@@ -130,6 +130,20 @@ public class FileUploadTests
     }
 
     [Fact]
+    public async Task SuccessfulDoneAfterEndWinsOverCancel()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var peer = new Peer();
+        peer.OnWrite = cmd =>
+        {
+            if (cmd == 104) cancel.Cancel();
+            if (cmd == 5) peer.Upload.Receive(Done());
+        };
+        var result = await peer.Upload.Run("/drop", [File("a", 0, 0, () => new MemoryStream())], null, cancel.Token);
+        Assert.Equal((UploadStatus.Success, "new"), (result.Status, result.FinalName));
+    }
+
+    [Fact]
     public async Task CancelBetweenBlocksStopsAndWaitsForMatching200()
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

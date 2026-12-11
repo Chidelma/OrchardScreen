@@ -7,25 +7,48 @@ namespace OrchardScreen.Linux;
 /// standard input, so it never shows in the process list.</summary>
 public static class CredentialStore
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    // Long enough to type the password when the keyring asks to be unlocked.
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
 
     /// <summary>False when <c>secret-tool</c> isn't installed (Debian and Ubuntu: libsecret-tools).</summary>
     public static bool IsAvailable { get; } = Find() is not null;
 
+    // Keyring calls run one at a time in the order made: a Forget made while a save still waits for the keyring
+    // to unlock must come after that save.
+    private static readonly Lock order = new();
+    private static Task last = Task.CompletedTask;
+
     private static string[] Attributes(SavedHost host) => ["application", "orchardscreen", "login", host.Key];
 
-    public static string? Read(SavedHost host)
+    public static async Task<string?> ReadAsync(SavedHost host)
     {
-        var (code, output) = Run(["lookup", .. Attributes(host)], input: null);
+        var (code, output) = await RunAsync(["lookup", .. Attributes(host)], input: null);
         return code == 0 && output.Length > 0 ? output : null;
     }
 
-    public static bool Write(SavedHost host, string password) =>
-        Run(["store", $"--label=OrchardScreen: {host.Login}", .. Attributes(host)], password).Code == 0;
+    public static async Task<bool> WriteAsync(SavedHost host, string password) =>
+        (await RunAsync(["store", $"--label=OrchardScreen: {host.Login}", .. Attributes(host)], password)).Code == 0;
 
-    public static void Delete(SavedHost host) => Run(["clear", .. Attributes(host)], input: null);
+    public static Task DeleteAsync(SavedHost host) => RunAsync(["clear", .. Attributes(host)], input: null);
 
-    private static (int Code, string Output) Run(string[] arguments, string? input)
+    private static Task<(int Code, string Output)> RunAsync(string[] arguments, string? input)
+    {
+        lock (order)
+        {
+            var previous = last;
+            var next = AfterAsync(previous, arguments, input);
+            last = next;
+            return next;
+        }
+    }
+
+    private static async Task<(int Code, string Output)> AfterAsync(Task previous, string[] arguments, string? input)
+    {
+        await Task.WhenAny(previous);
+        return await RunNowAsync(arguments, input);
+    }
+
+    private static async Task<(int Code, string Output)> RunNowAsync(string[] arguments, string? input)
     {
         if (Find() is not { } tool) return (-1, "");
         var start = new ProcessStartInfo(tool)
@@ -36,23 +59,26 @@ public static class CredentialStore
             UseShellExecute = false,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        try
+        Process process;
+        try { process = Process.Start(start)!; }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { return (-1, ""); }
+        using (process)
+        using (var limit = new CancellationTokenSource(Timeout))
         {
-            using var process = Process.Start(start)!;
-            if (input is not null) process.StandardInput.Write(input);
-            process.StandardInput.Close();
-            var output = process.StandardOutput.ReadToEndAsync();
-            _ = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(Timeout))
+            try
             {
-                process.Kill();
+                if (input is not null) await process.StandardInput.WriteAsync(input);
+                process.StandardInput.Close();
+                var output = process.StandardOutput.ReadToEndAsync(limit.Token);
+                _ = process.StandardError.ReadToEndAsync(limit.Token);
+                await process.WaitForExitAsync(limit.Token);
+                return (process.ExitCode, await output);
+            }
+            catch (Exception error) when (error is OperationCanceledException or IOException)
+            {
+                try { process.Kill(); } catch (InvalidOperationException) { }
                 return (-1, "");
             }
-            return (process.ExitCode, output.Result);
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            return (-1, "");
         }
     }
 

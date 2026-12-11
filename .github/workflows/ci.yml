@@ -11,8 +11,14 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { os: macos-latest, rid: osx-arm64 }
+          - { os: windows-latest, rid: win-x64, platform: x64 }
+          - { os: windows-11-arm, rid: win-arm64, platform: ARM64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,36 +27,27 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.100'
-      # The Linux decoder and audio tests use the FFmpeg the Linux app ships, built for this runner.
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config curl patchelf nasm xz-utils
-          arch=$(uname -m); rid=linux-$([ "$arch" = aarch64 ] && echo arm64 || echo x64)
-          scripts/build-ffmpeg-linux.sh "$arch" "third_party/ffmpeg-linux/$rid"
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          scripts/fetch-ffmpeg.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/fetch-ffmpeg.ps1 -Runtime ${{ matrix.rid }}
       - run: dotnet test
         env:
           ORCHARDSCREEN_REQUIRE_FFMPEG: ${{ runner.os == 'Linux' && '1' || '' }}
-      - if: runner.os == 'Linux'
+      - if: matrix.rid == 'linux-x64'
         run: |
           node --test scripts/repo-guard.test.mjs
           node scripts/repo-guard.mjs
           node --test scripts/release-changelog.test.mjs
           node scripts/release-changelog.mjs --verify --manifest Directory.Build.props
-      - if: runner.os == 'Linux'
-        run: |
-          arch=$(uname -m); rid=linux-$([ "$arch" = aarch64 ] && echo arm64 || echo x64)
-          for target in linux-x64 linux-arm64; do
-            dotnet publish src/OrchardScreen.Linux -c Release -r "$target" --self-contained -o "out/$target"
-          done
-          test -f "out/$rid/orchardscreen" && test -f "out/$rid/libavcodec.so.62" && test -f "out/$rid/libavutil.so.60"
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/fetch-ffmpeg.ps1
-      - if: runner.os == 'Windows'
-        run: dotnet build src/OrchardScreen.Windows
-      - if: runner.os == 'Windows'
-        run: dotnet build src/OrchardScreen.Windows -r win-arm64 -p:Platform=ARM64
-      - if: runner.os == 'Windows'
-        run: dotnet test --project tests/OrchardScreen.Windows.Tests
-
+        run: dotnet test --project tests/OrchardScreen.Windows.Tests -r ${{ matrix.rid }} -p:Platform=${{ matrix.platform }}
+      # dotnet build doesn't run the NativeAOT compile and link that releases use.
+      - if: runner.os != 'macOS'
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Version 0.0.0 -Runtime ${{ matrix.rid }} -Output "$env:RUNNER_TEMP/package"

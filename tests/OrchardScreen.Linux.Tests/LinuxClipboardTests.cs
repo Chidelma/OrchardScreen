@@ -146,5 +146,35 @@ public sealed class LinuxClipboardTests : IDisposable
         Assert.False(linux.Render(ClipboardFlavor.Png, new WindowsContent("text only", null)));
     }
 
+    [Fact(Timeout = 10000)]
+    public void ClearingTheMacCopyLeavesALaterLinuxCopyAlone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var linux = new LinuxClipboard(clipboard, thread);
+        linux.Refresh();
+        Assert.True(linux.Publish(ClipboardFlavor.Text, concealed: false, linux.Sequence));
+        // Another app copies while the viewer is in the background: nothing has called Refresh since.
+        OnUi(async () => { await clipboard.SetTextAsync("from linux"); return true; }, ct);
+
+        linux.ClearOwned();
+
+        Assert.False(linux.Owned);
+        Assert.Equal("from linux", OnUi(() => clipboard.TryGetTextAsync(), ct));
+    }
+
+    [Fact(Timeout = 10000)]
+    public void ClearingTheMacCopyEmptiesTheClipboardItStillOwns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var linux = new LinuxClipboard(clipboard, thread);
+        linux.RenderRequested = _ => Task.CompletedTask;
+        linux.Refresh();
+        Assert.True(linux.Publish(ClipboardFlavor.Text, concealed: false, linux.Sequence));
+
+        linux.ClearOwned();
+
+        Assert.Empty(OnUi(() => clipboard.GetDataFormatsAsync(), ct));
+    }
+
     public void Dispose() => ui.Dispose();
 }

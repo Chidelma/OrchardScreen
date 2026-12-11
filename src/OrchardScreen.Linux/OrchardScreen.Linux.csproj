@@ -21,8 +21,7 @@
     <Using Include="OrchardScreen.Viewer" />
     <Using Include="OrchardScreen.Viewer.Hosts" />
   </ItemGroup>
-  <!-- scripts/fetch-ffmpeg-linux.sh puts the pinned FFmpeg for each architecture here. -->
   <ItemGroup Condition="'$(RuntimeIdentifier)' != ''">
-    <None Include="../../third_party/ffmpeg-linux/$(RuntimeIdentifier)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../third_party/ffmpeg/$(RuntimeIdentifier)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

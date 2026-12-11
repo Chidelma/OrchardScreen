@@ -17,8 +17,8 @@ public sealed partial class ViewerWindow : Window
 {
     private readonly ViewerConnection connection;
     private readonly MenuFlyout menu = new();
-    private readonly MenuItem fitItem = Item("Fit to window", "scale"), actualItem = Item("Actual size", "scale"),
-        positionalItem = Item("Alt → Command, Super → Option", "modifiers"), labelsItem = Item("Alt → Option, Super → Command", "modifiers"),
+    // The picture always fits the window: Linux has no scrolling to reach the rest of an actual-size picture.
+    private readonly MenuItem positionalItem = Item("Alt → Command, Super → Option", "modifiers"), labelsItem = Item("Alt → Option, Super → Command", "modifiers"),
         fullScreenItem = new() { InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+Alt+Shift+F") },
         clipboardItem = new() { Header = "Sync clipboard", ToggleType = MenuItemToggleType.CheckBox },
         matchItem = new() { Header = "Match window", ToggleType = MenuItemToggleType.CheckBox },
@@ -45,7 +45,6 @@ public sealed partial class ViewerWindow : Window
         connection = new(session);
         Host = host;
         Title = $"{host.DisplayName} — OrchardScreen";
-        Remote.Scale = settings.Scale;
         Remote.Modifiers = settings.Modifiers;
         // The right button belongs to the Mac, so the menu opens only from the shortcut.
         BuildMenu();
@@ -316,8 +315,6 @@ public sealed partial class ViewerWindow : Window
 
     private void BuildMenu()
     {
-        fitItem.Click += (_, _) => SetScale(ScaleMode.Fit);
-        actualItem.Click += (_, _) => SetScale(ScaleMode.Actual);
         positionalItem.Click += (_, _) => SetModifiers(ModifierLayout.Positional);
         labelsItem.Click += (_, _) => SetModifiers(ModifierLayout.Labels);
         fullScreenItem.Click += (_, _) => ToggleFullScreen();
@@ -325,8 +322,6 @@ public sealed partial class ViewerWindow : Window
         matchItem.Click += (_, _) => ToggleMatch();
         disconnectItem.Click += (_, _) => Disconnect();
         menu.Items.Add(matchItem);
-        menu.Items.Add(fitItem);
-        menu.Items.Add(actualItem);
         menu.Items.Add(new Separator());
         menu.Items.Add(positionalItem);
         menu.Items.Add(labelsItem);
@@ -345,8 +340,6 @@ public sealed partial class ViewerWindow : Window
 
     private void UpdateMenu()
     {
-        fitItem.IsChecked = Remote.Scale == ScaleMode.Fit;
-        actualItem.IsChecked = Remote.Scale == ScaleMode.Actual;
         positionalItem.IsChecked = Remote.Modifiers == ModifierLayout.Positional;
         labelsItem.IsChecked = Remote.Modifiers == ModifierLayout.Labels;
         fullScreenItem.Header = WindowState == WindowState.FullScreen ? "Exit full screen" : "Full screen";
@@ -366,12 +359,6 @@ public sealed partial class ViewerWindow : Window
         WindowState = WindowState == WindowState.FullScreen ? WindowState.Normal : WindowState.FullScreen;
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));
-
-    private void SetScale(ScaleMode scale)
-    {
-        Remote.Scale = scale;
-        Save(s => s with { Scale = scale });
-    }
 
     private void SetModifiers(ModifierLayout layout)
     {

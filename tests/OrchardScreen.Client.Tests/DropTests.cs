@@ -85,6 +85,26 @@ public class DropTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ServerCommandsRequireApplePrefixAndUseMsbFirst(bool apple)
+    {
+        byte[] name = apple ? Convert.FromHexString("000000000052BFF6E72FEC00000000000000000000007368656E")
+            : "0123456789普通服务器-with-a-long-name"u8.ToArray();
+        byte[] init = Convert.FromHexString("010001002018000100FF00FF00FF10080000000000000000");
+        Wire.Put32(init, 20, (uint)name.Length);
+        byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
+        using var stream = new InboundStream([..init, ..name, ..rekeyHeader, ..new byte[36]]);
+        await using var session = new RfbSession(new("localhost", "fixture"));
+        await session.Initialize(new Transport(stream, null), new RecordLayer(new byte[16]), TestContext.Current.CancellationToken);
+        Assert.Equal(apple, session.HasApplePrefix);
+        Assert.Equal(apple, session.CanReceiveFiles);
+        Assert.Equal(apple, session.ServerCommandSupported(0x0e));
+        Assert.False(session.ServerCommandSupported(0x0f));
+        Assert.False(session.ServerCommandSupported(0x80));
+    }
+
+    [Theory]
     [InlineData(true, 22, 0xa0, true)]
     [InlineData(false, 21, 0xa0, false)]
     [InlineData(false, 22, 0x20, false)]

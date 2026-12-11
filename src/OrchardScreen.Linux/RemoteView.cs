@@ -29,7 +29,7 @@ internal sealed class RemoteView : Control
     private const int LinesPerNotch = 3;
 
     private readonly Lock gate = new();
-    private readonly KeyboardState keys = new();
+    private readonly KeyboardState keys = new(LinuxKeyboard.Character);
     private readonly WheelAccumulator wheel = new();
     private readonly DispatcherTimer modifierTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private RfbSession? session;
@@ -41,8 +41,11 @@ internal sealed class RemoteView : Control
     private bool flushPosted;
     private WriteableBitmap? picture;
     private WriteableBitmap? cursorBitmap;
-    private ScaleMode scale;
+    // Linux always fits the picture to the window.
+    private const ScaleMode scale = ScaleMode.Fit;
     private PointerButtons buttons;
+    // Pressed while no picture took input, so never sent: left out until released, as on Windows.
+    private PointerButtons ignored;
     private int lastX, lastY;
     private PresentationRegion lastRegion;
 
@@ -58,6 +61,10 @@ internal sealed class RemoteView : Control
     private (int Top, int Bottom)? videoDirty;
     private bool videoFlushPosted, videoComplete;
     private WriteableBitmap? videoPicture;
+    // Which picture to show, by the rules Windows uses: after video stops, its last picture stays until a complete
+    // framebuffer replaces it. Both guarded by videoGate.
+    private FrameSourceSelection sources;
+    private PresentationRegion? videoRegion;
 
     // Match window: the picture last captured for a resize transition. It is the framebuffer or video bitmap
     // itself, kept instead of disposed when a new size replaces it, so capturing never copies pixels.
@@ -67,21 +74,15 @@ internal sealed class RemoteView : Control
 
     public ModifierLayout Modifiers { get; set; }
 
-    public ScaleMode Scale
-    {
-        get => scale;
-        set
-        {
-            scale = value;
-            InvalidateVisual();
-        }
-    }
 
     /// <summary>A viewer shortcut (Ctrl+Alt+Shift with F, M, G or P) that stays on this PC.</summary>
     public event Action<LocalCommand>? LocalCommand;
 
     // File copy: dropped files and folders go to where they land on the Mac, through the shared upload queue.
     private DropDrag? drop;
+    // The files of the drag now over the view, still being read; X11 learns whether a drop is welcome only from
+    // the answer to each position, so the view says yes while they're read and the drop waits for them.
+    private Task<UploadSource[]>? selecting;
     private FileTransfers? transfers;
     private int dragGeneration;
     public event Action<FileTransferState?>? TransferChanged;
@@ -106,15 +107,15 @@ internal sealed class RemoteView : Control
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DragEnterEvent, OnDragEnter);
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
-        AddHandler(DragDrop.DragLeaveEvent, (_, _) => { dragGeneration++; drop?.Leave(); });
+        AddHandler(DragDrop.DragLeaveEvent, (_, _) => { dragGeneration++; selecting = null; drop?.Leave(); });
         AddHandler(DragDrop.DropEvent, OnDrop);
     }
 
     public void Attach(RfbSession next)
     {
         session = next;
-        sender = new InputSender(next, () => Region);
         var copies = new FileTransfers(next);
+        sender = new InputSender(next, () => Region, copies);
         transfers = copies;
         copies.StateChanged += state => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
         copies.Completed += result => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferCompleted?.Invoke(result); });
@@ -169,9 +170,18 @@ internal sealed class RemoteView : Control
         {
             lock (videoGate)
             {
-                if (videoComplete && video is { State: MediaState.Active } && session is { } current)
-                    return (current.Layout is { } layout ? current.PresentedVideoRegion(layout, (videoWidth, videoHeight))
-                        : new(new(0, 0, videoWidth, videoHeight), videoWidth, videoHeight), videoWidth, videoHeight, true);
+                bool receiving = video is { State: MediaState.Active };
+                bool complete = receiving ? videoComplete : videoRegion.HasValue;
+                if (session is { } current && videoPicture is not null &&
+                    sources.SelectVideoCanvas(receiving, complete) == VideoCanvasUse.Present)
+                {
+                    var (width, height) = receiving ? (videoWidth, videoHeight) : (videoPicture.PixelSize.Width, videoPicture.PixelSize.Height);
+                    var shown = current.Layout is { } layout ? current.PresentedVideoRegion(layout, (width, height))
+                        : new(new(0, 0, width, height), width, height);
+                    videoRegion = FrameSourceSelection.CanvasRegion(shown, (width, height), videoRegion, receiving);
+                    return (videoRegion.Value, width, height, true);
+                }
+                videoRegion = null;
             }
             var region = FramebufferRegion;
             return (region, region.Pixels.Width, region.Pixels.Height, false);
@@ -197,7 +207,19 @@ internal sealed class RemoteView : Control
 
     private double RenderScaling => TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
 
-    private Viewport View() => View(Presentation);
+    // False while a resize transition draws the old picture: it no longer matches the Mac's coordinates.
+    private bool interactive = true;
+
+    /// <summary>Where pointer and drop positions map; nothing while a resize transition shows the old picture, or
+    /// while the last video picture shows a display the Mac no longer has where it was.</summary>
+    private Viewport InputView()
+    {
+        if (!interactive || session is not { } current) return default;
+        var shown = Presentation;
+        bool retained;
+        lock (videoGate) retained = shown.Video && video is not { State: MediaState.Active };
+        return retained && !current.DesktopLayout.StillMapsVideo(shown.Region) ? default : View(shown);
+    }
 
     private Viewport View((PresentationRegion Region, int Width, int Height, bool Video) shown)
     {
@@ -209,6 +231,8 @@ internal sealed class RemoteView : Control
     private void Copy(FrameUpdate update)
     {
         var framebuffer = update.Framebuffer;
+        lock (videoGate)
+            sources = video is { State: not MediaState.Failed } ? new(framebuffer) : sources.FramebufferUpdated(framebuffer, framebuffer.IsComplete);
         var source = framebuffer.Bgra.Span;
         lock (gate)
         {
@@ -296,6 +320,7 @@ internal sealed class RemoteView : Control
         bool ready = bitmap is not null && (shown.Video || !WaitingForVideo);
         var step = transition.Next(Stopwatch.GetTimestamp(), (shown.Width, shown.Height), ready, view, scale);
         if (!transition.HasSnapshot) ReleaseSnapshot();
+        interactive = snapshot is null || step.Stage == TransitionStage.None;
         if (snapshot is null || step.Stage == TransitionStage.None)
         {
             if (bitmap is not null) DrawPicture(context, bitmap, source, step.Rect, 1);
@@ -346,7 +371,9 @@ internal sealed class RemoteView : Control
             if (media.State is MediaState.Unavailable or MediaState.Failed) return;
             video = media;
             var framebuffer = owner.Framebuffer;
-            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged);
+            sources = new(framebuffer);
+            // Software only: there is no GPU interop path to draw an NVDEC frame without downloading it.
+            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged, backend: DecoderBackend.Software);
             videoState = state => { if (state == MediaState.Failed) EndVideo(media); };
             media.StateChanged += videoState;
             if (media.State == MediaState.Failed) EndVideoLocked();
@@ -370,7 +397,8 @@ internal sealed class RemoteView : Control
         video.StateChanged -= videoState;
         var ended = feed;
         (video, feed, videoState, videoComplete) = (null, null, null, false);
-        covered = [];
+        // The next feed starts a new canvas even at the same size: ApplyBatch rebuilds it when the staging is gone.
+        (covered, videoStaging, videoDirty) = ([], null, null);
         // Disposing waits for the decode worker, which may be waiting to report a change; never under videoGate.
         if (ended is not null) Task.Run(ended.Dispose);
     }
@@ -423,12 +451,7 @@ internal sealed class RemoteView : Control
         {
             if ((uint)strip.Strip >= covered.Length || (strip.Picture.Width, strip.Picture.Height) != (videoWidth, stripHeight)) continue;
             int top = strip.Strip * stripHeight, rows = Math.Min(stripHeight, videoHeight - top);
-            if (strip.Picture.IsHardware)
-            {
-                using var host = strip.Picture.Download();
-                YuvToBgra.Convert(host, videoStaging, videoWidth * 4, top, rows);
-            }
-            else YuvToBgra.Convert(strip.Picture, videoStaging, videoWidth * 4, top, rows);
+            YuvToBgra.Convert(strip.Picture, videoStaging, videoWidth * 4, top, rows);
             covered[strip.Strip] = true;
             videoDirty = videoDirty is { } known ? (Math.Min(known.Top, top), Math.Max(known.Bottom, top + rows)) : (top, top + rows);
         }
@@ -480,8 +503,21 @@ internal sealed class RemoteView : Control
     {
         if (sender is null) return;
         var point = e.GetCurrentPoint(this);
-        var next = Buttons(point.Properties);
-        var view = View();
+        var pressed = Buttons(point.Properties);
+        ignored &= pressed;
+        var view = InputView();
+        if (view.Scale <= 0)
+        {
+            // No picture takes input, e.g. during a resize transition. A press already sent still gets its release
+            // where the user aimed; a new press never reaches the Mac.
+            ignored |= pressed & ~buttons;
+            var kept = pressed & ~ignored;
+            if (kept == buttons) return;
+            sender.Queue.Add(InputMessage.Pointer(lastX, lastY, kept, move: false) with { Region = lastRegion });
+            buttons = kept;
+            return;
+        }
+        var next = pressed & ~ignored;
         // A held button keeps its drag on the Mac even outside the picture, so a release always arrives.
         bool held = next != PointerButtons.None || buttons != PointerButtons.None;
         if (!view.Map(point.Position.X, point.Position.Y, clamp: held, out int x, out int y)) return;
@@ -502,7 +538,7 @@ internal sealed class RemoteView : Control
         e.Handled = true;
         if (sender is null) return;
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         if (!view.Map(position.X, position.Y, clamp: false, out int x, out int y)) return;
         bool touchpad = e.Delta.X % 1 != 0 || e.Delta.Y % 1 != 0;
         var vertical = wheel.Add((int)Math.Round(e.Delta.Y * WheelNotch), LinesPerNotch, horizontal: false, touchpad);
@@ -546,9 +582,10 @@ internal sealed class RemoteView : Control
 
     public void CancelTransfers() => transfers?.Cancel();
 
-    private void OnDragEnter(object? source, DragEventArgs e)
+    private async void OnDragEnter(object? source, DragEventArgs e)
     {
-        dragGeneration++;
+        int generation = ++dragGeneration;
+        selecting = null;
         e.DragEffects = DragDropEffects.None;
         if (drop is null || e.DataTransfer.TryGetFiles() is not { Length: > 0 } items) return;
         if (session?.CanReceiveFiles != true)
@@ -556,36 +593,68 @@ internal sealed class RemoteView : Control
             DropRefused?.Invoke();
             return;
         }
+        var target = drop;
         // Only files on this computer can be read; items from a remote or virtual location have no path.
         var paths = items.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
-        if (paths.Length == 0 || !drop.Enter(paths)) return;
-        DragAt(e);
+        if (paths.Length == 0) return;
+        // A slow or sleeping drive must not stall the UI thread.
+        var pending = selecting = SelectAsync(paths);
+        e.DragEffects = Inside(e) ? DragDropEffects.Copy : DragDropEffects.None;
+        var selected = await pending;
+        // A newer drag, a drop, or a detach and reattach happened meanwhile.
+        if (generation != dragGeneration || target != drop) return;
+        selecting = null;
+        target.Enter(selected);
+    }
+
+    private static async Task<UploadSource[]> SelectAsync(string[] paths)
+    {
+        try { return await Task.Run(() => UploadSources.Select(paths)); }
+        catch (Exception error) when (UploadSources.IsSourceError(error)) { return []; }
+    }
+
+    private bool Inside(DragEventArgs e)
+    {
+        var position = e.GetPosition(this);
+        return InputView().Map(position.X, position.Y, clamp: false, out _, out _);
     }
 
     private void OnDragOver(object? source, DragEventArgs e)
     {
         e.DragEffects = DragDropEffects.None;
         if (drop is { Accepting: true }) DragAt(e);
+        else if (selecting is not null && Inside(e)) e.DragEffects = DragDropEffects.Copy;
     }
 
     private void DragAt(DragEventArgs e)
     {
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
         e.DragEffects = inside ? DragDropEffects.Copy : DragDropEffects.None;
         drop!.Over(inside, x, y, view.Region);
     }
 
-    private void OnDrop(object? source, DragEventArgs e)
+    private async void OnDrop(object? source, DragEventArgs e)
     {
-        dragGeneration++;
-        if (drop is null) return;
+        int generation = ++dragGeneration;
+        var pending = selecting;
+        selecting = null;
+        if (drop is not { } target) return;
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
-        e.DragEffects = inside && drop.Accepting ? DragDropEffects.Copy : DragDropEffects.None;
-        drop.Drop(inside, x, y, view.Region);
+        if (target.Accepting || pending is null || !inside)
+        {
+            e.DragEffects = inside && target.Accepting ? DragDropEffects.Copy : DragDropEffects.None;
+            target.Drop(inside, x, y, view.Region);
+            return;
+        }
+        // Dropped before the files were read: send the drop where it landed once they are.
+        e.DragEffects = DragDropEffects.Copy;
+        var selected = await pending;
+        if (generation != dragGeneration || target != drop) return;
+        if (target.Enter(selected)) target.Drop(true, x, y, view.Region);
     }
 
     /// <summary>The Mac draws no pointer into the framebuffer; it sends the pointer image with straight alpha.</summary>
