@@ -39,91 +39,58 @@ internal static class TailscaleStatus
 
 /// <summary>Lists the Macs on the PC's tailnet that have Screen Sharing on: online macOS peers from the Tailscale
 /// command line that accept a connection on port 5900. Without Tailscale, or while it's disconnected, the list is
-/// empty. Tailscale peers don't announce themselves, so the list refreshes every <see cref="Interval"/>.</summary>
-public sealed class TailscaleMacFinder
+/// empty.</summary>
+public static class TailscaleMacFinder
 {
     private const int ScreenSharingPort = 5900;
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(5), ProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    private readonly Func<CancellationToken, Task<string?>> status;
-    private readonly Func<IPAddress, int, CancellationToken, Task<bool>> probe;
-    private readonly Lock gate = new();
-    private IReadOnlyList<NearbyMac> macs = [];
+    public static Task<IReadOnlyList<NearbyMac>> FindAsync(CancellationToken ct) =>
+        FindAsync(ReadStatusAsync, ProbeAsync, ct);
 
-    /// <summary>Raised on a thread pool thread whenever the list changes. Handlers should read <see cref="Macs"/>.</summary>
-    public event Action<IReadOnlyList<NearbyMac>>? Changed;
-
-    public IReadOnlyList<NearbyMac> Macs { get { lock (gate) return macs; } }
-
-    public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(30);
-
-    public TailscaleMacFinder() : this(ReadStatusAsync, ProbeAsync) { }
-
-    internal TailscaleMacFinder(Func<CancellationToken, Task<string?>> status, Func<IPAddress, int, CancellationToken, Task<bool>> probe)
-    {
-        this.status = status;
-        this.probe = probe;
-    }
-
-    /// <summary>Refreshes until cancelled; it can run again after that.</summary>
-    public async Task RunAsync(CancellationToken ct)
-    {
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                await RefreshAsync(ct);
-                await Task.Delay(Interval, ct);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-    }
-
-    /// <summary>Lists the Macs once, e.g. for the command line.</summary>
-    public static async Task<IReadOnlyList<NearbyMac>> FindAsync(CancellationToken ct)
-    {
-        var finder = new TailscaleMacFinder();
-        await finder.RefreshAsync(ct);
-        return finder.Macs;
-    }
-
-    internal async Task RefreshAsync(CancellationToken ct)
+    internal static async Task<IReadOnlyList<NearbyMac>> FindAsync(Func<CancellationToken, Task<string?>> status,
+        Func<IPAddress, int, CancellationToken, Task<bool>> probe, CancellationToken ct)
     {
         IReadOnlyList<TailscaleStatus.Peer>? peers;
         try { peers = await status(ct) is { } json ? TailscaleStatus.Parse(json) : null; }
         catch (JsonException) { peers = null; }
         var candidates = (peers ?? []).Where(p => p.Online && p.Os == "macOS" && p.HostName.Length > 0 &&
             p.Addresses.Any(a => a.AddressFamily == AddressFamily.InterNetwork)).ToList();
-        var reachable = await Task.WhenAll(candidates.Select(p =>
-            probe(p.Addresses.First(a => a.AddressFamily == AddressFamily.InterNetwork), ScreenSharingPort, ct)));
-        var found = candidates.Where((_, i) => reachable[i])
+        var reachable = new bool[candidates.Count];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct };
+        await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Count), options, async (i, token) =>
+        {
+            var address = candidates[i].Addresses.First(a => a.AddressFamily == AddressFamily.InterNetwork);
+            reachable[i] = await probe(address, ScreenSharingPort, token);
+        });
+        return candidates.Where((_, i) => reachable[i])
             .Select(p => new NearbyMac(p.HostName, p.DnsName.TrimEnd('.') is { Length: > 0 } name ? name : p.HostName,
                 ScreenSharingPort, [.. p.Addresses.OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)],
                 NearbySource.Tailscale))
             .OrderBy(m => m.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        lock (gate)
-        {
-            if (found.Select(Signature).SequenceEqual(macs.Select(Signature))) return;
-            macs = found;
-        }
-        Changed?.Invoke(found);
     }
 
-    private static string Signature(NearbyMac mac) => $"{mac.Name}|{mac.HostName}|{string.Join(',', mac.Addresses)}";
-
     /// <summary>The Tailscale Macs that aren't already on the local network list, where the direct path is faster.
-    /// A Mac matches by its host name or by any shared address.</summary>
+    /// A Mac matches by a shared address, its full host name, or its local host name: <c>studio.local</c> on the
+    /// network is Tailscale's <c>studio</c>. Two different Macs with the same local name, one on each, show once;
+    /// the other is still reachable by address.</summary>
     public static IReadOnlyList<NearbyMac> Without(IReadOnlyList<NearbyMac> tailscale, IReadOnlyList<NearbyMac> nearby)
     {
-        static string Label(string host) => host.Split('.')[0];
-        var names = nearby.Select(m => Label(m.HostName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        static string Full(string host) => host.TrimEnd('.');
+        static string Label(string host) => Full(host).Split('.')[0];
+        var full = nearby.Select(m => Full(m.HostName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Only a .local name is the Mac's own short name; studio.office.example says nothing about studio.ts.net.
+        var local = nearby.Select(m => Full(m.HostName)).Where(h => h.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            .Select(Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var addresses = nearby.SelectMany(m => m.Addresses).ToHashSet();
-        return [.. tailscale.Where(m => !names.Contains(Label(m.HostName)) && !names.Contains(m.Name) && !m.Addresses.Any(addresses.Contains))];
+        return [.. tailscale.Where(m => !full.Contains(Full(m.HostName)) && !local.Contains(Label(m.HostName)) &&
+            !local.Contains(m.Name) && !m.Addresses.Any(addresses.Contains))];
     }
 
     /// <summary>Runs the Tailscale command line, with arguments as a list and no shell; null without Tailscale.</summary>
     private static async Task<string?> ReadStatusAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (FindCommand() is not { } command) return null;
         var start = new ProcessStartInfo(command)
         {
@@ -140,13 +107,15 @@ public sealed class TailscaleMacFinder
         {
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-            _ = process.StandardError.ReadToEndAsync(limit.Token);
+            var errors = process.StandardError.ReadToEndAsync(limit.Token);
             try { await process.WaitForExitAsync(limit.Token); }
             catch (OperationCanceledException)
             {
-                process.Kill();
+                if (!process.HasExited) process.Kill();
+                await process.WaitForExitAsync(CancellationToken.None);
                 throw;
             }
+            finally { await Task.WhenAll(output, errors); }
             return process.ExitCode == 0 ? await output : null;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }

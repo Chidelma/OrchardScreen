@@ -143,13 +143,24 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
 
     public void ClearOwned()
     {
+        MacClipboardTransfer? transfer;
         lock (gate)
         {
             if (!owned) return;
-            (owned, published) = (false, null);
+            (transfer, owned, published) = (published, false, null);
         }
-        try { OnUi(() => clipboard.ClearAsync()); }
+        // Another app may have copied since the last Refresh; only the Mac's own copy is cleared.
+        try { OnUi(async () => { if (await Holds(transfer)) await clipboard.ClearAsync(); }); }
         catch (Exception error) when (error is InvalidOperationException or NotSupportedException) { }
+    }
+
+    /// <summary>Whether the system clipboard still holds this copy. Runs on the UI thread.</summary>
+    private async Task<bool> Holds(MacClipboardTransfer? transfer)
+    {
+        if (transfer is null) return false;
+        using var data = await clipboard.TryGetDataAsync();
+        return data is not null && data.Formats.Contains(OwnerFormat) &&
+            await data.TryGetValueAsync(OwnerFormat) is { } id && id.AsSpan().SequenceEqual(transfer.Id);
     }
 
     /// <summary>The value a Linux app receives: text with Linux line endings, or the PNG bytes.</summary>

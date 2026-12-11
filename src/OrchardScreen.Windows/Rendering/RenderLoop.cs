@@ -25,6 +25,8 @@ internal sealed class RenderLoop : IDisposable
     private bool bound;
     private Viewport presentedView;
     private MediaSession? presentedVideo;
+    // False while a resize transition draws the old picture: it no longer matches the Mac's coordinates.
+    private bool interactive = true;
     internal bool ShowingVideo { get { lock (binding) return bound && presentedVideo is { State: MediaState.Active } && presentedVideo == session.Media; } }
     private bool closed;
     private int width, height, layout, dimensions;
@@ -178,17 +180,18 @@ internal sealed class RenderLoop : IDisposable
             {
                 var layout = session.DesktopLayout;
                 bool maps = presentedVideo == null ? layout.StillMaps(presentedView.Region) : layout.StillMapsVideo(presentedView.Region);
-                return bound && maps ? presentedView : default;
+                return bound && interactive && maps ? presentedView : default;
             }
         }
     }
 
     // Only the render thread writes the snapshot. Pointer events can read a new transform
     // immediately, including while the UI is processing a resize or a scrollbar change.
-    private void PublishView(Viewport next, MediaSession? source = null)
+    private void PublishView(Viewport next, MediaSession? source = null, bool takesInput = true)
     {
         lock (binding)
         {
+            interactive = takesInput;
             if (presentedView == next && presentedVideo == source) return;
             presentedView = next;
             presentedVideo = source;
@@ -435,7 +438,7 @@ internal sealed class RenderLoop : IDisposable
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
             target!.Chain.Present(1, PresentFlags.None).CheckError();
-            owner.PublishView(view, presentedCanvas?.Media);
+            owner.PublishView(view, presentedCanvas?.Media, takesInput: step.Stage == TransitionStage.None);
             if (step.Stage != TransitionStage.Hold)
             {
                 owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);

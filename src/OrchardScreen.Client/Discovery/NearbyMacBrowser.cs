@@ -1,5 +1,8 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using static OrchardScreen.Client.Discovery.DnsMessage;
 
 namespace OrchardScreen.Client.Discovery;
@@ -12,6 +15,8 @@ public enum NearbySource { LocalNetwork, Tailscale }
 public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnlyList<IPAddress> Addresses,
     NearbySource Source = NearbySource.LocalNetwork)
 {
+    public IReadOnlyList<string> Txt { get; init; } = [];
+
     /// <summary>What to connect to: an IPv4 address when known, since <c>.local</c> names don't resolve on every
     /// PC (Linux needs nss-mdns), else the host name. Includes the port when it isn't 5900.</summary>
     public string Address
@@ -33,195 +38,140 @@ public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnly
     }
 }
 
-/// <summary>Finds Macs with Screen Sharing on, the way the Mac's Screen Sharing app lists them. Queries are
-/// repeated, so a Mac that stops answering drops out after <see cref="StaleAfter"/>; a Mac that turns Screen
-/// Sharing off says goodbye (TTL 0) and drops out at once.</summary>
-public sealed class NearbyMacBrowser : IDisposable
+public static class NearbyMacBrowser
 {
     internal static readonly string[] ServiceType = ["_rfb", "_tcp", "local"];
-    private const int MaxMacs = 256;
+    // 1.5 seconds leaves room for delayed multicast responses and two unicast resolution steps on Wi-Fi.
+    public static readonly TimeSpan AnswerWindow = TimeSpan.FromMilliseconds(1500);
 
-    private readonly MdnsTransport transport;
-    private readonly TimeSpan first, interval;
-    private readonly Func<DateTimeOffset> now;
-    private readonly IReadOnlyList<(IPAddress Address, IPAddress Mask)> localNetworks;
-    private readonly Lock gate = new();
-    private readonly Dictionary<string, (string[] Name, DateTimeOffset Seen)> services = [];
-    private readonly Dictionary<string, (int Port, string[] Target)> targets = [];
-    private readonly Dictionary<string, Dictionary<IPAddress, DateTimeOffset>> addresses = [];
-    private IReadOnlyList<NearbyMac> macs = [];
-    private ushort nextId = (ushort)Random.Shared.Next(1, ushort.MaxValue);
-
-    /// <summary>Raised on a thread pool thread whenever a Mac appears, changes or leaves. Handlers on another
-    /// thread should read <see cref="Macs"/>, which is always the newest list.</summary>
-    public event Action<IReadOnlyList<NearbyMac>>? Changed;
-
-    /// <summary>A Mac that hasn't answered for this long is dropped.</summary>
-    public TimeSpan StaleAfter { get; init; } = TimeSpan.FromSeconds(25);
-
-    public IReadOnlyList<NearbyMac> Macs { get { lock (gate) return macs; } }
-
-    public NearbyMacBrowser() : this(MdnsTransport.Open(), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(8),
-        () => DateTimeOffset.UtcNow, MdnsTransport.LocalNetworks()) { }
-
-    internal NearbyMacBrowser(MdnsTransport transport, TimeSpan first, TimeSpan interval, Func<DateTimeOffset> now,
-        IReadOnlyList<(IPAddress Address, IPAddress Mask)> localNetworks)
-    {
-        this.transport = transport;
-        this.first = first;
-        this.interval = interval;
-        this.now = now;
-        this.localNetworks = localNetworks;
-    }
-
-    /// <summary>Browses until cancelled; it can run again after that. The first answers usually arrive within a
-    /// second. The wait between queries doubles from one second, as RFC 6762 section 5.2 asks, up to the refresh
-    /// interval that keeps the list current.</summary>
-    public async Task RunAsync(CancellationToken ct)
-    {
-        var receiving = transport.ReceiveAsync(Receive, ct);
-        try
-        {
-            for (var wait = first; !ct.IsCancellationRequested; wait = wait * 2 < interval ? wait * 2 : interval)
-            {
-                await transport.SendAsync(NextQuery(), ct);
-                await Task.Delay(wait, ct);
-                Publish();
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally { await receiving; }
-    }
-
-    /// <summary>Browses for a fixed time and returns what was found, e.g. for the command line.</summary>
     public static async Task<IReadOnlyList<NearbyMac>> BrowseAsync(TimeSpan duration, CancellationToken ct)
     {
-        using var browser = new NearbyMacBrowser();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        stop.CancelAfter(duration);
-        await browser.RunAsync(stop.Token);
         ct.ThrowIfCancellationRequested();
-        return browser.Macs;
-    }
-
-    /// <summary>The service query, plus follow-up questions for any record the answers left out.</summary>
-    internal byte[] NextQuery()
-    {
-        var questions = new List<Question> { new(ServiceType, Ptr) };
-        lock (gate)
-        {
-            foreach (var (key, service) in services)
+        List<UnicastIPAddressInformation> links;
+        try { links = MdnsTransport.Interfaces(); }
+        catch (NetworkInformationException) { return []; }
+        using var window = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        window.CancelAfter(duration);
+        var results = await Task.WhenAll(links.Select(link => MdnsTransport.BrowseAsync(link.Address, link.IPv4Mask, window.Token)));
+        ct.ThrowIfCancellationRequested();
+        var networks = links.Select(link => (link.Address, link.IPv4Mask)).ToList();
+        return results.SelectMany(macs => macs)
+            .GroupBy(mac => (mac.Name.ToUpperInvariant(), mac.HostName.ToUpperInvariant(), mac.Port))
+            .Select(group => group.First() with
             {
-                if (!targets.TryGetValue(key, out var target)) questions.Add(new(service.Name, Srv));
-                else if (!addresses.ContainsKey(DnsMessage.Key(target.Target))) questions.Add(new(target.Target, A));
-            }
-            return Query(transport.Shared ? (ushort)0 : nextId++, questions);
-        }
+                Txt = group.Select(mac => mac.Txt).FirstOrDefault(txt => txt.Count > 0) ?? [],
+                Addresses = group.SelectMany(mac => mac.Addresses).Distinct().OrderBy(ip => Rank(ip, networks))
+                    .ThenBy(ip => ip.ToString(), StringComparer.Ordinal).ToArray()
+            })
+            .OrderBy(mac => mac.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
-    internal void Receive(ReadOnlyMemory<byte> packet)
-    {
-        IReadOnlyList<Answer> records;
-        try { records = ParseResponse(packet.Span); }
-        catch (FormatException) { return; }
-        if (records.Count == 0) return;
-        var time = now();
-        lock (gate)
-        {
-            foreach (var record in records) Apply(record, time);
-        }
-        Publish();
-    }
-
-    private void Apply(Answer record, DateTimeOffset time)
-    {
-        switch (record)
-        {
-            case PtrAnswer ptr when SameName(ptr.Name, ServiceType) && ptr.Target.Length == ServiceType.Length + 1 &&
-                                    SameName(ptr.Target[1..], ServiceType):
-                string key = DnsMessage.Key(ptr.Target);
-                if (ptr.Ttl == TimeSpan.Zero) services.Remove(key);
-                else if (services.Count < MaxMacs || services.ContainsKey(key)) services[key] = (ptr.Target, time);
-                break;
-            case SrvAnswer srv when IsService(srv.Name):
-                string instance = DnsMessage.Key(srv.Name);
-                if (srv.Ttl == TimeSpan.Zero) targets.Remove(instance);
-                else if (srv.Port > 0 && srv.Target.Length > 0 && (targets.Count < MaxMacs || targets.ContainsKey(instance)))
-                    targets[instance] = (srv.Port, srv.Target);
-                break;
-            case AddressAnswer address:
-                string host = DnsMessage.Key(address.Name);
-                if (!addresses.TryGetValue(host, out var known))
-                {
-                    if (address.Ttl == TimeSpan.Zero || addresses.Count >= MaxMacs * 4) break;
-                    addresses[host] = known = [];
-                }
-                if (address.Ttl == TimeSpan.Zero) known.Remove(address.Address);
-                else known[address.Address] = time + address.Ttl;
-                if (known.Count == 0) addresses.Remove(host);
-                break;
-        }
-    }
-
-    private static bool IsService(string[] name) => name.Length == ServiceType.Length + 1 && SameName(name[1..], ServiceType);
-
-    private static bool SameName(string[] a, string[] b) =>
-        a.Length == b.Length && a.Zip(b).All(p => string.Equals(p.First, p.Second, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>Drops stale Macs and expired addresses, then raises <see cref="Changed"/> if the list differs.</summary>
-    internal void Publish()
-    {
-        IReadOnlyList<NearbyMac> current;
-        lock (gate)
-        {
-            var time = now();
-            foreach (var (key, service) in services.ToList())
-                if (time - service.Seen > StaleAfter) services.Remove(key);
-            foreach (var key in targets.Keys.Where(k => !services.ContainsKey(k)).ToList()) targets.Remove(key);
-            foreach (var known in addresses.Values)
-                foreach (var (address, expires) in known.ToList())
-                    if (expires <= time) known.Remove(address);
-            current = Snapshot();
-            if (Same(current, macs)) return;
-            macs = current;
-        }
-        Changed?.Invoke(current);
-    }
-
-    private List<NearbyMac> Snapshot()
-    {
-        var list = new List<NearbyMac>();
-        foreach (var (key, service) in services)
-        {
-            if (!targets.TryGetValue(key, out var target)) continue;
-            var ips = addresses.TryGetValue(DnsMessage.Key(target.Target), out var known)
-                ? known.Keys.OrderBy(Rank).ThenBy(a => a.ToString(), StringComparer.Ordinal).ToArray()
-                : [];
-            list.Add(new(service.Name[0], Display(target.Target), target.Port, ips));
-        }
-        list.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name));
-        return list;
-    }
-
-    /// <summary>A Mac lists every interface's address, including ones only it can use (a Thunderbolt bridge,
-    /// a VM network), so addresses on one of this PC's networks come first, then other IPv4, then IPv6.</summary>
-    internal int Rank(IPAddress address)
+    // A Mac can advertise bridge and VM addresses too. Prefer an address on one of our networks.
+    internal static int Rank(IPAddress address, IReadOnlyList<(IPAddress Address, IPAddress Mask)> networks)
     {
         if (address.AddressFamily != AddressFamily.InterNetwork) return 3;
-        if (localNetworks.Any(n => SameNetwork(address, n.Address, n.Mask))) return 0;
+        if (networks.Any(network => OnLink(address, network.Address, network.Mask))) return 0;
         return address.GetAddressBytes() is [169, 254, ..] ? 2 : 1;
     }
 
-    private static bool SameNetwork(IPAddress address, IPAddress local, IPAddress mask)
+    /// <summary>Whether an IPv4 address is in the subnet of a local interface address.</summary>
+    internal static bool OnLink(IPAddress address, IPAddress local, IPAddress mask)
     {
-        byte[] a = address.GetAddressBytes(), b = local.GetAddressBytes(), m = mask.GetAddressBytes();
-        return a.Length == m.Length && b.Length == m.Length && !m.All(x => x == 0) &&
-            Enumerable.Range(0, m.Length).All(i => (a[i] & m[i]) == (b[i] & m[i]));
+        if (address.AddressFamily != AddressFamily.InterNetwork || local.AddressFamily != AddressFamily.InterNetwork) return false;
+        byte[] ip = address.GetAddressBytes(), host = local.GetAddressBytes(), bits = mask.GetAddressBytes();
+        return bits.Any(b => b != 0) && Enumerable.Range(0, 4).All(i => (ip[i] & bits[i]) == (host[i] & bits[i]));
+    }
+}
+
+/// <summary>Questions and their related records on one link during a single answer window.</summary>
+internal sealed class MdnsRound
+{
+    private readonly Dictionary<ushort, Question> pending = [];
+    private readonly HashSet<(string Name, ushort Type)> asked = [];
+    private readonly Dictionary<string, Service> instances = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<IPAddress>> addresses = new(StringComparer.OrdinalIgnoreCase);
+
+    internal byte[] ServiceQuery() => Ask(new(NearbyMacBrowser.ServiceType, Ptr));
+
+    private byte[] Ask(Question question)
+    {
+        ushort id;
+        do { id = (ushort)RandomNumberGenerator.GetInt32(1, 65536); } while (!pending.TryAdd(id, question));
+        return Query(id, question);
     }
 
-    private static bool Same(IReadOnlyList<NearbyMac> a, IReadOnlyList<NearbyMac> b) =>
-        a.Count == b.Count && a.Zip(b).All(p => p.First.Name == p.Second.Name && p.First.HostName == p.Second.HostName &&
-            p.First.Port == p.Second.Port && p.First.Addresses.SequenceEqual(p.Second.Addresses));
+    internal List<byte[]> Receive(int sourcePort, ReadOnlySpan<byte> packet)
+    {
+        if (sourcePort != MdnsTransport.ResponderPort || packet.Length < 2 ||
+            !pending.TryGetValue(BinaryPrimitives.ReadUInt16BigEndian(packet), out var question)) return [];
+        IReadOnlyList<Answer> records;
+        try { records = ParseResponse(packet, question); }
+        catch (FormatException) { return []; }
+        if (records.Count == 0) return [];
 
-    public void Dispose() => transport.Dispose();
+        // Follow only the chain rooted in this particular answer, even when the additional section
+        // includes records belonging to other services or hosts.
+        var followups = new List<byte[]>();
+        if (question.Type == Ptr)
+        {
+            foreach (var ptr in records.OfType<PtrAnswer>())
+            {
+                if (ptr.Target.Length != question.Name.Length + 1 || !SameName(ptr.Target[1..], question.Name)) continue;
+                ResolveService(ptr.Target, records, followups);
+            }
+        }
+        else if (question.Type == Srv) ResolveService(question.Name, records, followups);
+        else ResolveAddresses(question.Name, records, followups);
+        return followups;
+    }
+
+    private sealed class Service(string name)
+    {
+        internal string Name { get; } = name;
+        internal SrvAnswer? Location;
+        internal string[] Txt = [];
+    }
+
+    private void ResolveService(string[] name, IReadOnlyList<Answer> records, List<byte[]> followups)
+    {
+        string key = Key(name);
+        if (!instances.TryGetValue(key, out var service))
+        {
+            if (instances.Count >= 256) return;
+            instances[key] = service = new(name[0]);
+        }
+
+        foreach (var record in records.Where(r => SameName(r.Name, name)))
+        {
+            if (record is TxtAnswer txt) service.Txt = txt.Entries;
+            if (record is SrvAnswer { Port: > 0, Target.Length: > 0 } srv) service.Location ??= srv;
+        }
+
+        if (service.Location is { } location) ResolveAddresses(location.Target, records, followups);
+        else AskOnce(name, Srv, followups);
+    }
+
+    private void ResolveAddresses(string[] host, IReadOnlyList<Answer> records, List<byte[]> followups)
+    {
+        string key = Key(host);
+        if (!addresses.TryGetValue(key, out var ips)) addresses[key] = ips = [];
+        foreach (var address in records.OfType<AddressAnswer>().Where(a => SameName(a.Name, host))) ips.Add(address.Address);
+        if (!ips.Any(ip => ip.AddressFamily == AddressFamily.InterNetwork)) AskOnce(host, A, followups);
+    }
+
+    private void AskOnce(string[] name, ushort type, List<byte[]> followups)
+    {
+        if (asked.Add((Key(name).ToUpperInvariant(), type))) followups.Add(Ask(new(name, type)));
+    }
+
+    private static string Key(string[] name) => string.Join('\0', name);
+
+    internal IReadOnlyList<NearbyMac> Macs()
+    {
+        var macs = new List<NearbyMac>();
+        foreach (var service in instances.Values)
+            if (service.Location is { } srv)
+                macs.Add(new(service.Name, Display(srv.Target), srv.Port, [.. addresses[Key(srv.Target)]]) { Txt = service.Txt });
+        return macs;
+    }
 }

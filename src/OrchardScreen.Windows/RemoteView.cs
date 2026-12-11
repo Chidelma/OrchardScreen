@@ -419,6 +419,9 @@ public sealed partial class RemoteView : UserControl
                 DrainKeys();
                 if (!DesktopPointerActive) return;
                 var buttons = PressedButtons(point.Properties);
+                // With no picture taking input, e.g. during a resize transition, a held button still releases
+                // but nothing new is pressed, as with the local pointer.
+                if (InputView.Scale <= 0) buttons &= desktopPointer.Buttons;
                 if (buttons != desktopPointer.Buttons &&
                     (desktopContact.HasValue || change == PointerChange.Pressed && picture.CapturePointer(e.Pointer)))
                 {
@@ -489,7 +492,7 @@ public sealed partial class RemoteView : UserControl
         int x = 0, y = 0;
         var buttons = DesktopPointerActive ? desktopPointer.Buttons :
             pointer.WheelButtons(true, keyboard?.IsForeground == true, PressedButtons(p));
-        if (buttons is { } held && (DesktopPointerActive || view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out x, out y)))
+        if (buttons is { } held && (DesktopPointerActive ? view.Scale > 0 : view.Map(point.Position.X, point.Position.Y, pointer.Captured.HasValue, out x, out y)))
         {
             int units = p.IsHorizontalMouseWheel ? WindowKeyboard.WheelScrollChars : WindowKeyboard.WheelScrollLines;
             step = wheel.Add(p.MouseWheelDelta, units, p.IsHorizontalMouseWheel, touchpad);

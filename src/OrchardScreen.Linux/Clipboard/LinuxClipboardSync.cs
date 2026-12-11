@@ -62,7 +62,8 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
             await worker.Invoke(() =>
             {
                 if (Volatile.Read(ref binding) != owner) return;
-                linux.Refresh();
+                // Turned off while this waited: nothing reads the Linux clipboard.
+                if (sync && !permit.IsCancellationRequested) linux.Refresh();
                 try { state.Attach(owner, sync, owner.Disconnected.Token, permit); }
                 catch { monitorFailed = !state.Enabled; throw; }
             });
@@ -106,15 +107,22 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
     }
 
     // Linux has no clipboard change event, so a copy made in another app is only seen when read. Worker only.
+    // With sync off, nothing reads the Linux clipboard.
     private bool ReadLinuxCopy()
     {
-        if (Volatile.Read(ref binding) == null) return false;
+        if (Volatile.Read(ref binding) == null || !preference.Enabled) return false;
         if (linux.Refresh()) state.OwnershipLost();
         return true;
     }
 
     public Task SetEnabledAsync(bool value) => preference.SetAsync(value,
-        token => worker.Invoke(() => state.Enable(token)), SettleAsync);
+        token => worker.Invoke(() =>
+        {
+            // Nothing read the clipboard while sync was off; catch up as Windows' sequence number would.
+            if (token.IsCancellationRequested) return;
+            linux.Refresh();
+            state.Enable(token);
+        }), SettleAsync);
 
     /// <summary>Stops publishing and keeps the last Mac copy available to paste after the viewer closes.</summary>
     public async Task SettleAsync()

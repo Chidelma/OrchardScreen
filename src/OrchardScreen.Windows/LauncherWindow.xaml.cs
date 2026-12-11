@@ -24,9 +24,7 @@ public sealed partial class LauncherWindow : Window
     private bool savedPasswordShown, filling, focusFirstRecent;
     private SavedHost? menuHost;
     private LauncherForm form;
-    private NearbyMacBrowser? nearby;
-    private readonly TailscaleMacFinder tailscale = new();
-    private CancellationTokenSource? nearbyStop;
+    private readonly DiscoverySession discovery = new();
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
@@ -43,79 +41,49 @@ public sealed partial class LauncherWindow : Window
         ShowRecent();
         ShowStarPrompt();
         Activated += FocusFirstStep;
-        StartNearby();
-        AppWindow.Changed += (_, args) =>
+        discovery.Changed += (macs, tailnet) => DispatcherQueue.TryEnqueue(() => ShowNearby(macs, tailnet));
+        AppWindow.Changed += async (_, args) =>
         {
             if (!args.DidVisibilityChange) return;
-            if (AppWindow.IsVisible) StartNearby();
-            else StopNearby();
+            if (AppWindow.IsVisible) discovery.Start();
+            else await discovery.StopAsync();
         };
+        if (AppWindow.IsVisible) discovery.Start();
         Closed += async (_, _) =>
         {
-            StopNearby();
-            nearby?.Dispose();
-            await connection.DisposeAsync();
+            await Task.WhenAll(discovery.StopAsync(), connection.DisposeAsync().AsTask());
         };
-    }
-
-    // Searching only while the launcher shows keeps a long session from querying the network for hours.
-    private async void StartNearby()
-    {
-        if (nearbyStop is not null) return;
-        try
-        {
-            if (nearby is null)
-            {
-                nearby = new NearbyMacBrowser();
-                nearby.Changed += _ => DispatcherQueue.TryEnqueue(ShowNearby);
-                tailscale.Changed += _ => DispatcherQueue.TryEnqueue(ShowNearby);
-            }
-            nearbyStop = new();
-            await Task.WhenAll(nearby.RunAsync(nearbyStop.Token), tailscale.RunAsync(nearbyStop.Token));
-        }
-        // Without a usable network the launcher still works by address.
-        catch (Exception error) when (error is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException) { }
-    }
-
-    private void StopNearby()
-    {
-        nearbyStop?.Cancel();
-        nearbyStop?.Dispose();
-        nearbyStop = null;
     }
 
     // A concrete List lets CsWinRT generate the list's WinRT wrapper at build time. Under NativeAOT an interface such
     // as IReadOnlyList<T> has none, and the first nearby Mac would end the app with CLASS_E_CLASSNOTAVAILABLE.
-    private void ShowNearby()
+    private void ShowNearby(IReadOnlyList<NearbyMac> macs, IReadOnlyList<NearbyMac> tailnet)
     {
-        var macs = nearby is null ? new List<NearbyMac>() : new List<NearbyMac>(nearby.Macs);
-        var tailnet = new List<NearbyMac>(TailscaleMacFinder.Without(tailscale.Macs, macs));
-        NearbyList.ItemsSource = macs;
+        NearbyList.ItemsSource = new List<NearbyMac>(macs);
         NearbySection.Visibility = macs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TailscaleList.ItemsSource = tailnet;
+        TailscaleList.ItemsSource = new List<NearbyMac>(tailnet);
         TailscaleSection.Visibility = tailnet.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>A Mac with a saved login connects like its Recent card; another one fills the form with its address.</summary>
     private void OnNearbyClick(object sender, RoutedEventArgs e)
     {
         if (connection.IsConnecting) return;
         var mac = (NearbyMac)((FrameworkElement)sender).DataContext;
-        if (HostStore.FindSaved(Recent, mac) is { } saved)
+        var login = HostStore.SelectDiscoveryLogin(Recent, mac);
+        if (login.Open is { } saved)
         {
-            if (((App)Application.Current).ActivateViewer(saved)) return;
-            Fill(saved);
-            if (PasswordBox.Password.Length > 0) OnConnect(sender, e);
-            else PasswordBox.Focus(FocusState.Programmatic);
+            Open(saved);
             return;
         }
         ClearForm();
         filling = true;
         AddressBox.Text = mac.Address;
+        UserBox.Text = login.PrefillUser ?? "";
         filling = false;
         form = new(null, false, mac.Name);
         UpdateFormHeader();
-        UserBox.Focus(FocusState.Programmatic);
+        if (login.PrefillUser is not null) PasswordBox.Focus(FocusState.Programmatic);
+        else UserBox.Focus(FocusState.Programmatic);
     }
 
     private List<SavedHost> Recent => RecentList.ItemsSource as List<SavedHost> ?? [];
@@ -348,9 +316,14 @@ public sealed partial class LauncherWindow : Window
     {
         if (connection.IsConnecting) return;
         var host = (SavedHost)((FrameworkElement)sender).DataContext;
+        Open(host);
+    }
+
+    private void Open(SavedHost host)
+    {
         if (((App)Application.Current).ActivateViewer(host)) return;
         Fill(host);
-        if (PasswordBox.Password.Length > 0) OnConnect(sender, e);
+        if (PasswordBox.Password.Length > 0) OnConnect(this, new RoutedEventArgs());
         else PasswordBox.Focus(FocusState.Programmatic);
     }
 
