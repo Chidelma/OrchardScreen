@@ -1,20 +1,23 @@
 #requires -Version 7
 param(
     [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$')] [string] $Version,
-    [Parameter(Mandatory)] [string] $Output
+    [Parameter(Mandatory)] [string] $Output,
+    # win-arm64 uses the DLLs from scripts/build-ffmpeg-windows-arm64.sh in third_party/ffmpeg-arm64.
+    [ValidateSet('win-x64', 'win-arm64')] [string] $Runtime = 'win-x64'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $project = Join-Path $root 'src/OrchardScreen.Windows'
-$ffmpeg = Join-Path $root 'third_party/ffmpeg'
+$ffmpeg = Join-Path $root ($Runtime -eq 'win-arm64' ? 'third_party/ffmpeg-arm64' : 'third_party/ffmpeg')
+$platform = $Runtime -eq 'win-arm64' ? 'ARM64' : 'x64'
 $outDir = New-Item -ItemType Directory -Force $Output
 $name = "OrchardScreen-v$Version"
-$zipName = "$name-win-x64.zip"
+$zipName = "$name-$Runtime.zip"
 $temp = New-Item -ItemType Directory (Join-Path $outDir ([guid]::NewGuid()))
 $app = Join-Path $temp $name
 
 try {
-    dotnet publish $project -c Release -p:PublishAot=true "-p:Version=$Version" -o $app
+    dotnet publish $project -c Release -r $Runtime "-p:Platform=$platform" -p:PublishAot=true "-p:Version=$Version" -o $app
     if ($LASTEXITCODE) { throw "dotnet publish exited with $LASTEXITCODE." }
     $published = @(Get-ChildItem $app -File -Recurse)
     "NativeAOT publish: $($published.Count) files, $(($published | Measure-Object Length -Sum).Sum) bytes including symbols."

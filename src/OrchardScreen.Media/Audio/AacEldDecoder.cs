@@ -1,6 +1,6 @@
 using FFmpeg.AutoGen;
 
-namespace OrchardScreen.Windows.Audio;
+namespace OrchardScreen.Media.Audio;
 
 /// <summary>Decodes a raw AAC-ELD access unit from the Mac's PT 101 stream to interleaved PCM16.</summary>
 internal sealed unsafe class AacEldDecoder : IDisposable

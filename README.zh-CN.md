@@ -27,13 +27,13 @@
 
 1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
 2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases) 下载 `OrchardScreen-v<version>-win-x64.zip`，解压后运行 `OrchardScreen.exe`。
-3. 输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
+3. 在 **Nearby**（附近）中选择你的 Mac（连接 Tailscale 时也可在 **On Tailscale** 中选择），或输入 IP、`.local` 主机名或 Tailscale 名称，使用 macOS 登录用户名和密码连接（记住密码会存入 Windows 凭据管理器）。
 
 | 要求 | 说明 |
 |---|---|
 | Windows | Windows 10 2004+ 或 Windows 11，x64。NVIDIA 显卡使用 NVDEC 硬解，AMD/Intel 显卡走 CPU 软解 |
 | Mac | 开启「屏幕共享」。高性能模式需 Apple Silicon + macOS 14+；旧设备或旧系统自动回退到标准 RFB |
-| 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB |
+| 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB。**Nearby** 使用局域网内的多播 DNS（UDP 5353） |
 
 当前预览版未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
 
@@ -47,7 +47,7 @@
 | `Ctrl+Alt+Shift+M` | 打开会话菜单（缩放、剪贴板同步、修饰键映射） |
 | `Ctrl+Alt+Shift+G` | 释放或恢复键盘捕获，以便使用 `Alt+Tab` 等本地快捷键 |
 | `Ctrl+Alt+Shift+P` | 让鼠标在 Mac 的所有显示器间移动，不限于窗口里那块（Mac 有多块显示器且使用 HEVC 视频时；期间 Windows 鼠标停在窗口中央）。再按一次、释放键盘或切换窗口即恢复 Windows 鼠标 |
-| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina）。选 **Mac's main display** 时不可用 |
+| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina），旧画面会平滑过渡到新画面。需要高性能模式：Mac 拒绝高性能模式时该项变灰，画面保持 Mac 自身的比例。选 **Mac's main display** 时不可用 |
 | **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
 | **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
 

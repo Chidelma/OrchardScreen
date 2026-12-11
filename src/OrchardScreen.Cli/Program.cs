@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using OrchardScreen.Client;
+using OrchardScreen.Client.Discovery;
 
 namespace OrchardScreen.Cli;
 
@@ -222,10 +223,28 @@ internal static class Program
         }));
 
         return new RootCommand("OrchardScreen session probes and capture analysis.")
-            { frame, challenge, watch, media, retry, resize, input, pointerMap, drop, RelayCommand(user), DepacketizeCommand(), Metrics() };
+            { frame, challenge, watch, media, retry, resize, input, pointerMap, drop, RelayCommand(user), DepacketizeCommand(), Metrics(), Discover() };
     }
 
     private static async Task<int> Done(Task action) { await action; return 0; }
+
+    private static Command Discover()
+    {
+        var wait = new Option<TimeSpan>("--seconds") { HelpName = "seconds", DefaultValueFactory = _ => TimeSpan.FromSeconds(3),
+            Description = "How long to listen for answers.", CustomParser = Parse(s => TimeSpan.FromSeconds(Positive(s, "--seconds must be positive."))) };
+        var cmd = new Command("discover", "List Macs with Screen Sharing on, on the local network and on Tailscale.") { wait };
+        cmd.SetAction(async (r, ct) =>
+        {
+            var nearby = NearbyMacBrowser.BrowseAsync(r.GetValue(wait), ct);
+            var tailscale = TailscaleMacFinder.FindAsync(ct);
+            var macs = (await nearby).Concat(TailscaleMacFinder.Without(await tailscale, await nearby)).ToList();
+            foreach (var mac in macs)
+                Console.WriteLine($"{mac.Name}\t{mac.Address}\t{mac.HostName}\t{string.Join(',', mac.Addresses)}\t{mac.Source}");
+            if (macs.Count == 0) Console.Error.WriteLine("No Macs with Screen Sharing found on the local network or on Tailscale.");
+            return 0;
+        });
+        return cmd;
+    }
 
     private static async Task SaveFrame(RfbSession session, string output, CancellationToken ct)
     {

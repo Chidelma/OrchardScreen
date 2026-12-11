@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>orchardscreen</AssemblyName>
+    <RootNamespace>OrchardScreen.Linux</RootNamespace>
+    <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <ProjectReference Include="../OrchardScreen.Media/OrchardScreen.Media.csproj" />
+    <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
+    <Using Include="OrchardScreen.Viewer" />
+    <Using Include="OrchardScreen.Viewer.Hosts" />
+  </ItemGroup>
+  <!-- scripts/fetch-ffmpeg-linux.sh puts the pinned FFmpeg for each architecture here. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <None Include="../../third_party/ffmpeg-linux/$(RuntimeIdentifier)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

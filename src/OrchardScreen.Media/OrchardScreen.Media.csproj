@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.0.0.1" />
+    <PackageReference Include="NAudio.Core" Version="3.3.0" />
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <InternalsVisibleTo Include="OrchardScreen" />
+    <InternalsVisibleTo Include="orchardscreen" />
+    <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
+    <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
+  </ItemGroup>
+</Project>

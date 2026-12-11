@@ -18,6 +18,11 @@
     <Compile Include="../OrchardScreen.Client.Tests/SrtpSender.cs" Link="Fixtures/SrtpSender.cs" />
     <Compile Include="../OrchardScreen.Client.Tests/StalledPeer.cs" Link="Fixtures/StalledPeer.cs" />
     <Using Include="Xunit" />
+    <Using Include="OrchardScreen.Viewer" />
+    <Using Include="OrchardScreen.Viewer.Hosts" />
+    <Using Include="OrchardScreen.Media" />
+    <Using Include="OrchardScreen.Media.Audio" />
+    <Using Include="OrchardScreen.Media.Video" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data/eld-stereo.bin" />

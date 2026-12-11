@@ -1,6 +1,6 @@
 using OrchardScreen.Viewer.Diagnostics;
 
-namespace OrchardScreen.Windows.Audio;
+namespace OrchardScreen.Media.Audio;
 
 // SessionAudio serializes sampling with retirement. A retired buffer can still have
 // device reads from the current interval, including reads made while WASAPI stopped.

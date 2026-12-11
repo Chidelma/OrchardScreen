@@ -67,6 +67,7 @@ internal sealed class FrameRenderer : IDisposable
     private readonly ID3D11VertexShader vertex;
     private readonly ID3D11PixelShader?[] rgbShaders = new ID3D11PixelShader?[4], yuvShaders = new ID3D11PixelShader?[4];
     private readonly ID3D11SamplerState point, linear;
+    private readonly ID3D11BlendState fade;
 
     public FrameRenderer(DriverType driver, bool preferNvdecAdapter = false)
     {
@@ -88,22 +89,40 @@ internal sealed class FrameRenderer : IDisposable
             vertex = Device.CreateVertexShader(vs.Span);
             point = Device.CreateSamplerState(SamplerDescription.PointClamp);
             linear = Device.CreateSamplerState(SamplerDescription.LinearClamp);
+            var blend = new BlendDescription(Blend.BlendFactor, Blend.InverseBlendFactor);
+            fade = Device.CreateBlendState(blend);
         }
         catch { Dispose(); throw; }
     }
 
     public void Draw(ID3D11RenderTargetView target, ID3D11ShaderResourceView source, Viewport view)
     {
-        PrepareDraw(target, view, view.SourceWidth, view.SourceHeight, video: false);
+        Clear(target);
+        DrawPicture(target, source, view.SourceWidth, view.SourceHeight, PictureRect.Of(view), 1);
+    }
+
+    public void DrawYuv(ID3D11RenderTargetView target, VideoCanvas canvas, Viewport view)
+    {
+        Clear(target);
+        DrawPicture(target, canvas, PictureRect.Of(view), 1);
+    }
+
+    public void Clear(ID3D11RenderTargetView target) => Context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1));
+
+    /// <summary>Draws a BGRA picture stretched to <paramref name="rect"/>, over what the target already holds.</summary>
+    public void DrawPicture(ID3D11RenderTargetView target, ID3D11ShaderResourceView source, int sourceWidth, int sourceHeight,
+        PictureRect rect, double opacity)
+    {
+        PrepareDraw(target, rect, sourceWidth, sourceHeight, video: false, opacity);
         Context.PSSetShaderResource(0, source);
         Context.Draw(3, 0);
         Context.PSUnsetShaderResource(0);
         Context.UnsetRenderTargets();
     }
 
-    public void DrawYuv(ID3D11RenderTargetView target, VideoCanvas canvas, Viewport view)
+    public void DrawPicture(ID3D11RenderTargetView target, VideoCanvas canvas, PictureRect rect, double opacity)
     {
-        PrepareDraw(target, view, canvas.Width, canvas.Height, video: true);
+        PrepareDraw(target, rect, canvas.Width, canvas.Height, video: true, opacity);
         Context.PSSetShaderResource(0, canvas.Y);
         Context.PSSetShaderResource(1, canvas.U);
         Context.PSSetShaderResource(2, canvas.V);
@@ -114,12 +133,13 @@ internal sealed class FrameRenderer : IDisposable
         Context.UnsetRenderTargets();
     }
 
-    private void PrepareDraw(ID3D11RenderTargetView target, Viewport view, int sourceWidth, int sourceHeight, bool video)
+    private void PrepareDraw(ID3D11RenderTargetView target, PictureRect rect, int sourceWidth, int sourceHeight, bool video, double opacity)
     {
-        float width = (float)view.DrawWidth, height = (float)view.DrawHeight;
-        Context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1));
+        float width = (float)rect.Width, height = (float)rect.Height, alpha = (float)opacity;
         Context.OMSetRenderTargets(target);
-        Context.RSSetViewport((float)view.Left, (float)view.Top, width, height);
+        // Opacity mixes with the target through the blend factor, so the shaders stay opaque.
+        Context.OMSetBlendState(alpha < 1 ? fade : null, new Color4(alpha, alpha, alpha, alpha));
+        Context.RSSetViewport((float)rect.Left, (float)rect.Top, width, height);
         Context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         Context.VSSetShader(vertex);
         Context.PSSetShader(PixelShader(video, sourceWidth > 2 * width, sourceHeight > 2 * height));
@@ -140,6 +160,7 @@ internal sealed class FrameRenderer : IDisposable
 
     public void Dispose()
     {
+        fade?.Dispose();
         linear?.Dispose();
         point?.Dispose();
         foreach (var shader in yuvShaders) shader?.Dispose();

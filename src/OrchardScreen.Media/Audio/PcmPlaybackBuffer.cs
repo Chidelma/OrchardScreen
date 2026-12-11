@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using NAudio.Wave;
 
-namespace OrchardScreen.Windows.Audio;
+namespace OrchardScreen.Media.Audio;
 
 /// <summary>Cumulative playback events. Concealed frames include the silence after a concealment decays.
 /// Overflow frames were written but overwritten or truncated before the device read them.</summary>

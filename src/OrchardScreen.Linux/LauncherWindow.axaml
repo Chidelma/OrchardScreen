@@ -1,0 +1,219 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:discovery="using:OrchardScreen.Client.Discovery"
+        xmlns:hosts="using:OrchardScreen.Viewer.Hosts"
+        x:Class="OrchardScreen.Linux.LauncherWindow"
+        Title="OrchardScreen" Width="520" Height="680" MinWidth="420" MinHeight="480"
+        WindowStartupLocation="CenterScreen">
+  <Window.Resources>
+    <DataTemplate x:Key="MacTemplate" x:DataType="discovery:NearbyMac">
+      <Button Classes="host" Click="OnNearbyClick" ToolTip.Tip="{Binding Details}">
+        <StackPanel>
+          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding Details}" Classes="description" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        </StackPanel>
+      </Button>
+    </DataTemplate>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="Border.card">
+      <Setter Property="Padding" Value="16" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
+    </Style>
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.section">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="2,20,0,6" />
+    </Style>
+    <Style Selector="TextBlock.description">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="Margin" Value="0,0,0,4" />
+    </Style>
+    <Style Selector="Button.host">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="16,12" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="*,Auto">
+    <!-- Home: one click on a saved Mac reconnects; the form below adds a new one. -->
+    <ScrollViewer x:Name="HomePage">
+      <StackPanel Margin="24,16,24,24" MaxWidth="560">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="Connect to a Mac" Classes="title" VerticalAlignment="Center" />
+          <Button x:Name="SettingsButton" Grid.Column="1" Content="Settings" Click="OnShowSettings" />
+        </Grid>
+        <TextBlock x:Name="Welcome" Classes="description" Margin="2,4,0,0"
+                   Text="On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The (i) button next to it shows the Mac's address." />
+
+        <StackPanel x:Name="RecentSection">
+          <TextBlock Text="Recent" Classes="section" />
+          <ItemsControl x:Name="RecentList">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="hosts:SavedHost">
+                <Button Classes="host" Click="OnRecentClick" ToolTip.Tip="{Binding Login}">
+                  <Button.ContextFlyout>
+                    <MenuFlyout>
+                      <MenuItem Header="Edit" Click="OnEdit" />
+                      <MenuItem Header="Forget" Click="OnForget" />
+                    </MenuFlyout>
+                  </Button.ContextFlyout>
+                  <StackPanel>
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Login}" Classes="description" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- Below Recent, so cards that appear while the search runs don't move the Recent cards. -->
+        <StackPanel x:Name="NearbySection" IsVisible="False">
+          <TextBlock Text="Nearby" Classes="section" />
+          <ItemsControl x:Name="NearbyList" ItemTemplate="{StaticResource MacTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- Macs on the tailnet that aren't on the local network; Tailscale lists them, so they appear a little later. -->
+        <StackPanel x:Name="TailscaleSection" IsVisible="False">
+          <TextBlock Text="On Tailscale" Classes="section" />
+          <ItemsControl x:Name="TailscaleList" ItemTemplate="{StaticResource MacTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+          </ItemsControl>
+        </StackPanel>
+
+        <Grid x:Name="FormHeaderRow" ColumnDefinitions="*,Auto" Margin="2,20,0,0">
+          <TextBlock x:Name="FormHeader" Text="New connection" FontWeight="SemiBold" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" />
+          <Button x:Name="ClearFormButton" Grid.Column="1" Content="New connection" IsVisible="False" Click="OnClearForm" />
+        </Grid>
+
+        <Border Classes="card" Margin="0,6,0,0">
+          <StackPanel Spacing="12">
+            <StackPanel>
+              <TextBlock Text="Address" Classes="label" />
+              <TextBox x:Name="AddressBox" PlaceholderText="mac-mini.local, 192.168.1.20, or a Tailscale name"
+                       TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
+            </StackPanel>
+            <StackPanel>
+              <TextBlock Text="Mac username" Classes="label" />
+              <TextBox x:Name="UserBox" PlaceholderText="Mac login name" TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
+              <TextBlock Text="Your Mac login name, not your Apple Account." Classes="description" Margin="0,4,0,0" />
+            </StackPanel>
+            <StackPanel>
+              <TextBlock Text="Password" Classes="label" />
+              <TextBox x:Name="PasswordBox" PasswordChar="•" KeyDown="OnFieldKeyDown" />
+            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto">
+              <CheckBox x:Name="RememberBox" Content="Remember password" IsChecked="True" />
+              <Button x:Name="ConnectButton" Grid.Column="1" Content="Connect" MinWidth="120" Classes="accent"
+                      HorizontalContentAlignment="Center" Click="OnConnect" />
+            </Grid>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Settings apply to new connections; viewer options live in each viewer's menu. -->
+    <ScrollViewer x:Name="SettingsPage" IsVisible="False">
+      <StackPanel Margin="24,16,24,24" MaxWidth="560" Spacing="4">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <Button x:Name="BackButton" Content="Back" Click="OnBack" />
+          <TextBlock Grid.Column="1" Text="Settings" Classes="title" VerticalAlignment="Center" />
+        </Grid>
+        <TextBlock Text="Changes apply the next time you connect." Classes="description" Margin="2,4,0,0" />
+
+        <TextBlock Text="Display" Classes="section" />
+        <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Mac display" />
+              <TextBlock Text="Add a virtual display, or show the Mac's existing main display at its own resolution." Classes="description" />
+            </StackPanel>
+            <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="190">
+              <ComboBoxItem Content="Match window" />
+              <ComboBoxItem Content="1920 × 1080 (Full HD)" />
+              <ComboBoxItem Content="1920 × 1080 (Retina 2×)" />
+              <ComboBoxItem Content="3840 × 2160 (4K)" />
+              <ComboBoxItem Content="Mac's main display" />
+            </ComboBox>
+          </Grid>
+        </Border>
+        <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="HEVC video" />
+              <TextBlock x:Name="VideoDescription" Classes="description"
+                         Text="Smoother motion and Mac audio. Falls back to standard screen updates when the Mac doesn't send video." />
+            </StackPanel>
+            <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" VerticalAlignment="Center" OnContent="" OffContent="" />
+          </Grid>
+        </Border>
+        <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Color depth" />
+              <TextBlock Text="Used when HEVC video is off or unavailable. 16-bit uses less bandwidth, but gradients may show banding." Classes="description" />
+            </StackPanel>
+            <ComboBox x:Name="DepthBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="190">
+              <ComboBoxItem Content="Full color (32-bit)" />
+              <ComboBoxItem Content="16-bit color" />
+            </ComboBox>
+          </Grid>
+        </Border>
+
+        <TextBlock Text="About" Classes="section" />
+        <Border Classes="card">
+          <StackPanel Spacing="2">
+            <TextBlock x:Name="VersionText" />
+            <TextBlock Text="Open-source client for macOS Screen Sharing. MIT license." Classes="description" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Progress and errors stay in view wherever the connection was started. -->
+    <StackPanel Grid.Row="1" Margin="24,0,24,16" MaxWidth="560" Spacing="8">
+      <Border x:Name="Connecting" Classes="card" Padding="16,10,10,10" IsVisible="False">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+          <ProgressBar IsIndeterminate="True" Width="40" VerticalAlignment="Center" />
+          <TextBlock x:Name="ConnectingText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <Button x:Name="CancelButton" Grid.Column="2" Content="Cancel" Click="OnCancel" />
+        </Grid>
+      </Border>
+      <Border x:Name="ErrorBar" Classes="card" IsVisible="False" BorderBrush="#C42B1C">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <SelectableTextBlock x:Name="ErrorText" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Content="Close" Click="OnErrorClose" />
+        </Grid>
+      </Border>
+    </StackPanel>
+  </Grid>
+</Window>

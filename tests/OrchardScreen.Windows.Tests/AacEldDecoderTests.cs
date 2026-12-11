@@ -16,7 +16,7 @@ public class AacEldDecoderTests
         var ct = TestContext.Current.CancellationToken;
         await using var session = new RfbSession(new("fixture", "fixture"));
         var pcm = Channel.CreateUnbounded<(int Length, int Rate, int Channels)>();
-        await using var audio = new SessionAudio(session, Assert.Fail, null, (samples, rate, channels) =>
+        await using var audio = new SessionAudio(session, Assert.Fail, null, (_, _, _) => throw new InvalidOperationException("Unused."), (samples, rate, channels) =>
         {
             pcm.Writer.TryWrite((samples.Length, rate, channels));
             return Stopwatch.GetTimestamp();

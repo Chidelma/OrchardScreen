@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace OrchardScreen.Windows.Video;
+namespace OrchardScreen.Media.Video;
 
 internal enum StripUpdate { Buffered, Published, FirstCanvas }
 

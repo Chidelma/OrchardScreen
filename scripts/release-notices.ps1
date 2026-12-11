@@ -19,13 +19,16 @@ function Find-PackageDirectory([string] $relativePath) {
 
 $sourceRelease = 'https://github.com/shenxianovo/OrchardScreen/releases/tag/ffmpeg-8.1.4-2'
 $ffmpegLicenses = New-Item -ItemType Directory (Join-Path $licenses 'FFmpeg')
-foreach ($file in 'LICENSE.txt','BUILD.txt','build-ffmpeg.sh','notices') {
+# build-ffmpeg.sh for x64, build-ffmpeg-windows-arm64.sh for ARM64: the recipe that built these DLLs.
+$recipe = Get-ChildItem -LiteralPath $FFmpegDirectory -File -Filter 'build-ffmpeg*.sh' | Select-Object -First 1
+if (-not $recipe) { throw "Missing the FFmpeg build recipe in $FFmpegDirectory." }
+foreach ($file in 'LICENSE.txt','BUILD.txt',$recipe.Name,'notices') {
     Copy-Item -LiteralPath (Join-Path $FFmpegDirectory $file) -Destination $ffmpegLicenses -Recurse
 }
 $notices.Add(@"
 FFmpeg 8.1.4 (OrchardScreen build 2) — GNU LGPL 2.1 or later
 Exact sources (ffmpeg-8.1.4.tar.xz and nv-codec-headers-13.0.19.1.tar.gz): $sourceRelease
-License and build recipe: licenses/FFmpeg/LICENSE.txt, licenses/FFmpeg/BUILD.txt, licenses/FFmpeg/build-ffmpeg.sh
+License and build recipe: licenses/FFmpeg/LICENSE.txt, licenses/FFmpeg/BUILD.txt, licenses/FFmpeg/$($recipe.Name)
 FFmpeg, nv-codec-headers and winpthreads notices: licenses/FFmpeg/notices/
 
 Use and redistribution of the bundled Microsoft Windows App SDK components (Base, Foundation,

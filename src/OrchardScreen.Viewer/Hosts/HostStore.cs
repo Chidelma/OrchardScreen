@@ -1,9 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OrchardScreen.Client.Discovery;
 
-namespace OrchardScreen.Windows;
+namespace OrchardScreen.Viewer.Hosts;
 
-/// <summary>A Mac the user has connected to. Passwords live in <see cref="CredentialStore"/>.</summary>
+/// <summary>A Mac the user has connected to. Each app keeps passwords in its platform credential store.</summary>
 public sealed record SavedHost(string Host, int Port, string User, DateTimeOffset LastConnected, string? Name = null)
 {
     [JsonIgnore] public string Address => Port == 5900 ? Host : $"{Host}:{Port}";
@@ -16,7 +17,7 @@ public sealed record SavedHost(string Host, int Port, string User, DateTimeOffse
 [JsonSourceGenerationOptions(WriteIndented = true)]
 internal sealed partial class HostJson : JsonSerializerContext;
 
-/// <summary>Recent connections in %LOCALAPPDATA%\OrchardScreen\hosts.json, newest first.</summary>
+/// <summary>Recent connections in hosts.json in the local app data folder (%LOCALAPPDATA%\OrchardScreen on Windows, ~/.local/share/OrchardScreen on Linux), newest first.</summary>
 public static class HostStore
 {
     private static readonly string Path = System.IO.Path.Combine(
@@ -32,6 +33,15 @@ public static class HostStore
 
     public static void Remember(SavedHost host) =>
         Save([host, .. Load().Where(h => h.Key != host.Key)]);
+
+    /// <summary>The most recent saved login for a Mac found nearby, matched by its host name or any of its
+    /// addresses, since the user may have typed either.</summary>
+    public static SavedHost? FindSaved(IEnumerable<SavedHost> saved, NearbyMac mac) =>
+        saved.Where(h => h.Port == mac.Port && Names(mac).Contains(h.Host.TrimEnd('.'), StringComparer.OrdinalIgnoreCase))
+            .MaxBy(h => h.LastConnected);
+
+    private static string[] Names(NearbyMac mac) =>
+        [mac.HostName.TrimEnd('.'), .. mac.Addresses.Select(a => a.ToString())];
 
     public static void Forget(SavedHost host) => Save([.. Load().Where(h => h.Key != host.Key)]);
 

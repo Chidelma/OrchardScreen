@@ -2,7 +2,7 @@ using System.Diagnostics;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 
-namespace OrchardScreen.Windows.Video;
+namespace OrchardScreen.Media.Video;
 
 /// <summary>A decoded strip picture. Arrived is when its last packet arrived; Decoded is when decoding ended.</summary>
 internal readonly record struct StripPicture(int Strip, uint RtpTimestamp, DecodedPicture Picture, long Arrived, long Decoded);

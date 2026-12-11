@@ -1,7 +1,7 @@
 using FFmpeg.AutoGen;
 using OrchardScreen.Client;
 
-namespace OrchardScreen.Windows.Video;
+namespace OrchardScreen.Media.Video;
 
 internal enum DecoderBackend { Auto, Nvdec, Software }
 

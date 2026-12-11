@@ -27,13 +27,13 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC or sof
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
 2. Download `OrchardScreen-v<version>-win-x64.zip` from [Releases](https://github.com/shenxianovo/OrchardScreen/releases), extract it, and run `OrchardScreen.exe`.
-3. Connect by IP, `.local` hostname, or Tailscale name using your macOS login name and password (saved in Windows Credential Manager).
+3. Pick your Mac under **Nearby** (or **On Tailscale** when Tailscale is connected), or connect by IP, `.local` hostname, or Tailscale name, using your macOS login name and password (saved in Windows Credential Manager).
 
 | Requirement | Details |
 |---|---|
 | Windows | Windows 10 2004+ or Windows 11, x64. NVIDIA GPUs use NVDEC; AMD/Intel decode in software |
 | Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
-| Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB |
+| Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB. **Nearby** uses multicast DNS (UDP 5353) on the local network |
 
 Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
 
@@ -45,11 +45,25 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 | `Ctrl+Alt+Shift+M` | Session menu (scaling, clipboard sync, modifier keys) |
 | `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
 | `Ctrl+Alt+Shift+P` | Move the pointer across all Mac displays, not only the one in the window (several displays, HEVC video; the Windows pointer stays at the window's center). Press again, release the keyboard, or switch windows to get the Windows pointer back |
-| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Not available with **Mac's main display** |
+| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling); the old picture morphs into the new one. Needs High-Performance mode: when the Mac refuses it, the item is greyed out and the picture keeps the Mac's own shape. Not available with **Mac's main display** |
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
 Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
+
+## Linux (preview)
+
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows. It needs X11 or XWayland, glibc 2.35 or newer, and `secret-tool` (Debian and Ubuntu: `libsecret-tools`) to remember passwords.
+
+On Ubuntu 22.04 (`scripts/build-ffmpeg-linux.sh` lists the packages; it builds natively or cross-compiles the other architecture):
+
+```sh
+scripts/build-ffmpeg-linux.sh x86_64 third_party/ffmpeg-linux/linux-x64
+dotnet publish src/OrchardScreen.Linux -c Release -r linux-x64 --self-contained -o out/linux-x64
+./out/linux-x64/orchardscreen
+```
+
+Without the FFmpeg libraries next to `orchardscreen`, the app turns HEVC video off and uses standard screen updates.
 
 ## Development
 

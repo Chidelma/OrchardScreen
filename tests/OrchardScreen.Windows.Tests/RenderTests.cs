@@ -175,6 +175,57 @@ public class RenderTests
     }
 
     [Fact]
+    public void ResizeTransitionDrawsTheSnapshotAndFadesTheNewPictureOverIt()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var red = SolidFrame(gpu, 4, 2, [0, 0, 200, 255]);
+        using var blue = SolidFrame(gpu, 2, 4, [200, 0, 0, 255]);
+        var surface = new SurfaceSize(8, 8, 1, 1);
+        var landscape = Viewport.Create(surface, 4, 2, ScaleMode.Fit, 0, 0);
+
+        // The landscape picture is letterboxed in the square window; the snapshot keeps only the picture.
+        var desc = new Texture2DDescription(Format.B8G8R8A8_UNorm, 8, 8, mipLevels: 1, bindFlags: BindFlags.RenderTarget);
+        using var drawn = gpu.Device.CreateTexture2D(desc);
+        using (var target = gpu.Device.CreateRenderTargetView(drawn)) gpu.Draw(target, red.View!, landscape);
+        using var snapshot = new PictureSnapshot();
+        Assert.Equal(new PictureRect(0, 2, 8, 4), snapshot.Capture(gpu, drawn, PictureRect.Of(landscape)));
+        Assert.Equal((8, 4), (snapshot.Width, snapshot.Height));
+
+        // A quarter of the way into the fade, both pictures cover the morphing rectangle.
+        var image = ReadPixels(gpu, landscape, target =>
+        {
+            gpu.Clear(target);
+            gpu.DrawPicture(target, snapshot.View!, snapshot.Width, snapshot.Height, new(0, 1, 8, 6), 1);
+            gpu.DrawPicture(target, blue.View!, 2, 4, new(0, 1, 8, 6), 0.25);
+        });
+        void Pixel(int x, int y, int b, int g, int r)
+        {
+            var pixel = image.AsSpan((y * 8 + x) * 4, 4).ToArray();
+            Assert.InRange(pixel[0], b - 1, b + 1);
+            Assert.Equal(g, pixel[1]);
+            Assert.InRange(pixel[2], r - 1, r + 1);
+            Assert.Equal(255, pixel[3]);
+        }
+        Pixel(3, 0, 0, 0, 0);
+        Pixel(3, 1, 50, 0, 150);
+        Pixel(5, 6, 50, 0, 150);
+        Pixel(3, 7, 0, 0, 0);
+    }
+
+    private static CpuFrameSource SolidFrame(FrameRenderer gpu, int width, int height, byte[] bgra)
+    {
+        var frame = new CpuFrameSource(width, height);
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i += 4) bgra.CopyTo(pixels, i);
+        Rectangle[] all = [new(0, 0, width, height)];
+        using var batch = DirtyBatch.Copy(pixels, width, all);
+        frame.Remember(batch);
+        frame.Bind(gpu);
+        return frame;
+    }
+
+    [Fact]
     public void CompositionChainResizesInPhysicalPixelsAndAppliesInverseDpi()
     {
         // Composition swap chains need an interactive desktop session; over ssh DXGI
