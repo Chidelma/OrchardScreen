@@ -28,6 +28,9 @@ public sealed partial class LauncherWindow : Window
     private LauncherPage page = LauncherPage.All;
     private List<SavedHost> saved = [];
     private List<NearbyMac> nearby = [], tailnet = [];
+    // The cards shown, by Id. A card element carries only its Id: a managed object set as XAML data doesn't come back
+    // from DataContext under NativeAOT.
+    private readonly Dictionary<string, MacCard> cards = [];
     private Control? dialogFocus;
     private readonly DiscoverySession discovery = new();
     private static readonly DesktopResolution[] Resolutions =
@@ -81,6 +84,8 @@ public sealed partial class LauncherWindow : Window
         bool searching = SearchBox.Text.Trim().Length > 0;
         List<MacGroup> groups = MacCatalog.Groups(page, saved, nearby, tailnet, SearchBox.Text, DateTimeOffset.Now,
             host => picturesOn ? ScreenPictures.Find(host) : null);
+        cards.Clear();
+        foreach (var card in groups.SelectMany(g => g.Cards)) cards[card.Id] = card;
         GroupList.ItemsSource = groups;
         PageTitle.Text = MacCatalog.Title(page);
         EmptyText.Text = MacCatalog.Empty(page, searching);
@@ -354,11 +359,14 @@ public sealed partial class LauncherWindow : Window
         finally { dialogOpen = false; }
     }
 
-    private void OnCardClick(object sender, RoutedEventArgs e) => OpenCard((MacCard)((FrameworkElement)sender).DataContext);
+    private void OnCardClick(object sender, RoutedEventArgs e) => OpenCard(CardOf(sender));
 
-    private void OpenCard(MacCard card)
+    private MacCard? CardOf(object? element) =>
+        (element as FrameworkElement)?.Tag is string id && cards.TryGetValue(id, out var card) ? card : null;
+
+    private void OpenCard(MacCard? card)
     {
-        if (connection.IsConnecting) return;
+        if (card is null || connection.IsConnecting) return;
         if (card.Host is { } host)
         {
             Open(host);
@@ -412,7 +420,7 @@ public sealed partial class LauncherWindow : Window
     private void OnCardMenuOpening(object sender, object e)
     {
         var menu = (MenuFlyout)sender;
-        menuCard = (menu.Target as FrameworkElement)?.DataContext as MacCard;
+        menuCard = CardOf(menu.Target);
         var savedLogin = menuCard?.Host is not null ? Visibility.Visible : Visibility.Collapsed;
         menu.Items[1].Visibility = menu.Items[2].Visibility = savedLogin;
     }

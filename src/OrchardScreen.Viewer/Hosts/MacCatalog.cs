@@ -17,6 +17,9 @@ public sealed record MacCard(MacCardKind Kind, string Title, string Status, stri
     public bool HasPicture => PicturePath is not null;
     public bool HasNoPicture => PicturePath is null;
     public bool Unavailable => !Available;
+
+    /// <summary>Tells the cards of one page apart; a Mac can be both a Recent and a Nearby card.</summary>
+    public string Id => $"{Kind}|{Host?.Key}|{Mac?.Name}|{Mac?.HostName}|{Mac?.Port}";
 }
 
 /// <summary>A titled run of cards. The header is empty when a page shows a single kind.</summary>
