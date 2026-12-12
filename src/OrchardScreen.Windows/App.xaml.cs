@@ -11,23 +11,7 @@ public partial class App : Application
     private readonly List<ViewerWindow> viewers = [];
     private LauncherWindow? launcher;
 
-    public App()
-    {
-        InitializeComponent();
-        // Diagnostics for the UI test build: keep the error that ended the app.
-        UnhandledException += (_, e) => WriteCrash($"UI {e.Message}\n{e.Exception}");
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => WriteCrash($"worker {e.ExceptionObject}");
-    }
-
-    private static void WriteCrash(string text)
-    {
-        try
-        {
-            Directory.CreateDirectory(SettingsStore.Folder);
-            File.AppendAllText(Path.Combine(SettingsStore.Folder, "crash.log"), $"=== {DateTime.Now:O}\n{text}\n\n");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-    }
+    public App() => InitializeComponent();
 
     protected override void OnLaunched(LaunchActivatedEventArgs args) => ShowLauncher();
 
