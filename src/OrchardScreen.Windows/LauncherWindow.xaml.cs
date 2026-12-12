@@ -156,7 +156,7 @@ public sealed partial class LauncherWindow : Window
 
     private void OnLayout(object sender, RoutedEventArgs e)
     {
-        var layout = sender == ListButton ? LauncherLayout.List : LauncherLayout.Gallery;
+        var layout = ReferenceEquals(sender, ListButton) ? LauncherLayout.List : LauncherLayout.Gallery;
         Save(s => s with { Layout = layout });
         ShowLayout(layout);
         ShowCards();
