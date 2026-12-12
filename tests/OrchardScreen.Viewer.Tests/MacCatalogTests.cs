@@ -17,13 +17,14 @@ public class MacCatalogTests
     private static string? NoPicture(SavedHost host) => null;
 
     [Fact]
-    public void AllMacsShowsSavedLoginsFirstAndLeavesSavedMacsOutOfNearby()
+    public void AllMacsShowsSavedLoginsFirstAndEveryDiscoveredMac()
     {
         var groups = MacCatalog.Groups(LauncherPage.All, [Mini, Studio], [MiniNearby, Air], [Travel], "", Now, NoPicture);
 
         Assert.Equal(["Recent", "Nearby", "On Tailscale"], groups.Select(g => g.Header));
         Assert.Equal(["Mac mini", "Studio Mac"], groups[0].Cards.Select(c => c.Title));
-        Assert.Equal(["MacBook Air"], groups[1].Cards.Select(c => c.Title));
+        Assert.Equal(["Mac mini", "MacBook Air"], groups[1].Cards.Select(c => c.Title));
+        Assert.Equal(Mini, groups[1].Cards[0].Host);
         Assert.Equal(["mac-travel"], groups[2].Cards.Select(c => c.Title));
     }
 

@@ -38,9 +38,8 @@ public static class MacCatalog
             LauncherPage.Recent => [new("", recent)],
             LauncherPage.Nearby => [new("", local)],
             LauncherPage.Tailscale => [new("", remote)],
-            // A discovered Mac with a saved login already shows as an available Recent card.
-            _ => [new("Recent", recent), new("Nearby", [.. local.Where(c => c.Host is null)]),
-                new("On Tailscale", [.. remote.Where(c => c.Host is null)])],
+            // A saved Mac that discovery finds shows in both places: Nearby must list every Mac it found.
+            _ => [new("Recent", recent), new("Nearby", local), new("On Tailscale", remote)],
         };
         return [.. groups.Select(g => g with { Cards = [.. g.Cards.Where(c => Matches(c, search))] }).Where(g => g.Cards.Count > 0)];
     }
