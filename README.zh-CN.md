@@ -55,11 +55,13 @@
 | **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
 | **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
 
-启动器 **Settings**（对后续新连接生效）：**Mac display**（`Match window`、1080p、1080p Retina 2×、4K；或选 `Mac's main display`，不新建虚拟屏，直接显示 Mac 现有的主屏，适合 Mac 的显示器由其他软件管理的情况）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。系统音频输出至 Windows 默认播放设备。
+启动器以图片卡片或列表行显示你的 Mac（在顶部切换），左侧菜单有 **All Macs**、**Recent**、**Nearby** 和 **On Tailscale**，并可搜索。点击卡片即可连接；**Add a Mac** 打开登录对话框，每张卡片的 **…** 菜单中有 **Edit** 和 **Forget**。已保存的 Mac 的卡片会显示上次会话时的屏幕画面。查看器的标题栏有 **Fit** / **Actual size**、**Match window**、**Sync clipboard** 和 **Release keyboard** 按钮，其余功能在 **…** 菜单中。全屏时，顶部中央的工具栏可以固定显示。
+
+启动器 **Settings**（对后续新连接生效）：**Mac display**（`Match window`、1080p、1080p Retina 2×、4K；或选 `Mac's main display`，不新建虚拟屏，直接显示 Mac 现有的主屏，适合 Mac 的显示器由其他软件管理的情况）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Screen pictures**（默认开；连接期间每 30 秒保存一张 Mac 屏幕的小图，最大 640 × 400，用于该 Mac 的卡片；关闭后会删除所有图片）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。系统音频输出至 Windows 默认播放设备。
 
 ## Linux（预览版）
 
-Linux x64 和 arm64 客户端使用与 Windows 相同的启动器，支持 **Nearby**。HEVC 4:4:4 视频使用软件解码，Mac 音频通过 PulseAudio 或 PipeWire 播放，也支持标准屏幕更新。双向文字与图片剪贴板、拖放文件到 Mac、**Match window** 调整分辨率及其过渡动画与 Windows 一致；只是 Mac 上的图片需要带 PNG 格式，截图和大多数应用都会提供。按键输入 X 键盘布局基本层和 Shift 层的字符；死键按美式布局输入，暂不支持 AltGr 字符。要记住密码，可安装 `secret-tool`（Debian 和 Ubuntu 的包名为 `libsecret-tools`）。
+Linux x64 和 arm64 客户端使用与 Windows 相同的启动器，支持 **Nearby**、图片卡片和登录对话框。查看器带有工具栏，包含 **Match window**、**Sync clipboard**、**Full screen**、菜单和 **Disconnect**，全屏时隐藏。HEVC 4:4:4 视频使用软件解码，Mac 音频通过 PulseAudio 或 PipeWire 播放，也支持标准屏幕更新。双向文字与图片剪贴板、拖放文件到 Mac、**Match window** 调整分辨率及其过渡动画与 Windows 一致；只是 Mac 上的图片需要带 PNG 格式，截图和大多数应用都会提供。按键输入 X 键盘布局基本层和 Shift 层的字符；死键按美式布局输入，暂不支持 AltGr 字符。要记住密码，可安装 `secret-tool`（Debian 和 Ubuntu 的包名为 `libsecret-tools`）。
 
 ## 开发与构建
 

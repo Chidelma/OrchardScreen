@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **New launcher**: The launcher now feels like the Windows App and the Mac's Screen Sharing app. A side menu switches between **All Macs**, **Recent**, **Nearby** and **On Tailscale**, a search box filters by name or address, and the Macs show as picture cards or as rows with their address and when you last connected. A saved Mac's card shows its screen from your last session and a green dot when it's on the network now. The sign-in form moved into an **Add a Mac** dialog, which also opens for **Edit**, for a Nearby Mac you haven't signed in to, and when a saved password is wrong; it stays open while it connects, so a wrong password can be typed again in place. The window can now be resized.
+- **Screen pictures**: While you're connected, the viewer saves a small picture of the Mac's screen (at most 640 × 400) every 30 seconds, for that Mac's card. The pictures stay on this PC, in the `pictures` folder next to the settings. Turn off **Screen pictures** in Settings to stop saving them and delete them all; **Forget** deletes that Mac's picture.
+- **Viewer toolbar**: The Windows viewer's title bar has buttons for **Fit** or **Actual size**, **Match window**, **Sync clipboard** and **Release keyboard**; the rest stays in the **…** menu. In full screen, pin the bar to keep it in view; it also has **Sync clipboard** and **Disconnect**. The Linux viewer gets a toolbar with **Match window**, **Sync clipboard**, **Full screen**, the menu and **Disconnect**, which hides in full screen.
+
 ## [0.3.0] - 2026-12-11
 
 Adds a Linux app (preview), native Windows on ARM, and Macs found on your network and tailnet, and reworks clipboard sync.
