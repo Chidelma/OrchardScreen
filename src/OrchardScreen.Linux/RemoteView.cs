@@ -342,6 +342,21 @@ internal sealed class RemoteView : Control
 
     private bool WaitingForVideo { get { lock (videoGate) return feed is not null; } }
 
+    /// <summary>A card-sized copy of the picture on screen as tightly packed BGRA rows, or null while none is fully
+    /// drawn. The pictures are written on the UI thread, which this runs on too.</summary>
+    internal unsafe (int Width, int Height, byte[] Pixels)? CapturePicture()
+    {
+        var shown = Presentation;
+        var bitmap = shown.Video ? videoPicture : picture;
+        if (bitmap is null || !interactive || shown.Width <= 0 || shown.Height <= 0 || !shown.Video && WaitingForVideo) return null;
+        int x = shown.Video ? 0 : shown.Region.Pixels.X, y = shown.Video ? 0 : shown.Region.Pixels.Y;
+        using var locked = bitmap.Lock();
+        if (x < 0 || y < 0 || x + shown.Width > locked.Size.Width || y + shown.Height > locked.Size.Height) return null;
+        var rows = new ReadOnlySpan<byte>((byte*)locked.Address + y * locked.RowBytes + x * 4,
+            (shown.Height - 1) * locked.RowBytes + shown.Width * 4);
+        return ScreenPictures.Shrink(rows, shown.Width, shown.Height, locked.RowBytes);
+    }
+
     private void DrawPicture(DrawingContext context, IImage bitmap, Rect source, PictureRect rect, double opacity)
     {
         double dpi = RenderScaling;
