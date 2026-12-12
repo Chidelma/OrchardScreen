@@ -18,6 +18,32 @@ public class HostStoreTests
     }
 
     [Fact]
+    public void AddressMatchOpensTheLoginWhenTheMacAtItHasTheSameName()
+    {
+        // Live: a login saved by connecting to a Tailscale card's address never opened from that card again.
+        var card = new NearbyMac("shenxianovoのMac mini", "mac-mini.tail1ea7e9.ts.net", 5900,
+            [IPAddress.Parse("100.117.238.101")], NearbySource.Tailscale);
+        var saved = new SavedHost("100.117.238.101", 5900, "shenxianovo", DateTimeOffset.UnixEpoch, "shenxianovoのMac mini");
+        var login = HostStore.SelectDiscoveryLogin([saved], card);
+        Assert.Equal(saved, login.Open);
+        Assert.Null(login.PrefillUser);
+    }
+
+    [Fact]
+    public void TheSameMacOnTheOtherNetworkOpensATailscaleLoginButOnlyFillsInALocalOne()
+    {
+        var home = new NearbyMac("Studio", "studio.local", 5900, [IPAddress.Parse("192.168.1.20")]);
+        var away = new NearbyMac("Studio", "studio.tail1234.ts.net", 5900, [IPAddress.Parse("100.64.0.10")], NearbySource.Tailscale);
+        var viaTailscale = new SavedHost("100.64.0.10", 5900, "alice", DateTimeOffset.UnixEpoch, "Studio");
+        var viaLan = new SavedHost("192.168.1.20", 5900, "bob", DateTimeOffset.UnixEpoch, "Studio");
+
+        Assert.Equal(viaTailscale, HostStore.SelectDiscoveryLogin([viaTailscale], home).Open);
+        // A LAN address may belong to another Mac on the network the PC is on now; send no password there.
+        Assert.Equal((null, "bob"), HostStore.SelectDiscoveryLogin([viaLan], away));
+        Assert.Equal((null, null), HostStore.SelectDiscoveryLogin([viaTailscale with { Name = "Other" }], home));
+    }
+
+    [Fact]
     public void NameMatchOpensNewestLoginForThatNameEvenWithANewerAddressMatch()
     {
         var byName = OldAddress with { Host = "MAC-B.LOCAL.", User = "bob", LastConnected = DateTimeOffset.UnixEpoch.AddDays(-1) };

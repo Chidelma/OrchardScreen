@@ -9,6 +9,7 @@ public static class CredentialStore
 {
     // Long enough to type the password when the keyring asks to be unlocked.
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+    private static readonly System.Text.UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
     /// <summary>False when <c>secret-tool</c> isn't installed (Debian and Ubuntu: libsecret-tools).</summary>
     public static bool IsAvailable { get; } = Find() is not null;
@@ -56,6 +57,9 @@ public static class CredentialStore
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // A password can have any character; don't depend on the locale, and send no byte order mark.
+            StandardInputEncoding = Utf8,
+            StandardOutputEncoding = Utf8,
             UseShellExecute = false,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);

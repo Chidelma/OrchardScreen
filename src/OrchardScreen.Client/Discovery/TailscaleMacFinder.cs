@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 
 namespace OrchardScreen.Client.Discovery;
@@ -87,20 +88,30 @@ public static class TailscaleMacFinder
             !local.Contains(m.Name) && !m.Addresses.Any(addresses.Contains))];
     }
 
-    /// <summary>Runs the Tailscale command line, with arguments as a list and no shell; null without Tailscale.</summary>
-    private static async Task<string?> ReadStatusAsync(CancellationToken ct)
+    /// <summary>Tailscale prints UTF-8. Without a console, as in the launcher, .NET would otherwise decode it with the
+    /// ANSI code page (GBK on Chinese Windows), which breaks the JSON around a peer name such as "…のMac mini".</summary>
+    internal static ProcessStartInfo StatusCommand(string command)
     {
-        ct.ThrowIfCancellationRequested();
-        if (FindCommand() is not { } command) return null;
         var start = new ProcessStartInfo(command)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
         start.ArgumentList.Add("status");
         start.ArgumentList.Add("--json");
+        return start;
+    }
+
+    /// <summary>Runs the Tailscale command line, with arguments as a list and no shell; null without Tailscale.</summary>
+    private static async Task<string?> ReadStatusAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (FindCommand() is not { } command) return null;
+        var start = StatusCommand(command);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(CommandTimeout);
         try

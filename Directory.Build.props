@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version Condition="'$(Version)' == ''">0.2.1</Version>
+    <Version Condition="'$(Version)' == ''">0.3.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>OrchardScreen</Product>
     <AssemblyTitle>OrchardScreen</AssemblyTitle>

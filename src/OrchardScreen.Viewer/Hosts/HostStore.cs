@@ -35,12 +35,22 @@ public static class HostStore
     public static void Remember(SavedHost host) =>
         Save([host, .. Load().Where(h => h.Key != host.Key)]);
 
-    // An address can change hands. Only a matching host name can authorize opening a saved login.
+    // A card fills in the Mac's address, so that's what a login made from a card saves. An address can change hands,
+    // so a login saved by address opens only while the Mac has the name it reported when the login was saved, and the
+    // address is still this Mac's: on the card, or a Tailscale address, which stays with its device. The same Mac's
+    // other network gives only the user name.
     internal static (SavedHost? Open, string? PrefillUser) SelectDiscoveryLogin(IEnumerable<SavedHost> saved, NearbyMac mac)
     {
-        var named = FindSaved(saved, mac, includeAddresses: false);
-        return named is not null ? (named, null) : (null, FindSaved(saved, mac)?.User);
+        var sameName = saved.Where(h => h.Port == mac.Port && h.Name?.Trim() is { Length: > 0 } name && name == mac.Name.Trim()).ToList();
+        var open = FindSaved(saved, mac, includeAddresses: false) ?? FindSaved(sameName, mac) ??
+            sameName.Where(h => IPAddress.TryParse(h.Host.TrimEnd('.'), out var ip) && IsTailscale(ip)).MaxBy(h => h.LastConnected);
+        if (open is not null) return (open, null);
+        return (null, FindSaved(saved, mac)?.User ?? sameName.MaxBy(h => h.LastConnected)?.User);
     }
+
+    // Tailscale gives each device a fixed IPv4 address in 100.64.0.0/10.
+    private static bool IsTailscale(IPAddress ip) =>
+        ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && ip.GetAddressBytes() is [100, >= 64 and < 128, ..];
 
     public static SavedHost? FindSaved(IEnumerable<SavedHost> saved, NearbyMac mac, bool includeAddresses = true)
     {
