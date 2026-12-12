@@ -271,6 +271,9 @@ public sealed partial class RemoteView : UserControl
 
     /// <summary>Match window is changing the Mac's resolution: the picture morphs into the new one when it arrives,
     /// unless Windows' animation effects are off.</summary>
+    /// <summary>A card-sized copy of the picture on screen, once one is fully drawn.</summary>
+    internal Task<CapturedPicture?> CapturePictureAsync() => renderer?.CapturePictureAsync() ?? Task.FromResult<CapturedPicture?>(null);
+
     internal void ExpectResize() => renderer?.ExpectResize(animate: AnimationsEnabled());
 
     private bool AnimationsEnabled()

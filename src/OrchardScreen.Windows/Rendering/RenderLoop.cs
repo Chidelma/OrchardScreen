@@ -41,6 +41,7 @@ internal sealed class RenderLoop : IDisposable
     private ScaleMode mode;
     private double panX, panY;
     private readonly ResizeTransition transition = new();
+    private TaskCompletionSource<CapturedPicture?>? pictureRequest; // guarded by inbox
 
     public RenderLoop(RfbSession session, MetricsRecorder? metrics, Action notifyBinding, Action notifySourceSize, Action<Exception> reportFailure)
     {
@@ -78,6 +79,28 @@ internal sealed class RenderLoop : IDisposable
     {
         transition.Expect(Stopwatch.GetTimestamp(), animate);
         lock (inbox) if (!closed) changed.Set();
+    }
+
+    /// <summary>A card-sized copy of the next fully drawn picture. Null when the loop closes first.</summary>
+    public Task<CapturedPicture?> CapturePictureAsync()
+    {
+        lock (inbox)
+        {
+            if (closed) return Task.FromResult<CapturedPicture?>(null);
+            pictureRequest ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            changed.Set();
+            return pictureRequest.Task;
+        }
+    }
+
+    private TaskCompletionSource<CapturedPicture?>? TakePictureRequest()
+    {
+        lock (inbox)
+        {
+            var request = pictureRequest;
+            pictureRequest = null;
+            return request;
+        }
     }
 
     private void Layout(DisplayLayout next)
@@ -237,7 +260,12 @@ internal sealed class RenderLoop : IDisposable
         }
         catch (Exception ex)
         {
-            lock (inbox) closed = true;
+            lock (inbox)
+            {
+                closed = true;
+                pictureRequest?.TrySetResult(null);
+                pictureRequest = null;
+            }
             reportFailure(ex);
         }
     }
@@ -430,6 +458,13 @@ internal sealed class RenderLoop : IDisposable
             if (!owner.transition.HasSnapshot) snapshot.Dispose();
             if (snapshot.View is null) step = step with { Stage = TransitionStage.None };
             DrawFrame(step, presentedCanvas, view);
+            // Only a settled picture: a transition still shows the old one.
+            if (step.Stage == TransitionStage.None && ready && owner.TakePictureRequest() is { } request)
+            {
+                using var back = target!.Chain.GetBuffer<ID3D11Texture2D>(0);
+                try { request.TrySetResult(PictureReadback.Read(gpu!, back, PictureRect.Of(view))); }
+                catch { request.TrySetResult(null); throw; }
+            }
             if (step.Capture)
             {
                 using var back = target!.Chain.GetBuffer<ID3D11Texture2D>(0);
@@ -523,6 +558,8 @@ internal sealed class RenderLoop : IDisposable
         lock (inbox)
         {
             closed = true;
+            pictureRequest?.TrySetResult(null);
+            pictureRequest = null;
             foreach (var batch in pending) batch.Dispose();
             pending.Clear();
             stop.Set();
