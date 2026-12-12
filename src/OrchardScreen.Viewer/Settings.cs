@@ -10,12 +10,16 @@ namespace OrchardScreen.Viewer;
 
 public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x, MacMainDisplay }
 
+/// <summary>How the launcher shows the Macs: picture cards, or rows.</summary>
+public enum LauncherLayout { Gallery, List }
+
 /// <summary>Viewer preferences shared by every Mac, and the local usage that decides when to ask for a GitHub star.</summary>
 public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Positional,
     ScaleMode Scale = ScaleMode.Fit, bool SyncClipboard = true,
     PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SaveMetrics = false,
     DesktopResolution Resolution = DesktopResolution.MatchWindow,
-    int DaysWithConnection = 0, DateOnly? LastConnectionDay = null, int StarPromptShows = 0, bool StarPromptClosed = false)
+    int DaysWithConnection = 0, DateOnly? LastConnectionDay = null, int StarPromptShows = 0, bool StarPromptClosed = false,
+    bool SaveScreenPictures = true, LauncherLayout Layout = LauncherLayout.Gallery)
 {
     // Days, not connections: trying settings on the first day can reach ten connections in minutes.
     internal const int StarPromptDays = 5;

@@ -7,7 +7,7 @@ internal readonly record struct LauncherForm(SavedHost? Host, bool Editing, stri
     public bool IsEmpty => Host is null && NearbyName is null;
 
     public string Header => Host is not null ? $"{(Editing ? "Edit" : "Sign in to")} {Host.DisplayName}"
-        : NearbyName is not null ? $"Sign in to {NearbyName}" : "New connection";
+        : NearbyName is not null ? $"Sign in to {NearbyName}" : "Add a Mac";
 
     public (bool RememberPassword, SavedHost? ReplacedHost) Submit(SavedHost destination, bool rememberPassword) =>
         (rememberPassword, Editing && Host?.Key != destination.Key ? Host : null);

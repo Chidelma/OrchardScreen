@@ -50,8 +50,27 @@
       <TitleBar.IconSource>
         <BitmapIconSource UriSource="ms-appx:///Assets/TitleBarIcon.png" ShowAsMonochrome="False" />
       </TitleBar.IconSource>
+      <!-- The common commands as buttons, as in Screen Sharing; the rest stay in the menu. -->
       <TitleBar.RightHeader>
         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,4,0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
+            <ToggleButton x:Name="FitButton" Content="Fit" Height="32" Padding="12,0" CornerRadius="4,0,0,4" Click="OnScaleButton"
+                          ToolTipService.ToolTip="Fit the Mac's screen to the window" />
+            <ToggleButton x:Name="ActualButton" Content="Actual size" Height="32" Padding="12,0" CornerRadius="0,4,4,0" Click="OnScaleButton"
+                          ToolTipService.ToolTip="Show the Mac's screen at its own size" />
+          </StackPanel>
+          <ToggleButton x:Name="MatchButton" Height="32" Width="40" Padding="0" Click="OnMatchButton" AutomationProperties.Name="Match window">
+            <FontIcon Glyph="&#xE9A6;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="ClipboardButton" Height="32" Width="40" Padding="0" Click="OnClipboardButton"
+                        ToolTipService.ToolTip="Sync clipboard" AutomationProperties.Name="Sync clipboard">
+            <FontIcon Glyph="&#xE77F;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="KeyboardButton" Height="32" Width="40" Padding="0" Click="OnKeyboardButton"
+                        ToolTipService.ToolTip="Release keyboard (Ctrl+Alt+Shift+G)" AutomationProperties.Name="Release keyboard">
+            <FontIcon Glyph="&#xE765;" FontSize="14" />
+          </ToggleButton>
+          <AppBarSeparator Padding="0" Height="32" />
           <Button Style="{StaticResource SubtleButtonStyle}" Height="32"
                   ToolTipService.ToolTip="Full screen (Ctrl+Alt+Shift+F)"
                   AutomationProperties.Name="Full screen" Click="OnToggleFullScreen">
@@ -72,14 +91,24 @@
          padding keeps the pointer inside the bar on its way down from the screen edge. -->
     <Grid x:Name="FullScreenBar" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
           Padding="0,8,0,8" Background="Transparent" PointerExited="OnBarExited" PointerEntered="OnBarEntered">
-      <Border Padding="12,4,4,4" CornerRadius="20" BorderThickness="1"
+      <Border Padding="4" CornerRadius="20" BorderThickness="1"
               BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
               Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
         <StackPanel Orientation="Horizontal" Spacing="4">
+          <!-- Pinned, the bar stays in view, as in the Windows App's connection bar. -->
+          <ToggleButton x:Name="PinButton" Width="36" Height="32" Padding="0" CornerRadius="16" Click="OnPinBar"
+                        ToolTipService.ToolTip="Pin the bar" AutomationProperties.Name="Pin the bar">
+            <FontIcon Glyph="&#xE718;" FontSize="14" />
+          </ToggleButton>
           <TextBlock x:Name="FullScreenTitle" VerticalAlignment="Center" Margin="4,0,8,0"
                      Style="{StaticResource BodyStrongTextBlockStyle}" />
           <TextBlock x:Name="BarHint" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"
                      Text="Press Ctrl+Alt+Shift+F to exit full screen" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+          <AppBarSeparator Padding="0" Height="24" />
+          <ToggleButton x:Name="BarClipboardButton" Width="36" Height="32" Padding="0" CornerRadius="16" Click="OnClipboardButton"
+                        ToolTipService.ToolTip="Sync clipboard" AutomationProperties.Name="Sync clipboard">
+            <FontIcon Glyph="&#xE77F;" FontSize="14" />
+          </ToggleButton>
           <Button x:Name="BarMenuButton" Style="{StaticResource SubtleButtonStyle}"
                   ToolTipService.ToolTip="More options (Ctrl+Alt+Shift+M)"
                   AutomationProperties.Name="More options" Click="OnShowMenu">
@@ -88,6 +117,10 @@
           <Button Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Exit full screen (Ctrl+Alt+Shift+F)"
                   AutomationProperties.Name="Exit full screen" Click="OnToggleFullScreen">
             <FontIcon Glyph="&#xE73F;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Disconnect"
+                  AutomationProperties.Name="Disconnect" Click="OnDisconnect">
+            <FontIcon Glyph="&#xE711;" FontSize="14" />
           </Button>
         </StackPanel>
       </Border>
