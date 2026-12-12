@@ -679,7 +679,7 @@ public sealed partial class ViewerWindow : Window
 
     private void OnScaleButton(object sender, RoutedEventArgs e)
     {
-        bool actual = sender == ActualButton;
+        bool actual = ReferenceEquals(sender, ActualButton);
         (ActualItem.IsChecked, FitItem.IsChecked) = (actual, !actual);
         OnScale(sender, e);
         FocusRemote();
