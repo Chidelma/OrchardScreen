@@ -38,8 +38,8 @@
 
       <!-- Gallery: a picture of the Mac's screen from its last session, its name and whether it's on the network now. -->
       <DataTemplate x:Key="GalleryCard" x:DataType="hosts:MacCard">
-        <Grid ContextFlyout="{StaticResource CardMenu}" PointerEntered="OnCardPointerEntered" PointerExited="OnCardPointerExited">
-          <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+        <Grid Tag="{x:Bind Id}" ContextFlyout="{StaticResource CardMenu}" PointerEntered="OnCardPointerEntered" PointerExited="OnCardPointerExited">
+          <Button Tag="{x:Bind Id}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
                   VerticalContentAlignment="Top" CornerRadius="8" Padding="8,8,8,10" Click="OnCardClick"
                   AutomationProperties.Name="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Address}">
             <StackPanel Spacing="8">
@@ -73,7 +73,7 @@
             </StackPanel>
           </Button>
           <Button HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,8" Width="32" Height="32" Padding="0"
-                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore"
+                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}"
                   ToolTipService.ToolTip="More options" AutomationProperties.Name="More options">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
@@ -82,8 +82,8 @@
 
       <!-- List: the same Macs as rows with their address and when they were last used. -->
       <DataTemplate x:Key="ListRow" x:DataType="hosts:MacCard">
-        <Grid ContextFlyout="{StaticResource CardMenu}">
-          <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="4" Padding="8,6,48,6"
+        <Grid Tag="{x:Bind Id}" ContextFlyout="{StaticResource CardMenu}">
+          <Button Tag="{x:Bind Id}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="4" Padding="8,6,48,6"
                   Click="OnCardClick" AutomationProperties.Name="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Address}"
                   Style="{StaticResource SubtleButtonStyle}">
             <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16">
@@ -111,7 +111,7 @@
             </Grid>
           </Button>
           <Button HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Width="32" Height="32" Padding="0"
-                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore"
+                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}"
                   ToolTipService.ToolTip="More options" AutomationProperties.Name="More options">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
