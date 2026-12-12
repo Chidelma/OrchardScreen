@@ -43,6 +43,8 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 
 ## Windows usage
 
+The launcher lists your Macs as picture cards or as rows (switch at the top), with a side menu for **All Macs**, **Recent**, **Nearby** and **On Tailscale**, and a search box. Click a card to connect; **Add a Mac** opens the sign-in dialog, and each card's **…** menu has **Edit** and **Forget**. A saved Mac's card shows its screen from your last session. In the viewer, the title bar has buttons for **Fit** / **Actual size**, **Match window**, **Sync clipboard** and **Release keyboard**; everything else is in the **…** menu. In full screen, the bar at the top center can be pinned.
+
 | Control | Behavior |
 |---|---|
 | `Ctrl+Alt+Shift+F` | Toggle full screen (hover at top center to show the bar) |
@@ -53,11 +55,11 @@ Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **Mor
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
-Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
+Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), **Screen pictures** (on; saves a picture of each Mac's screen, at most 640 × 400, every 30 seconds while connected, for its card; turning it off deletes them all), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). Audio plays on the default Windows multimedia device.
 
 ## Linux (preview)
 
-`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows, except that a Mac image needs a PNG version, which screenshots and most apps provide. Keys type the characters of the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet. Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
+`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**, picture cards and the sign-in dialog. Its viewer has a toolbar with **Match window**, **Sync clipboard**, **Full screen**, the menu and **Disconnect**; it hides in full screen. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows, except that a Mac image needs a PNG version, which screenshots and most apps provide. Keys type the characters of the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet. Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
 
 ## Development
 
