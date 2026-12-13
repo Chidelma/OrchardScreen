@@ -18,6 +18,7 @@ public class TransferTextTests
         Assert.Equal("Preparing…", TransferText.Detail(new("a", 1, 1, 0, null, 0)));
         Assert.Equal("2.5 MB of 10 MB · item 2 of 3 · 1 more waiting",
             TransferText.Detail(new("a", 2, 3, 2_500_000, 10_000_000, 1)));
+        Assert.Equal("1 byte of 2 bytes", TransferText.Detail(new("a", 1, 1, 1, 2, 0)));
         Assert.Equal("500 bytes of 999 bytes", TransferText.Detail(new("a", 1, 1, 500, 999, 0)));
     }
 

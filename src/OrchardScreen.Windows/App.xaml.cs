@@ -11,7 +11,11 @@ public partial class App : Application
     private readonly List<ViewerWindow> viewers = [];
     private LauncherWindow? launcher;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        InterfaceText.Apply(SettingsStore.Load().Language);
+        InitializeComponent();
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args) => ShowLauncher();
 

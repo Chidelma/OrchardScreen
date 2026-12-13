@@ -2,13 +2,16 @@ using System.Security.Authentication;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Clipboard;
 using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Viewer.Sessions;
 using OrchardScreen.Windows.Audio;
 using OrchardScreen.Windows.Clipboard;
@@ -43,13 +46,11 @@ public sealed partial class ViewerWindow : Window
     private readonly ViewerConnection connection;
     private WindowResolution resolution;
     private RfbSession? displaySession;
-    private bool closed, startPointerOnMenuClose;
+    private bool closed, startPointerOnMenuClose, showingPointerNotice;
     private Action? detachDisplayEvents;
     private bool signInNeeded, keyboardReleased, active, placingWindow, barPinned;
     private ScreenPictures.Writer? pictureWriter;
     private static readonly TimeSpan FirstPicture = TimeSpan.FromSeconds(5), NextPicture = TimeSpan.FromSeconds(30);
-
-    private const string PointerNotice = "The pointer moves across all Mac displays. Press Ctrl+Alt+Shift+P to release it.";
 
     internal SavedHost Host => host;
     /// <summary>Closed, though the session may still be cleaning up.</summary>
@@ -61,6 +62,8 @@ public sealed partial class ViewerWindow : Window
         resolution = new(desktop);
         this.host = host;
         InitializeComponent();
+        Root.Language = InterfaceText.Tag;
+        SetMenuLabels();
         NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(ViewerTitleBar);
@@ -156,6 +159,22 @@ public sealed partial class ViewerWindow : Window
         };
     }
 
+    private void SetMenuLabels()
+    {
+        FullScreenItem.Text = Strings.ViewerFullScreen;
+        ReleaseItem.Text = Strings.ViewerReleaseKeyboard;
+        PointerItem.Text = Strings.ViewerMovePointer;
+        MatchItem.Text = MatchWindowText.Label;
+        FitItem.Text = Strings.ViewerFitWindow;
+        ActualItem.Text = Strings.ViewerActualSize;
+        ClipboardItem.Text = Strings.ViewerSyncClipboard;
+        ModifierKeysItem.Text = Strings.ViewerModifierKeys;
+        PositionalItem.Text = Strings.ViewerWindowsKeysByPosition;
+        LabelsItem.Text = Strings.ViewerWindowsKeysByLabel;
+        NewConnectionItem.Text = Strings.ViewerNewConnection;
+        DisconnectItem.Text = Strings.ViewerDisconnect;
+    }
+
     private DispatcherQueueTimer Timer(int milliseconds, Action tick)
     {
         var timer = DispatcherQueue.CreateTimer();
@@ -193,7 +212,7 @@ public sealed partial class ViewerWindow : Window
         scope.Metrics = settings.SaveMetrics ? new MetricsRecorder(session, SettingsStore.MetricsDirectory,
             error => DispatcherQueue.TryEnqueue(() =>
             {
-                if (!closed) ShowNotice($"Couldn't save connection metrics: {error}", seconds: 4);
+                if (!closed) ShowNotice(ViewerText.MetricsSaveFailed(error), seconds: 4);
             })) : null;
         Remote.Attach(session, scope.Metrics);
         MatchItem.Visibility = settings.AllowDisplayResize ? Visibility.Visible : Visibility.Collapsed;
@@ -244,7 +263,7 @@ public sealed partial class ViewerWindow : Window
             var region = session.SessionDisplay(layout);
             if (!session.DisplayRequestPending) resolution.Confirm(DesktopSize.From(region));
             PointerItem.Visibility = layout.HasMultipleDisplays ? Visibility.Visible : Visibility.Collapsed;
-            if (!layout.HasMultipleDisplays) Remote.StopDesktopPointer("Pointer released: the Mac now has one display.");
+            if (!layout.HasMultipleDisplays) Remote.StopDesktopPointer(Strings.ViewerPointerOneDisplay);
             if (!fitFirstLayout) return;
             fitFirstLayout = false;
             // The first RFB layout can still describe the combined framebuffer while selection is in flight.
@@ -268,7 +287,7 @@ public sealed partial class ViewerWindow : Window
         }
         void StateChanged(MediaState state) => Dispatch(() =>
         {
-            if (state == MediaState.Failed) Remote.StopDesktopPointer("Pointer released: HEVC video stopped.");
+            if (state == MediaState.Failed) Remote.StopDesktopPointer(Strings.ViewerPointerVideoStopped);
             Reconfirm();
         });
         void MediaStarted(MediaSession media) => Dispatch(() =>
@@ -381,12 +400,14 @@ public sealed partial class ViewerWindow : Window
 
     private void SetReconnecting(bool reconnecting)
     {
-        EndedTitle.Text = reconnecting ? $"Reconnecting to {host.DisplayName}…" : "Disconnected";
+        EndedTitle.Text = reconnecting
+            ? ViewerText.Reconnecting(host.DisplayName)
+            : Strings.ViewerDisconnected;
         EndedDetail.Visibility = reconnecting ? Visibility.Collapsed : Visibility.Visible;
         ReconnectBusy.IsActive = reconnecting;
-        ReconnectButton.Content = signInNeeded ? "Sign in…" : "Reconnect";
+        ReconnectButton.Content = signInNeeded ? Strings.ViewerSignIn : Strings.ViewerReconnect;
         ReconnectButton.IsEnabled = !reconnecting;
-        CloseButton.Content = reconnecting ? "Cancel" : "Close";
+        CloseButton.Content = reconnecting ? Strings.CommonCancel : Strings.CommonClose;
         if (reconnecting) CloseButton.Focus(FocusState.Programmatic);
     }
 
@@ -417,7 +438,7 @@ public sealed partial class ViewerWindow : Window
         catch (Exception error)
         {
             if (connection.Stopping.IsCancellationRequested) return;
-            if (error is AuthenticationException) ShowEnded("Your saved password wasn't accepted. Sign in again to update it.", signIn: true);
+            if (error is AuthenticationException) ShowEnded(Strings.ViewerPasswordRejected, signIn: true);
             else ShowEnded(Errors.Describe(error, host), signIn: false);
         }
         finally
@@ -476,15 +497,15 @@ public sealed partial class ViewerWindow : Window
     private void ToggleDesktopPointer()
     {
         if (Remote.DesktopPointerActive) { Remote.StopDesktopPointer(); return; }
-        if (!Remote.ShowingVideo) { ShowNotice("Moving the pointer across displays needs HEVC video."); return; }
-        if (displaySession?.Layout?.HasMultipleDisplays != true) { ShowNotice("The Mac has only one display."); return; }
+        if (!Remote.ShowingVideo) { ShowNotice(Strings.ViewerPointerNeedsVideo); return; }
+        if (displaySession?.Layout?.HasMultipleDisplays != true) { ShowNotice(Strings.ViewerPointerNeedsDisplays); return; }
         SetKeyboardReleased(false);
         FocusRemote();
         try
         {
             if (!Remote.StartDesktopPointer()) return;
             SetKeyboardReleased(false);
-            ShowNotice(PointerNotice, 4);
+            ShowNotice(Strings.ViewerPointerNotice, 4, pointerNotice: true);
         }
         catch (Exception error) when (Remote.DesktopPointerActive || error is System.ComponentModel.Win32Exception)
         {
@@ -496,7 +517,7 @@ public sealed partial class ViewerWindow : Window
     private void PointerStopped(string? reason)
     {
         SetKeyboardReleased(keyboardReleased);
-        if (NoticeText.Text == PointerNotice) Notice.Visibility = Visibility.Collapsed;
+        if (showingPointerNotice) Notice.Visibility = Visibility.Collapsed;
         if (reason != null) ShowNotice(reason);
     }
 
@@ -516,7 +537,7 @@ public sealed partial class ViewerWindow : Window
         if (IsFullScreen) ToggleFullScreen();
         SetKeyboardReleased(true);
         MenuButton.Focus(FocusState.Programmatic);
-        ShowNotice("Keyboard released. Click the screen or press Ctrl+Alt+Shift+G to resume.");
+        ShowNotice(Strings.ViewerKeyboardReleasedNotice);
     }
 
     private void SetKeyboardReleased(bool value)
@@ -524,10 +545,12 @@ public sealed partial class ViewerWindow : Window
         // Taking control back dismisses the "Keyboard released" notice.
         if (keyboardReleased && !value) Notice.Visibility = Visibility.Collapsed;
         keyboardReleased = value;
-        ViewerTitleBar.Subtitle = Remote.DesktopPointerActive ? "Pointer across displays (Ctrl+Alt+Shift+P)" : value ? "Keyboard released" : host.Login;
-        ReleaseItem.Text = value ? "Resume keyboard" : "Release keyboard";
+        ViewerTitleBar.Subtitle = Remote.DesktopPointerActive ? Strings.ViewerPointerActive
+            : value ? Strings.ViewerKeyboardReleased : host.Login;
+        ReleaseItem.Text = value ? Strings.ViewerResumeKeyboard : Strings.ViewerReleaseKeyboard;
         KeyboardButton.Style = (Style)Application.Current.Resources[value ? "AccentButtonStyle" : "SubtleButtonStyle"];
-        ToolTipService.SetToolTip(KeyboardButton, value ? "Resume keyboard (Ctrl+Alt+Shift+G)" : "Release keyboard (Ctrl+Alt+Shift+G)");
+        ToolTipService.SetToolTip(KeyboardButton, value ? Strings.ViewerResumeKeyboardTip : Strings.ViewerReleaseKeyboardTip);
+        AutomationProperties.SetName(KeyboardButton, ReleaseItem.Text);
     }
 
     /// <summary>Typing goes to the Mac after opening, reconnecting and closing the menu.</summary>
@@ -542,8 +565,9 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
-    private void ShowNotice(string text, double seconds = 2.5)
+    private void ShowNotice(string text, double seconds = 2.5, bool pointerNotice = false)
     {
+        showingPointerNotice = pointerNotice;
         NoticeText.Text = text;
         Notice.Visibility = Visibility.Visible;
         noticeTimer.Stop();
@@ -618,7 +642,7 @@ public sealed partial class ViewerWindow : Window
         hideTimer.Stop();
         ViewerTitleBar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
         if (!full) ExtendsContentIntoTitleBar = true;
-        FullScreenItem.Text = full ? "Exit full screen" : "Full screen";
+        FullScreenItem.Text = full ? Strings.ViewerExitFullScreen : Strings.ViewerFullScreen;
         FullScreenIcon.Glyph = full ? "\uE73F" : "\uE740";
         Remote.CaptureSystemKeys = full;
         // Show the way out once, with its shortcut; afterwards the bar waits at the top centre.
@@ -664,7 +688,7 @@ public sealed partial class ViewerWindow : Window
         ClipboardItem.IsEnabled = false;
         SyncToolbar();
         try { await clipboard.SetEnabledAsync(enabled); }
-        catch (Exception error) { if (!closed) ShowNotice(error.Message, seconds: 4); }
+        catch (Exception error) { if (!closed) ShowNotice(ClipboardState.ErrorNotice(error), seconds: 4); }
         finally
         {
             ClipboardItem.IsEnabled = true;
@@ -678,7 +702,7 @@ public sealed partial class ViewerWindow : Window
         FitButton.IsChecked = FitItem.IsChecked;
         ActualButton.IsChecked = ActualItem.IsChecked;
         (MatchButton.IsChecked, MatchButton.IsEnabled, MatchButton.Visibility) = (MatchItem.IsChecked, MatchItem.IsEnabled, MatchItem.Visibility);
-        ToolTipService.SetToolTip(MatchButton, MatchItem.IsEnabled ? "Resize the Mac's display to match this window" : "Needs High-Performance mode");
+        ToolTipService.SetToolTip(MatchButton, MatchWindowText.ToolTip(MatchItem.IsEnabled));
         ClipboardButton.IsChecked = BarClipboardButton.IsChecked = ClipboardItem.IsChecked;
         ClipboardButton.IsEnabled = BarClipboardButton.IsEnabled = ClipboardItem.IsEnabled;
     }
@@ -710,7 +734,7 @@ public sealed partial class ViewerWindow : Window
     private void OnPinBar(object sender, RoutedEventArgs e)
     {
         barPinned = PinButton.IsChecked == true;
-        ToolTipService.SetToolTip(PinButton, barPinned ? "Unpin bar" : "Pin bar");
+        ToolTipService.SetToolTip(PinButton, barPinned ? Strings.ViewerUnpinBar : Strings.ViewerPinBar);
         FocusRemote();
     }
 

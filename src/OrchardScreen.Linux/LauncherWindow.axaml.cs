@@ -12,6 +12,8 @@ using Avalonia.VisualTree;
 using OrchardScreen.Client;
 using OrchardScreen.Client.Discovery;
 using OrchardScreen.Media;
+using OrchardScreen.Viewer.Localization;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Viewer.Sessions;
 
 namespace OrchardScreen.Linux;
@@ -36,8 +38,6 @@ public sealed partial class LauncherWindow : Window
     // after the cards were rebuilt.
     private string? focusCardId;
     private bool focusFirstCard = true;
-    private static readonly DesktopResolution[] Resolutions =
-        [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
     public static readonly FuncValueConverter<string?, Bitmap?> Picture = new(LoadPicture);
 
@@ -78,20 +78,28 @@ public sealed partial class LauncherWindow : Window
     private void LoadSettings()
     {
         var settings = SettingsStore.Load();
-        ResolutionBox.SelectedIndex = Math.Max(0, Array.IndexOf(Resolutions, settings.Resolution));
+        LanguageBox.ItemsSource = AppLanguage.Choices.Select(AppLanguage.Label).ToList();
+        LanguageBox.SelectedIndex = Math.Max(0, Array.IndexOf(AppLanguage.Choices, settings.Language));
+        var resolutions = LauncherText.Resolutions;
+        ResolutionBox.ItemsSource = resolutions.Select(r => r.Label).ToList();
+        ResolutionBox.SelectedIndex = Math.Max(0, Array.FindIndex(resolutions, r => r.Resolution == settings.Resolution));
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         VideoSwitch.IsChecked = settings.Video && VideoAvailable;
         VideoSwitch.IsEnabled = VideoAvailable;
-        if (!VideoAvailable) VideoDescription.Text = "The FFmpeg libraries bundled with OrchardScreen weren't found next to the app.";
+        if (!VideoAvailable) VideoDescription.Text = Strings.SettingsVideoUnavailable;
         PicturesSwitch.IsChecked = picturesOn = settings.SaveScreenPictures;
         ShowLayout(settings.Layout);
         PasswordBox.TextChanged += (_, _) => OnFormEdited();
         RememberBox.IsCheckedChanged += (_, _) => { if (!filling) fills++; };
         VideoSwitch.IsCheckedChanged += (_, _) => Save(s => s with { Video = VideoSwitch.IsChecked == true });
         PicturesSwitch.IsCheckedChanged += (_, _) => SavePictures(PicturesSwitch.IsChecked == true);
+        LanguageBox.SelectionChanged += (_, _) =>
+        {
+            if (LanguageBox.SelectedIndex >= 0) Save(s => s with { Language = AppLanguage.Choices[LanguageBox.SelectedIndex] });
+        };
         ResolutionBox.SelectionChanged += (_, _) =>
         {
-            if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
+            if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = resolutions[ResolutionBox.SelectedIndex].Resolution });
         };
         DepthBox.SelectionChanged += (_, _) => Save(s => s with
         {
@@ -108,7 +116,7 @@ public sealed partial class LauncherWindow : Window
         try { ScreenPictures.SetEnabled(on); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowError($"Couldn't delete the screen pictures. {error.Message}");
+            ShowError(LauncherText.DeletePicturesError(error));
         }
         ShowCards();
     }
@@ -171,9 +179,9 @@ public sealed partial class LauncherWindow : Window
         // Tooltips name what only shows as an icon.
         foreach (var item in SideMenu.Items.OfType<ListBoxItem>())
             ToolTip.SetTip(item, narrow ? AutomationProperties.GetName(item) : null);
-        ToolTip.SetTip(SettingsButton, narrow ? "Settings" : null);
+        ToolTip.SetTip(SettingsButton, narrow ? Strings.SettingsTitle : null);
         AddText.IsVisible = !narrow;
-        ToolTip.SetTip(AddButton, narrow ? "Add a Mac" : null);
+        ToolTip.SetTip(AddButton, narrow ? Strings.LauncherAdd : null);
         SearchBox.Width = narrow ? 160 : 200;
     }
 
@@ -442,8 +450,8 @@ public sealed partial class LauncherWindow : Window
     private async void OnForget(object? sender, RoutedEventArgs e)
     {
         if ((sender as Control)?.DataContext is not MacCard { Host: { } host } || Busy) return;
-        bool forget = await ConfirmDialog.Show(this, $"Forget {host.DisplayName}?",
-            $"Removes {host.Login}, its saved password and its screen picture.", "Forget");
+        bool forget = await ConfirmDialog.Show(this, LauncherText.ForgetTitle(host),
+            LauncherText.ForgetMessage(host), Strings.CommonForget);
         if (!forget || Busy) return;
         HostStore.Forget(host);
         _ = CredentialStore.DeleteAsync(host);
@@ -458,7 +466,7 @@ public sealed partial class LauncherWindow : Window
         try { ScreenPictures.Delete(host); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowError($"Couldn't delete the screen picture of {host.DisplayName}. {error.Message}");
+            ShowError(LauncherText.DeletePictureError(host, error));
         }
     }
 
@@ -477,24 +485,21 @@ public sealed partial class LauncherWindow : Window
         bool fromDialog = LoginOverlay.IsVisible;
         HideError();
         DialogErrorBar.IsVisible = false;
-        string addressText = AddressBox.Text ?? "";
-        if (!HostStore.TryParseAddress(addressText, out string address, out int port))
+        string password = PasswordBox.Text ?? "";
+        var host = LauncherForm.Validate(AddressBox.Text, UserBox.Text, password, out var validation);
+        if (host is null)
         {
-            ShowDialogError(addressText.Trim().Length == 0 ? "Enter your Mac's address, such as mac-mini.local or 192.168.1.20."
-                : "Enter a valid address, such as mac-mini.local, 192.168.1.20, or mac-mini.local:5900.");
-            AddressBox.Focus();
-            return;
-        }
-        string user = (UserBox.Text ?? "").Trim(), password = PasswordBox.Text ?? "";
-        if (user.Length == 0 || password.Length == 0)
-        {
-            ShowDialogError(user.Length > 0 ? "Enter your password."
-                : password.Length > 0 ? "Enter your Mac username." : "Enter your Mac username and password.");
-            (user.Length == 0 ? UserBox : PasswordBox).Focus();
+            ShowDialogError(validation.Message);
+            Control field = validation.Field switch
+            {
+                LoginField.Address => AddressBox,
+                LoginField.Username => UserBox,
+                _ => PasswordBox,
+            };
+            field.Focus();
             return;
         }
 
-        var host = new SavedHost(address, port, user, DateTimeOffset.Now);
         if (((App)Application.Current!).ActivateViewer(host))
         {
             SetDialogVisible(false);
@@ -592,12 +597,12 @@ public sealed partial class LauncherWindow : Window
         AddButton.IsEnabled = SettingsButton.IsEnabled = CardScroller.IsEnabled = !busy;
         if (fromDialog)
         {
-            DialogBusyText.Text = "Connecting…";
+            DialogBusyText.Text = Strings.LoginConnecting;
             DialogBusy.IsVisible = busy;
             AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled = ConnectButton.IsEnabled = !busy;
             return;
         }
-        if (busy) ConnectingText.Text = $"Connecting to {name}…";
+        if (busy) ConnectingText.Text = LauncherText.Connecting(name);
         Connecting.IsVisible = busy;
         if (busy) CancelButton.Focus();
     }

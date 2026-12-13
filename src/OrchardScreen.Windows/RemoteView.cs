@@ -13,6 +13,7 @@ using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Windows.Input;
 using OrchardScreen.Windows.Rendering;
 using WinRT;
@@ -572,7 +573,7 @@ public sealed partial class RemoteView : UserControl
     private static void Accept(DragEventArgs e, bool inside = true)
     {
         e.AcceptedOperation = inside ? DataPackageOperation.Copy : DataPackageOperation.None;
-        e.DragUIOverride.Caption = inside ? "Copy to Mac" : "";
+        e.DragUIOverride.Caption = inside ? Strings.TransferCopyToMac : "";
         e.DragUIOverride.IsCaptionVisible = inside;
     }
 }

@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Linux;
 
@@ -18,7 +19,7 @@ internal static class ConfirmDialog
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         var confirm = new Button { Content = action, MinWidth = 96, HorizontalContentAlignment = HorizontalAlignment.Center };
-        var cancel = new Button { Content = "Cancel", MinWidth = 96, IsCancel = true, HorizontalContentAlignment = HorizontalAlignment.Center };
+        var cancel = new Button { Content = Strings.CommonCancel, MinWidth = 96, IsCancel = true, HorizontalContentAlignment = HorizontalAlignment.Center };
         confirm.Click += (_, _) => dialog.Close(true);
         cancel.Click += (_, _) => dialog.Close(false);
         dialog.Content = new StackPanel
@@ -27,7 +28,7 @@ internal static class ConfirmDialog
             Spacing = 16,
             Children =
             {
-                new TextBlock { Text = title, FontSize = 18, FontWeight = Avalonia.Media.FontWeight.SemiBold },
+                new TextBlock { Text = title, TextWrapping = Avalonia.Media.TextWrapping.Wrap, FontSize = 18, FontWeight = Avalonia.Media.FontWeight.SemiBold },
                 new TextBlock { Text = message, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
                 new StackPanel
                 {

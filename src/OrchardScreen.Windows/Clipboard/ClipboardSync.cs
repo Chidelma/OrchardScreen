@@ -32,7 +32,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
         // This is the power manager's thread. The STA owns the clipboard; the UI owns neither wait.
         if (Volatile.Read(ref binding) == null) return;
         try { state.SuspendAsync(CancellationToken.None).GetAwaiter().GetResult(); }
-        catch (Exception error) { notice($"Clipboard: {error.Message}"); }
+        catch (Exception error) { notice(ClipboardState.ErrorNotice(error)); }
     }
 
     private void Dispatch(uint message, uint format)
@@ -47,7 +47,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
                 case ClipboardThread.DestroyClipboard: state.OwnershipLost(); break;
             }
         }
-        catch (Exception e) { notice($"Clipboard: {e.Message}"); }
+        catch (Exception e) { notice(ClipboardState.ErrorNotice(e)); }
     }
 
     private async void Post(Action work)
@@ -55,7 +55,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
         try { await thread.Invoke(work).ConfigureAwait(false); }
         catch (ObjectDisposedException) { }
         catch (OperationCanceledException) { }
-        catch (Exception e) { notice($"Clipboard: {e.Message}"); }
+        catch (Exception e) { notice(ClipboardState.ErrorNotice(e)); }
     }
 
     public async void Attach(RfbSession session)
@@ -82,7 +82,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
         {
             if (binding != owner || permit.IsCancellationRequested) return;
             if (monitorFailed) preference.EnableFailed(permit);
-            notice($"Clipboard: {error.Message}");
+            notice(ClipboardState.ErrorNotice(error));
         }
     }
 
@@ -110,7 +110,7 @@ internal sealed class ClipboardSync : IAsyncDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
-        catch (Exception error) { notice($"Clipboard: {error.Message}"); }
+        catch (Exception error) { notice(ClipboardState.ErrorNotice(error)); }
     }
 
     public Task SetEnabledAsync(bool value) => preference.SetAsync(value,

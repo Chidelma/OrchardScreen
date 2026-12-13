@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Diagnostics;
+using OrchardScreen.Viewer.Sessions;
 
 namespace OrchardScreen.Media.Audio;
 
@@ -57,7 +58,7 @@ internal sealed class SessionAudio : IAsyncDisposable
                 try { await PlayStream(media).ConfigureAwait(false); }
                 catch (Exception error)
                 {
-                    if (!stop.IsCancellationRequested) report($"Mac audio stopped: {error.Message}");
+                    if (!stop.IsCancellationRequested) report(ViewerText.AudioStopped(error));
                 }
             }
         }

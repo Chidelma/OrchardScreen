@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Viewer.Clipboard;
 
@@ -66,11 +68,13 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
     private uint? deferredMac;
     private TaskCompletionSource? pasteReady;
     private sealed record PushResult(bool Sent, ClipboardWriteMarker? Marker = null, string? Notice = null);
-    private const string FilesNotice = "Clipboard not synced: files can't be copied — drag them into the viewer instead.";
     private Task<WindowsContent>? cached;
     private ClipboardFlavor remaining;
     internal Origin Origin { get; private set; }
     public event Action<string>? Notice;
+
+    internal static string ErrorNotice(Exception error) =>
+        string.Format(CultureInfo.CurrentCulture, Strings.ClipboardError, error.Message);
 
     public void Attach(IMacClipboard session, bool sync, CancellationToken disconnected, CancellationToken publications = default)
     {
@@ -184,12 +188,12 @@ internal sealed class ClipboardState(IWindowsClipboard windows, Func<PasteboardI
             finally { writes.Release(); }
             string action = marker != null ? "pushed" : mapped.Notice != null ? "over-limit" : "cleared";
             Log(snapshot.Sequence, snapshot.Class, action, bytes, start);
-            return new(true, marker, snapshot.Class == ClipboardClass.Unsupported ? FilesNotice : mapped.Notice);
+            return new(true, marker, snapshot.Class == ClipboardClass.Unsupported ? Strings.ClipboardFiles : mapped.Notice);
         }
         catch (Exception error)
         {
             Log(snapshot.Sequence, snapshot.Class, "push-failed", bytes, start);
-            return new(false, Notice: error is OperationCanceledException ? null : $"Clipboard: {error.Message}");
+            return new(false, Notice: error is OperationCanceledException ? null : ErrorNotice(error));
         }
         finally { limit.Dispose(); }
     }

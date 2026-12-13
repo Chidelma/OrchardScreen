@@ -1,24 +1,27 @@
 using System.Globalization;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Viewer.Input;
 
 /// <summary>The words each viewer shows for a file copy to the Mac: the progress card and the final notice.</summary>
 internal static class TransferText
 {
-    public static string Title(FileTransferState state) =>
-        state.ItemCount == 1 ? $"Copying “{state.BatchName}” to the Mac" : $"Copying {state.ItemCount} items to the Mac";
+    public static string Title(FileTransferState state) => state.ItemCount == 1
+        ? string.Format(CultureInfo.CurrentCulture, Strings.TransferCopyingOne, state.BatchName)
+        : string.Format(CultureInfo.CurrentCulture, Strings.TransferCopyingMany, state.ItemCount);
 
     public static string Detail(FileTransferState state)
     {
         var detail = new List<string>();
-        if (state.TotalBytes is not { } total) detail.Add("Preparing…");
+        var culture = CultureInfo.CurrentCulture;
+        if (state.TotalBytes is not { } total) detail.Add(Strings.TransferPreparing);
         else
         {
-            detail.Add($"{Size(state.BytesSent)} of {Size(total)}");
-            if (state.ItemCount > 1) detail.Add($"item {state.ItemIndex} of {state.ItemCount}");
+            detail.Add(string.Format(culture, Strings.TransferProgress, Size(state.BytesSent), Size(total)));
+            if (state.ItemCount > 1) detail.Add(string.Format(culture, Strings.TransferItem, state.ItemIndex, state.ItemCount));
         }
-        if (state.QueuedCount > 0) detail.Add($"{state.QueuedCount} more waiting");
+        if (state.QueuedCount > 0) detail.Add(string.Format(culture, Strings.TransferWaiting, state.QueuedCount));
         return string.Join(" · ", detail);
     }
 
@@ -30,40 +33,53 @@ internal static class TransferText
     public static string? Describe(FileTransferResult result)
     {
         var items = result.Items;
+        var culture = CultureInfo.CurrentCulture;
         switch (result.Outcome)
         {
             case FileTransferOutcome.Success:
-                if (items.Count != 1) return $"Copied {items.Count} items to the Mac.";
+                if (items.Count != 1) return string.Format(culture, Strings.TransferCopiedMany, items.Count);
                 string final = items[0].Result.FinalName is { Length: > 0 } name ? name : items[0].Name;
-                return final == items[0].Name ? $"Copied “{final}” to the Mac." : $"Copied “{items[0].Name}” to the Mac as “{final}”.";
+                return final == items[0].Name
+                    ? string.Format(culture, Strings.TransferCopiedOne, final)
+                    : string.Format(culture, Strings.TransferRenamed, items[0].Name, final);
             case FileTransferOutcome.PartialFailure:
                 var failed = items.First(i => i.Result.Status != UploadStatus.Success);
+                if (items.Count == 1)
+                {
+                    string message = failed.Result.Status switch
+                    {
+                        UploadStatus.MacError => Strings.TransferFailedMac,
+                        UploadStatus.LocalError => Strings.TransferFailedLocal,
+                        UploadStatus.TimedOut => Strings.TransferFailedTimeout,
+                        _ => Strings.TransferFailed,
+                    };
+                    return string.Format(culture, message, failed.Name, failed.Result.MacError);
+                }
                 int copied = items.Count(i => i.Result.Status == UploadStatus.Success);
-                string reason = Reason(failed.Result);
-                return items.Count == 1 ? $"Couldn't copy “{failed.Name}” to the Mac{reason}."
-                    : $"Copied {copied} of {items.Count} items. Couldn't copy “{failed.Name}”{reason}.";
-            case FileTransferOutcome.Cancelled: return "File copy cancelled.";
-            case FileTransferOutcome.NotAccepted: return "Nothing on the Mac accepted the files. Drop them on a Finder window or the desktop.";
+                string summary = failed.Result.Status switch
+                {
+                    UploadStatus.MacError => Strings.TransferPartialMac,
+                    UploadStatus.LocalError => Strings.TransferPartialLocal,
+                    UploadStatus.TimedOut => Strings.TransferPartialTimeout,
+                    _ => Strings.TransferPartial,
+                };
+                return string.Format(culture, summary, copied, items.Count, failed.Name, failed.Result.MacError);
+            case FileTransferOutcome.Cancelled: return Strings.TransferCancelled;
+            case FileTransferOutcome.NotAccepted: return Strings.TransferNotAccepted;
             default: return null; // The ended overlay already explains a disconnect.
         }
     }
 
-    public const string Refused = "This Mac doesn't accept dropped files.";
-
-    private static string Reason(UploadResult result) => result.Status switch
-    {
-        UploadStatus.MacError => $" (Mac error {result.MacError})",
-        UploadStatus.LocalError => " because it couldn't be read on this PC",
-        UploadStatus.TimedOut => " because the Mac stopped responding",
-        _ => "",
-    };
+    public static string Refused => Strings.TransferRefused;
 
     private static string Size(long bytes)
     {
-        string[] units = ["bytes", "KB", "MB", "GB", "TB"];
-        double value = bytes;
+        if (bytes == 1) return Strings.TransferOneByte;
+        if (bytes < 1000) return string.Format(CultureInfo.CurrentCulture, Strings.TransferBytes, bytes);
+        string[] units = ["KB", "MB", "GB", "TB"];
+        double value = bytes / 1000.0;
         int unit = 0;
         while (value >= 1000 && unit < units.Length - 1) { value /= 1000; unit++; }
-        return unit == 0 ? $"{bytes} bytes" : $"{value.ToString(value < 10 ? "0.0" : "0", CultureInfo.CurrentCulture)} {units[unit]}";
+        return $"{value.ToString(value < 10 ? "0.0" : "0", CultureInfo.CurrentCulture)} {units[unit]}";
     }
 }

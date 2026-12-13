@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using OrchardScreen.Media.Audio;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Linux;
 
@@ -65,8 +67,8 @@ internal sealed partial class PulsePlayback : IAudioOutput
             MinRequest = (uint)periodBytes,
             FragmentSize = uint.MaxValue,
         };
-        stream = SimpleNew(null, "OrchardScreen", StreamPlayback, null, "Mac audio", spec, 0, attributes, out int error);
-        if (stream == 0) throw new InvalidOperationException($"Couldn't open the audio output: {Describe(error)}.");
+        stream = SimpleNew(null, "OrchardScreen", StreamPlayback, null, Strings.AudioStream, spec, 0, attributes, out int error);
+        if (stream == 0) throw new InvalidOperationException(string.Format(CultureInfo.CurrentCulture, Strings.AudioOpenFailed, Describe(error)));
         thread = new Thread(Play) { IsBackground = true, Name = "OrchardScreen audio" };
     }
 
@@ -89,7 +91,7 @@ internal sealed partial class PulsePlayback : IAudioOutput
     public long Write(ReadOnlySpan<short> samples)
     {
         if (Volatile.Read(ref renderError) is { } error)
-            throw new InvalidOperationException("The audio output stopped.", error);
+            throw new InvalidOperationException(Strings.AudioOutputStopped, error);
         buffer.Write(samples);
         long written = Stopwatch.GetTimestamp();
         if (!started && !samples.IsEmpty)
@@ -110,7 +112,7 @@ internal sealed partial class PulsePlayback : IAudioOutput
                 int read = buffer.Read(period);
                 fixed (byte* data = period)
                     if (SimpleWrite(stream, data, (nuint)read, out int error) < 0)
-                        throw new InvalidOperationException($"Writing audio failed: {Describe(error)}.");
+                        throw new InvalidOperationException(string.Format(CultureInfo.CurrentCulture, Strings.AudioWriteFailed, Describe(error)));
             }
         }
         catch (Exception error) { Volatile.Write(ref renderError, error); }

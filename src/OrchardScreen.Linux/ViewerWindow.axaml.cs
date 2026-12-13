@@ -9,8 +9,10 @@ using Avalonia.Threading;
 using OrchardScreen.Client;
 using OrchardScreen.Linux.Clipboard;
 using OrchardScreen.Media.Audio;
+using OrchardScreen.Viewer.Clipboard;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Viewer.Sessions;
 
 namespace OrchardScreen.Linux;
@@ -22,11 +24,12 @@ public sealed partial class ViewerWindow : Window
     private readonly ViewerConnection connection;
     private readonly MenuFlyout menu = new();
     // The picture always fits the window: Linux has no scrolling to reach the rest of an actual-size picture.
-    private readonly MenuItem positionalItem = Item("Alt → Command, Super → Option", "modifiers"), labelsItem = Item("Alt → Option, Super → Command", "modifiers"),
+    private readonly MenuItem positionalItem = Item(Strings.ViewerLinuxKeysByPosition, "modifiers"),
+        labelsItem = Item(Strings.ViewerLinuxKeysByLabel, "modifiers"),
         fullScreenItem = new() { InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+Alt+Shift+F") },
-        clipboardItem = new() { Header = "Sync clipboard", ToggleType = MenuItemToggleType.CheckBox },
-        matchItem = new() { Header = "Match window", ToggleType = MenuItemToggleType.CheckBox },
-        disconnectItem = new() { Header = "Disconnect" };
+        clipboardItem = new() { Header = Strings.ViewerSyncClipboard, ToggleType = MenuItemToggleType.CheckBox },
+        matchItem = new() { Header = MatchWindowText.Label, ToggleType = MenuItemToggleType.CheckBox },
+        disconnectItem = new() { Header = Strings.ViewerDisconnect };
     private bool closed, clipboardChanging;
     private readonly LinuxClipboardSync clipboard;
     private readonly DispatcherTimer noticeTimer = new(), transferTimer = new();
@@ -368,11 +371,11 @@ public sealed partial class ViewerWindow : Window
     {
         positionalItem.IsChecked = Remote.Modifiers == ModifierLayout.Positional;
         labelsItem.IsChecked = Remote.Modifiers == ModifierLayout.Labels;
-        fullScreenItem.Header = WindowState == WindowState.FullScreen ? "Exit full screen" : "Full screen";
+        fullScreenItem.Header = WindowState == WindowState.FullScreen ? Strings.ViewerExitFullScreen : Strings.ViewerFullScreen;
         clipboardItem.IsChecked = clipboard.Enabled;
         // The toolbar shows the menu's state, which stays the one source of truth.
         (MatchButton.IsChecked, MatchButton.IsEnabled, MatchButton.IsVisible) = (matchItem.IsChecked, matchItem.IsEnabled, matchItem.IsVisible);
-        ToolTip.SetTip(MatchButton, matchItem.IsEnabled ? "Resize the Mac's display to match this window" : "Needs High-Performance mode");
+        ToolTip.SetTip(MatchButton, MatchWindowText.ToolTip(matchItem.IsEnabled));
         ClipboardButton.IsChecked = clipboard.Enabled;
         ClipboardButton.IsEnabled = clipboardItem.IsEnabled = !clipboardChanging;
     }
@@ -455,7 +458,7 @@ public sealed partial class ViewerWindow : Window
         UpdateMenu();
         // The preference saves the choice once the Mac accepted it.
         try { await clipboard.SetEnabledAsync(!clipboard.Enabled); }
-        catch (Exception error) { ShowNotice($"Clipboard: {error.Message}", seconds: 4); }
+        catch (Exception error) { ShowNotice(ClipboardState.ErrorNotice(error), seconds: 4); }
         finally { clipboardChanging = false; }
         UpdateMenu();
     }
@@ -465,7 +468,7 @@ public sealed partial class ViewerWindow : Window
     {
         bool enter = WindowState != WindowState.FullScreen;
         WindowState = enter ? WindowState.FullScreen : WindowState.Normal;
-        if (enter) ShowNotice("Ctrl+Alt+Shift+F exits full screen", seconds: 4);
+        if (enter) ShowNotice(Strings.ViewerExitFullScreenHint, seconds: 4);
     }
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));

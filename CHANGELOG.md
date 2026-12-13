@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Chinese and Japanese**: The Windows and Linux apps are available in Simplified Chinese and Japanese and follow the system language. **Language** in Settings picks one; it applies after a restart.
 - **New launcher**: A resizable window with **All Macs**, **Recent**, **Nearby** and **On Tailscale**, search, and a gallery or list layout. **All Macs** lists each Mac once, with a green dot when it's on the network now. Signing in moved to a dialog that stays open while it connects, so a wrong password or address can be fixed in place.
 - **Screen pictures**: A saved Mac's card shows its screen from your last session. While you're connected, a picture is saved every 30 seconds in the `pictures` folder next to the settings; turning off **Screen pictures** in Settings deletes them all, and **Forget** deletes that Mac's.
 - **Viewer toolbar**: The common controls are now buttons in the Windows title bar, and the full-screen bar can be pinned. The Linux viewer gets a toolbar, hidden in full screen.

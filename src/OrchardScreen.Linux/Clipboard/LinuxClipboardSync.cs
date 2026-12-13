@@ -1,6 +1,7 @@
 using Avalonia.Input.Platform;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Linux.Clipboard;
 
@@ -34,7 +35,7 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
     private ClipboardBitmap? Decode(PasteboardItem image)
     {
         if (image.Type == PasteboardTypes.Png) return new(image.Data, []);
-        notice("Clipboard not synced: the Mac offered this image only as TIFF.");
+        notice(Strings.ClipboardTiffOnly);
         return null;
     }
 
@@ -43,7 +44,7 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
         try { await worker.Invoke(work).ConfigureAwait(false); }
         catch (ObjectDisposedException) { }
         catch (OperationCanceledException) { }
-        catch (Exception e) { notice($"Clipboard: {e.Message}"); }
+        catch (Exception e) { notice(ClipboardState.ErrorNotice(e)); }
     }
 
     public async void Attach(RfbSession session)
@@ -72,7 +73,7 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
         {
             if (binding != owner || permit.IsCancellationRequested) return;
             if (monitorFailed) preference.EnableFailed(permit);
-            notice($"Clipboard: {error.Message}");
+            notice(ClipboardState.ErrorNotice(error));
         }
     }
 
@@ -103,7 +104,7 @@ internal sealed class LinuxClipboardSync : IAsyncDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
-        catch (Exception error) { notice($"Clipboard: {error.Message}"); }
+        catch (Exception error) { notice(ClipboardState.ErrorNotice(error)); }
     }
 
     // Linux has no clipboard change event, so a copy made in another app is only seen when read. Worker only.

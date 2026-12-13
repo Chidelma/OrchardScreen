@@ -55,7 +55,7 @@ In the launcher, **All Macs** lists each Mac once, with a green dot when it's on
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
-Launcher **Settings** (apply to new connections): **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). **Screen pictures** (on) applies at once: while connected, it saves a picture of the Mac's screen, at most 640 × 400, every 30 seconds for its card; turning it off deletes them all. Audio plays on the default Windows multimedia device.
+Launcher **Settings**: **Language** follows Windows (English, Simplified Chinese or Japanese) unless you pick one, and applies after a restart. The display and video settings apply to new connections: **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). **Screen pictures** (on) applies at once: while connected, it saves a picture of the Mac's screen, at most 640 × 400, every 30 seconds for its card; turning it off deletes them all. Audio plays on the default Windows multimedia device.
 
 ## Linux (preview)
 
@@ -63,6 +63,7 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 
 - The viewer's toolbar hides in full screen: `Ctrl+Alt+Shift+F` exits and `Ctrl+Alt+Shift+M` opens the menu.
 - The picture always fits the window; **Actual size** and `Ctrl+Alt+Shift+P` are Windows-only.
+- The language follows `LANG`; Chinese and Japanese need a CJK font such as Noto Sans CJK.
 - A Mac image needs a PNG version, which screenshots and most apps provide.
 - Keys type the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet.
 - Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.

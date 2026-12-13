@@ -1,8 +1,9 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:res="using:OrchardScreen.Viewer.Resources"
         xmlns:local="using:OrchardScreen.Linux"
         x:Class="OrchardScreen.Linux.ViewerWindow"
-        Width="1280" Height="760" MinWidth="320" MinHeight="240" Background="Black"
+        Width="1280" Height="760" MinWidth="400" MinHeight="240" Background="Black"
         WindowStartupLocation="CenterScreen">
   <Window.Resources>
     <StreamGeometry x:Key="ClipboardIcon">M8,3 H16 V6 H8 Z M6,4.5 H5 V21 H19 V4.5 H18 M8,11 H16 M8,15 H13</StreamGeometry>
@@ -48,19 +49,27 @@
                      Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
         </Grid>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-          <ToggleButton x:Name="MatchButton" Content="Match window" Width="NaN" Padding="12,0" Click="OnMatchButton" />
-          <ToggleButton x:Name="ClipboardButton" Click="OnClipboardButton" ToolTip.Tip="Sync clipboard" AutomationProperties.Name="Sync clipboard">
+          <ToggleButton x:Name="MatchButton" Content="{x:Static res:Strings.ViewerMatchWindow}" Width="NaN" Padding="12,0" Click="OnMatchButton" />
+          <ToggleButton x:Name="ClipboardButton" Click="OnClipboardButton"
+                  ToolTip.Tip="{x:Static res:Strings.ViewerSyncClipboard}"
+                  AutomationProperties.Name="{x:Static res:Strings.ViewerSyncClipboard}">
             <Path Classes="icon" Data="{StaticResource ClipboardIcon}" />
           </ToggleButton>
           <Border Classes="separator" />
-          <Button Click="OnFullScreenButton" ToolTip.Tip="Full screen (Ctrl+Alt+Shift+F)" AutomationProperties.Name="Full screen">
+          <Button Click="OnFullScreenButton"
+                  ToolTip.Tip="{x:Static res:Strings.ViewerFullScreenTip}"
+                  AutomationProperties.Name="{x:Static res:Strings.ViewerFullScreen}">
             <Path Classes="icon" Data="{StaticResource FullScreenIcon}" />
           </Button>
-          <Button x:Name="MoreButton" Click="OnMoreButton" ToolTip.Tip="More options (Ctrl+Alt+Shift+M)" AutomationProperties.Name="More options">
+          <Button x:Name="MoreButton" Click="OnMoreButton"
+                  ToolTip.Tip="{x:Static res:Strings.ViewerMoreOptionsTip}"
+                  AutomationProperties.Name="{x:Static res:Strings.ViewerMoreOptions}">
             <Path Classes="icon" Data="{StaticResource MoreIcon}" StrokeThickness="3" />
           </Button>
           <Border Classes="separator" />
-          <Button Click="OnDisconnectButton" ToolTip.Tip="Disconnect" AutomationProperties.Name="Disconnect">
+          <Button Click="OnDisconnectButton"
+                  ToolTip.Tip="{x:Static res:Strings.ViewerDisconnect}"
+                  AutomationProperties.Name="{x:Static res:Strings.ViewerDisconnect}">
             <Path Classes="icon" Data="{StaticResource LeaveIcon}" />
           </Button>
         </StackPanel>
@@ -76,7 +85,7 @@
         <TextBlock x:Name="TransferDetail" Grid.Row="1" FontSize="12" TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
         <ProgressBar x:Name="TransferProgress" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,6,0,0" IsIndeterminate="True" />
-        <Button Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center" Content="Cancel" Click="OnCancelTransfer" />
+        <Button Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center" Content="{x:Static res:Strings.CommonCancel}" Click="OnCancelTransfer" />
       </Grid>
     </Border>
     <Border x:Name="Notice" Grid.Row="1" IsVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16" MaxWidth="560"
@@ -88,8 +97,8 @@
       <StackPanel Spacing="16">
         <TextBlock x:Name="EndedText" TextWrapping="Wrap" />
         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-          <Button Content="Close" Click="OnClose" />
-          <Button x:Name="SignInButton" Content="Sign in…" Classes="accent" Click="OnSignIn" />
+          <Button Content="{x:Static res:Strings.CommonClose}" Click="OnClose" />
+          <Button x:Name="SignInButton" Content="{x:Static res:Strings.ViewerSignIn}" Classes="accent" Click="OnSignIn" />
         </StackPanel>
       </StackPanel>
     </Border>

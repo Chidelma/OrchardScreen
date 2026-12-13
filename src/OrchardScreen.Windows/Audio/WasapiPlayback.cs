@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using OrchardScreen.Viewer.Resources;
 
 using OrchardScreen.Media.Audio;
 
@@ -55,7 +56,7 @@ internal sealed class WasapiPlayback : IAudioOutput
     public long Write(ReadOnlySpan<short> samples)
     {
         if (Volatile.Read(ref renderError) is { } error)
-            throw new InvalidOperationException("The Windows audio output stopped.", error);
+            throw new InvalidOperationException(Strings.AudioOutputStopped, error);
         buffer.Write(samples);
         long written = Stopwatch.GetTimestamp();
         if (!started && !samples.IsEmpty)

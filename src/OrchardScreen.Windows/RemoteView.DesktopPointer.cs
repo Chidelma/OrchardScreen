@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Input;
 using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Windows.Input;
 
 namespace OrchardScreen.Windows;
@@ -100,7 +101,7 @@ public sealed partial class RemoteView
         if (relativeMouse == null || XamlRoot == null) return;
         if (!ShowingVideo)
         {
-            StopDesktopPointer("Pointer released: HEVC video stopped.");
+            StopDesktopPointer(Strings.ViewerPointerVideoStopped);
             return;
         }
         var view = InputView;

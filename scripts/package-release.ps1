@@ -22,6 +22,10 @@ try {
     }
     dotnet publish $project @buildArgs -o $app
     if ($LASTEXITCODE) { throw "dotnet publish exited with $LASTEXITCODE." }
+    # A satellite left in a culture folder means NativeAOT didn't compile that translation in, and the app would
+    # show English. (Microsoft.Windows.ApplicationModel.Resources.dll at the top level is a library, not a satellite.)
+    $loose = Get-ChildItem $app -Directory | Get-ChildItem -Recurse -File -Filter '*.resources.dll'
+    if ($loose) { throw "Satellite assemblies left out of the native binary: $($loose.Name -join ', ')." }
 
     if ($windows) {
         Move-Item "$app/OrchardScreen.pdb" "$temp/$name.pdb"

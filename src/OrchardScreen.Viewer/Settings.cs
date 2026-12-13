@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Input;
+using OrchardScreen.Viewer.Localization;
 using OrchardScreen.Viewer.Rendering;
 
 using OrchardScreen.Viewer.Hosts;
@@ -18,7 +19,8 @@ public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Position
     PixelDepth Depth = PixelDepth.Bits32, bool Video = true, bool SaveMetrics = false,
     DesktopResolution Resolution = DesktopResolution.MatchWindow,
     int DaysWithConnection = 0, DateOnly? LastConnectionDay = null, int StarPromptShows = 0, bool StarPromptClosed = false,
-    bool SaveScreenPictures = true, LauncherLayout Layout = LauncherLayout.Gallery)
+    bool SaveScreenPictures = true, LauncherLayout Layout = LauncherLayout.Gallery,
+    InterfaceLanguage Language = InterfaceLanguage.System)
 {
     // Days, not connections: trying settings on the first day can reach ten connections in minutes.
     internal const int StarPromptDays = 5;

@@ -3,6 +3,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using OrchardScreen.Client;
 using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Linux;
 
@@ -13,7 +14,20 @@ public partial class App : Application
     private readonly List<ViewerWindow> viewers = [];
     private LauncherWindow? launcher;
 
-    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+        Resources["StringTextFlyoutCutText"] = Strings.CommonCut;
+        Resources["StringTextFlyoutCopyText"] = Strings.CommonCopy;
+        Resources["StringTextFlyoutPasteText"] = Strings.CommonPaste;
+        Resources["StringScrollBarScrollHere"] = Strings.CommonScrollHere;
+        Resources["StringScrollBarTop"] = Strings.CommonScrollTop;
+        Resources["StringScrollBarBottom"] = Strings.CommonScrollBottom;
+        Resources["StringScrollBarPageUp"] = Strings.CommonPageUp;
+        Resources["StringScrollBarPageDown"] = Strings.CommonPageDown;
+        Resources["StringScrollBarScrollUp"] = Strings.CommonScrollUp;
+        Resources["StringScrollBarScrollDown"] = Strings.CommonScrollDown;
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {

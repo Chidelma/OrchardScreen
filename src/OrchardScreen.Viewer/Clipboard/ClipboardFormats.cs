@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using OrchardScreen.Client;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Viewer.Clipboard;
 
@@ -29,10 +30,10 @@ internal static class ClipboardFormats
         {
             string normalized = MacNewlines(text);
             bytes = Encoding.UTF8.GetByteCount(normalized);
-            if (bytes != 0 && Fits(bytes, TextLimit, "text", ref notice))
+            if (bytes != 0 && Fits(bytes, ClipboardClass.Text, ref notice))
                 items.Add(new(PasteboardTypes.Utf8Text, Encoding.UTF8.GetBytes(normalized)));
         }
-        else if (Fits(bytes, PngLimit, "image", ref notice) && png is { Length: > 0 })
+        else if (Fits(bytes, ClipboardClass.Image, ref notice) && png is { Length: > 0 })
             items.Add(new(PasteboardTypes.Png, png));
         return (items, notice, bytes);
     }
@@ -44,13 +45,13 @@ internal static class ClipboardFormats
         string? text = null, notice = null;
         if (Data(PasteboardTypes.Utf8Text) is { } utf8)
         {
-            if (Fits(utf8.Length, TextLimit, "text", ref notice))
+            if (Fits(utf8.Length, ClipboardClass.Text, ref notice))
                 text = WindowsNewlines(Encoding.UTF8.GetString(utf8));
         }
         else if (Data(PasteboardTypes.Utf16Text) is { } utf16)
         {
             string decoded = Encoding.BigEndianUnicode.GetString(utf16);
-            if (Fits(Encoding.UTF8.GetByteCount(decoded), TextLimit, "text", ref notice))
+            if (Fits(Encoding.UTF8.GetByteCount(decoded), ClipboardClass.Text, ref notice))
                 text = WindowsNewlines(decoded);
         }
 
@@ -59,10 +60,10 @@ internal static class ClipboardFormats
             ?? items.FirstOrDefault(i => i.Type == PasteboardTypes.Tiff);
         bool hasText = Data(PasteboardTypes.Utf8Text) != null || Data(PasteboardTypes.Utf16Text) != null;
         if (!hasText && image is { Data.Length: > 0 } &&
-            (image.Type != PasteboardTypes.Png || Fits(image.Data.Length, PngLimit, "image", ref notice)))
+            (image.Type != PasteboardTypes.Png || Fits(image.Data.Length, ClipboardClass.Image, ref notice)))
         {
             bitmap = await decode(image).ConfigureAwait(false);
-            if (bitmap != null && !Fits(bitmap.Png.Length, PngLimit, "image", ref notice))
+            if (bitmap != null && !Fits(bitmap.Png.Length, ClipboardClass.Image, ref notice))
                 bitmap = null;
         }
 
@@ -70,14 +71,15 @@ internal static class ClipboardFormats
         return (content, content.IsEmpty ? notice : null);
     }
 
-    private static bool Fits(long size, int limit, string kind, ref string? notice)
+    private static bool Fits(long size, ClipboardClass kind, ref string? notice)
     {
+        int limit = kind == ClipboardClass.Text ? TextLimit : PngLimit;
         if (size <= limit) return true;
         const double mb = 1 << 20;
         // Round up, so an amount over the limit never reads as equal to it.
         double amount = Math.Ceiling(size / mb * 10) / 10;
-        notice ??= $"Clipboard not synced: {kind} is {amount.ToString("0.#", CultureInfo.InvariantCulture)} MB " +
-            $"(limit {limit / (1 << 20)} MB).";
+        string message = kind == ClipboardClass.Text ? Strings.ClipboardTextLimit : Strings.ClipboardImageLimit;
+        notice ??= string.Format(CultureInfo.CurrentCulture, message, amount, limit / (1 << 20));
         return false;
     }
 }

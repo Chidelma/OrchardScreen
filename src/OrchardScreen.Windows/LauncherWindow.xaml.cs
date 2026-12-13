@@ -12,6 +12,8 @@ using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
 using OrchardScreen.Client.Discovery;
 using OrchardScreen.Viewer.Diagnostics;
+using OrchardScreen.Viewer.Localization;
+using OrchardScreen.Viewer.Resources;
 using OrchardScreen.Viewer.Sessions;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -41,12 +43,11 @@ public sealed partial class LauncherWindow : Window
     private string? focusCardId;
     private bool focusFirstCard = true;
     private readonly DiscoverySession discovery = new();
-    private static readonly DesktopResolution[] Resolutions =
-        [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
     public LauncherWindow()
     {
         InitializeComponent();
+        ((FrameworkElement)Content).Language = InterfaceText.Tag;
         NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -129,7 +130,7 @@ public sealed partial class LauncherWindow : Window
         bool narrow = width < 760;
         SearchBox.Width = narrow ? 160 : 220;
         AddText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        ToolTipService.SetToolTip(AddButton, narrow ? "Add a Mac" : null);
+        ToolTipService.SetToolTip(AddButton, narrow ? Strings.LauncherAdd : null);
     }
 
     private void PlaceAtCentre(double width, double height)
@@ -143,15 +144,23 @@ public sealed partial class LauncherWindow : Window
     private void LoadSettings()
     {
         var settings = SettingsStore.Load();
-        ResolutionBox.SelectedIndex = Math.Max(0, Array.IndexOf(Resolutions, settings.Resolution));
+        LanguageBox.ItemsSource = AppLanguage.Choices.Select(AppLanguage.Label).ToList();
+        LanguageBox.SelectedIndex = Math.Max(0, Array.IndexOf(AppLanguage.Choices, settings.Language));
+        var resolutions = LauncherText.Resolutions;
+        ResolutionBox.ItemsSource = resolutions.Select(r => r.Label).ToList();
+        ResolutionBox.SelectedIndex = Math.Max(0, Array.FindIndex(resolutions, r => r.Resolution == settings.Resolution));
         VideoSwitch.IsOn = settings.Video;
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         MetricsSwitch.IsOn = settings.SaveMetrics;
         PicturesSwitch.IsOn = picturesOn = settings.SaveScreenPictures;
         ShowLayout(settings.Layout);
+        LanguageBox.SelectionChanged += (_, _) =>
+        {
+            if (LanguageBox.SelectedIndex >= 0) Save(s => s with { Language = AppLanguage.Choices[LanguageBox.SelectedIndex] });
+        };
         ResolutionBox.SelectionChanged += (_, _) =>
         {
-            if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
+            if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = resolutions[ResolutionBox.SelectedIndex].Resolution });
         };
         VideoSwitch.Toggled += (_, _) => Save(s => s with { Video = VideoSwitch.IsOn });
         DepthBox.SelectionChanged += (_, _) => Save(s => s with
@@ -169,7 +178,7 @@ public sealed partial class LauncherWindow : Window
         try { ScreenPictures.SetEnabled(on); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowError($"Couldn't delete the screen pictures. {error.Message}");
+            ShowError(LauncherText.DeletePicturesError(error));
         }
         ShowCards();
     }
@@ -256,15 +265,15 @@ public sealed partial class LauncherWindow : Window
         try
         {
             string? summary = await Task.Run(() => MetricsReader.LatestSummary(SettingsStore.MetricsDirectory));
-            result = summary is null ? "No recorded sessions" : CopyText(summary) ? "Copied" : "Couldn't copy. Try again";
+            result = summary is null ? Strings.SettingsNoSessions : CopyText(summary) ? Strings.SettingsCopied : Strings.SettingsCopyFailed;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            result = "Couldn't read metrics";
+            result = Strings.SettingsReadFailed;
         }
         CopySummaryButton.Content = result;
         await Task.Delay(TimeSpan.FromSeconds(3));
-        CopySummaryButton.Content = "Copy last session summary";
+        CopySummaryButton.Content = Strings.SettingsCopySummary;
         CopySummaryButton.IsEnabled = true;
     }
 
@@ -427,6 +436,9 @@ public sealed partial class LauncherWindow : Window
     private void OnCardMenuOpening(object sender, object e)
     {
         var menu = (MenuFlyout)sender;
+        ((MenuFlyoutItem)menu.Items[0]).Text = Strings.CommonConnect;
+        ((MenuFlyoutItem)menu.Items[1]).Text = Strings.LauncherEdit;
+        ((MenuFlyoutItem)menu.Items[2]).Text = Strings.CommonForget;
         menuCard = CardOf(menu.Target);
         var savedLogin = menuCard?.Host is not null ? Visibility.Visible : Visibility.Collapsed;
         menu.Items[1].Visibility = menu.Items[2].Visibility = savedLogin;
@@ -450,10 +462,11 @@ public sealed partial class LauncherWindow : Window
         confirm = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = $"Forget {host.DisplayName}?",
-            Content = $"Removes {host.Login}, its saved password and its screen picture.",
-            PrimaryButtonText = "Forget",
-            CloseButtonText = "Cancel",
+            Language = InterfaceText.Tag,
+            Title = LauncherText.ForgetTitle(host),
+            Content = LauncherText.ForgetMessage(host),
+            PrimaryButtonText = Strings.CommonForget,
+            CloseButtonText = Strings.CommonCancel,
             DefaultButton = ContentDialogButton.Close,
         };
         try
@@ -474,7 +487,7 @@ public sealed partial class LauncherWindow : Window
         try { ScreenPictures.Delete(host); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowError($"Couldn't delete the screen picture of {host.DisplayName}. {error.Message}");
+            ShowError(LauncherText.DeletePictureError(host, error));
         }
     }
 
@@ -495,23 +508,21 @@ public sealed partial class LauncherWindow : Window
         if (connection.IsConnecting || connection.Stopping.IsCancellationRequested) return;
         HideDialogError();
         DropSavedPasswordIfEdited();
-        if (!HostStore.TryParseAddress(AddressBox.Text, out string address, out int port))
+        string password = PasswordBox.Password;
+        var host = LauncherForm.Validate(AddressBox.Text, UserBox.Text, password, out var validation);
+        if (host is null)
         {
-            ShowDialogError(AddressBox.Text.Trim().Length == 0 ? "Enter your Mac's address, such as mac-mini.local or 192.168.1.20."
-                : "Enter a valid address, such as mac-mini.local, 192.168.1.20, or mac-mini.local:5900.");
-            AddressBox.Focus(FocusState.Programmatic);
-            return;
-        }
-        string user = UserBox.Text.Trim(), password = PasswordBox.Password;
-        if (user.Length == 0 || password.Length == 0)
-        {
-            ShowDialogError(user.Length > 0 ? "Enter your password."
-                : password.Length > 0 ? "Enter your Mac username." : "Enter your Mac username and password.");
-            (user.Length == 0 ? (Control)UserBox : PasswordBox).Focus(FocusState.Programmatic);
+            ShowDialogError(validation.Message);
+            Control field = validation.Field switch
+            {
+                LoginField.Address => AddressBox,
+                LoginField.Username => UserBox,
+                _ => PasswordBox,
+            };
+            field.Focus(FocusState.Programmatic);
             return;
         }
 
-        var host = new SavedHost(address, port, user, DateTimeOffset.Now);
         if (((App)Application.Current).ActivateViewer(host))
         {
             LoginDialog.Hide();
@@ -625,14 +636,14 @@ public sealed partial class LauncherWindow : Window
         if (fromDialog)
         {
             dialogConnecting = busy;
-            DialogBusyText.Text = "Connecting…";
+            DialogBusyText.Text = Strings.LoginConnecting;
             DialogBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled = !busy;
             LoginDialog.IsPrimaryButtonEnabled = !busy;
             return;
         }
         Busy.IsActive = busy;
-        if (busy) ConnectingText.Text = $"Connecting to {name}…";
+        if (busy) ConnectingText.Text = LauncherText.Connecting(name);
         Connecting.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy) CancelButton.Focus(FocusState.Programmatic);
     }

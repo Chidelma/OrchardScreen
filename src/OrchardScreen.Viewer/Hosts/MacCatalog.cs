@@ -1,5 +1,7 @@
 using System.Globalization;
 using OrchardScreen.Client.Discovery;
+using OrchardScreen.Viewer.Localization;
+using OrchardScreen.Viewer.Resources;
 
 namespace OrchardScreen.Viewer.Hosts;
 
@@ -39,8 +41,8 @@ public static class MacCatalog
             LauncherPage.Recent => [new("", recent)],
             LauncherPage.Nearby => [new("", local)],
             LauncherPage.Tailscale => [new("", remote)],
-            _ => [new("Recent", recent), new("Nearby", [.. local.Where(c => c.Host is null)]),
-                new("On Tailscale", [.. remote.Where(c => c.Host is null)])],
+            _ => [new(Strings.LauncherRecent, recent), new(Strings.LauncherNearby, [.. local.Where(c => c.Host is null)]),
+                new(Strings.LauncherTailscale, [.. remote.Where(c => c.Host is null)])],
         };
         // Pictures are looked up for the cards that stay, so typing a search doesn't touch the disk for every Mac.
         return [.. groups.Select(g => g with { Cards = [.. g.Cards.Where(c => Matches(c, search, found))
@@ -55,19 +57,19 @@ public static class MacCatalog
 
     public static string Title(LauncherPage page) => page switch
     {
-        LauncherPage.Recent => "Recent",
-        LauncherPage.Nearby => "Nearby",
-        LauncherPage.Tailscale => "On Tailscale",
-        _ => "All Macs",
+        LauncherPage.Recent => Strings.LauncherRecent,
+        LauncherPage.Nearby => Strings.LauncherNearby,
+        LauncherPage.Tailscale => Strings.LauncherTailscale,
+        _ => Strings.LauncherAll,
     };
 
-    public static string Empty(LauncherPage page, bool searching) => searching ? "No Macs match your search." : page switch
+    public static string Empty(LauncherPage page, bool searching) => searching ? Strings.LauncherNoMatches : page switch
     {
-        LauncherPage.Recent => "Macs you connect to appear here.",
-        LauncherPage.Nearby => "No Macs with Screen Sharing found on this network.",
+        LauncherPage.Recent => Strings.LauncherRecentEmpty,
+        LauncherPage.Nearby => Strings.LauncherNearbyEmpty,
         // Discovery lists a Mac found on both networks only under Nearby.
-        LauncherPage.Tailscale => "No Macs with Screen Sharing found on Tailscale. Macs also on this network show under Nearby.",
-        _ => "Turn on Screen Sharing on your Mac (System Settings > General > Sharing), or click Add a Mac.",
+        LauncherPage.Tailscale => Strings.LauncherTailscaleEmpty,
+        _ => Strings.LauncherAllEmpty,
     };
 
     // One login at a time, so every saved account of a found Mac is available, not only the one its Nearby card opens.
@@ -75,13 +77,16 @@ public static class MacCatalog
 
     // The status line stays put when discovery finds the Mac; only the green dot appears.
     private static MacCard Saved(SavedHost host, bool available, DateTimeOffset now) =>
-        new(MacCardKind.Recent, host.DisplayName, $"{host.User} · {LastUsedText(host.LastConnected, now)}",
+        new(MacCardKind.Recent, host.DisplayName, Status(host, now),
             host.Login, LastUsedText(host.LastConnected, now), available, host, null);
+
+    private static string Status(SavedHost host, DateTimeOffset now) =>
+        string.Format(CultureInfo.CurrentCulture, Strings.LauncherStatus, host.User, LastUsedText(host.LastConnected, now));
 
     private static MacCard Discovered(NearbyMac mac, MacCardKind kind, IReadOnlyList<SavedHost> saved, DateTimeOffset now)
     {
         var (host, prefillUser) = HostStore.SelectDiscoveryLogin(saved, mac);
-        string status = host is null ? mac.Address : $"{host.User} · {LastUsedText(host.LastConnected, now)}";
+        string status = host is null ? mac.Address : Status(host, now);
         return new(kind, mac.Name, status, mac.Details, host is null ? "—" : LastUsedText(host.LastConnected, now),
             true, host, mac, prefillUser);
     }
@@ -99,11 +104,11 @@ public static class MacCatalog
     {
         var local = when.ToLocalTime();
         int days = now.ToLocalTime().Date.Subtract(local.Date).Days;
-        var culture = CultureInfo.CurrentCulture;
+        var culture = AppLanguage.DateCulture;
         return days switch
         {
-            <= 0 => $"Today, {local.ToString("t", culture)}",
-            1 => "Yesterday",
+            <= 0 => string.Format(culture, Strings.LauncherToday, local.ToString("t", culture)),
+            1 => Strings.LauncherYesterday,
             < 7 => culture.DateTimeFormat.GetDayName(local.DayOfWeek),
             _ => local.ToString("d", culture),
         };
