@@ -280,9 +280,9 @@
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="Mac display" />
-                <TextBlock Text="Add a virtual display, or show the Mac's existing main display at its own resolution." Classes="description" />
+                <TextBlock Text="A virtual display, or the Mac's main display at its own resolution." Classes="description" />
               </StackPanel>
-              <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="190">
+              <ComboBox x:Name="ResolutionBox" Grid.Column="1" AutomationProperties.Name="Mac display" VerticalAlignment="Center" MinWidth="190">
                 <ComboBoxItem Content="Match window" />
                 <ComboBoxItem Content="1920 × 1080 (Full HD)" />
                 <ComboBoxItem Content="1920 × 1080 (Retina 2×)" />
@@ -296,18 +296,18 @@
               <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="HEVC video" />
                 <TextBlock x:Name="VideoDescription" Classes="description"
-                           Text="Smoother motion and Mac audio. Falls back to standard screen updates when the Mac doesn't send video." />
+                           Text="Smoother motion, and Mac audio. Falls back to standard screen updates when unavailable." />
               </StackPanel>
-              <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" VerticalAlignment="Center" OnContent="" OffContent="" />
+              <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" AutomationProperties.Name="HEVC video" VerticalAlignment="Center" OnContent="" OffContent="" />
             </Grid>
           </Border>
           <Border Classes="card">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="Color depth" />
-                <TextBlock Text="Used when HEVC video is off or unavailable. 16-bit uses less bandwidth, but gradients may show banding." Classes="description" />
+                <TextBlock Text="Used without HEVC video. 16-bit uses less bandwidth but may show banding." Classes="description" />
               </StackPanel>
-              <ComboBox x:Name="DepthBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="190">
+              <ComboBox x:Name="DepthBox" Grid.Column="1" AutomationProperties.Name="Color depth" VerticalAlignment="Center" MinWidth="190">
                 <ComboBoxItem Content="Full color (32-bit)" />
                 <ComboBoxItem Content="16-bit color" />
               </ComboBox>
@@ -319,9 +319,9 @@
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="Screen pictures" />
-                <TextBlock Text="Shows each Mac's screen from its last session on its card. The pictures stay on this PC; turning this off deletes them." Classes="description" />
+                <TextBlock Text="Shows each Mac's last screen on its card. Stored on this PC; turning this off deletes them." Classes="description" />
               </StackPanel>
-              <ToggleSwitch x:Name="PicturesSwitch" Grid.Column="1" VerticalAlignment="Center" OnContent="" OffContent="" />
+              <ToggleSwitch x:Name="PicturesSwitch" Grid.Column="1" AutomationProperties.Name="Screen pictures" VerticalAlignment="Center" OnContent="" OffContent="" />
             </Grid>
           </Border>
 
@@ -367,17 +367,17 @@
                        Text="On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The (i) button next to it shows the Mac's address." />
             <StackPanel>
               <TextBlock Text="Address" Classes="label" />
-              <TextBox x:Name="AddressBox" PlaceholderText="mac-mini.local, 192.168.1.20, or a Tailscale name"
+              <TextBox x:Name="AddressBox" AutomationProperties.Name="Address" PlaceholderText="mac-mini.local, 192.168.1.20, or a Tailscale name"
                        TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
             </StackPanel>
             <StackPanel>
               <TextBlock Text="Mac username" Classes="label" />
-              <TextBox x:Name="UserBox" PlaceholderText="Mac login name" TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
-              <TextBlock Text="Your Mac login name, not your Apple Account." Classes="description" Margin="0,4,0,0" />
+              <TextBox x:Name="UserBox" AutomationProperties.Name="Mac username" TextChanged="OnLoginChanged" KeyDown="OnFieldKeyDown" />
+              <TextBlock Text="macOS login name, not your Apple Account." Classes="description" Margin="0,4,0,0" />
             </StackPanel>
             <StackPanel>
               <TextBlock Text="Password" Classes="label" />
-              <TextBox x:Name="PasswordBox" PasswordChar="•" KeyDown="OnFieldKeyDown" />
+              <TextBox x:Name="PasswordBox" AutomationProperties.Name="Password" PasswordChar="•" KeyDown="OnFieldKeyDown" />
             </StackPanel>
             <CheckBox x:Name="RememberBox" Content="Remember password" IsChecked="True" />
             <Grid x:Name="DialogBusy" ColumnDefinitions="Auto,*" ColumnSpacing="12" IsVisible="False">

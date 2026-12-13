@@ -48,10 +48,10 @@ In the launcher, **All Macs** lists each Mac once, with a green dot when it's on
 | Control | Behavior |
 |---|---|
 | `Ctrl+Alt+Shift+F` | Toggle full screen (hover at top center to show or pin the bar) |
-| `Ctrl+Alt+Shift+M` | Session menu (scaling, clipboard sync, modifier keys) |
+| `Ctrl+Alt+Shift+M` | Session menu, including scaling, clipboard sync and modifier keys |
 | `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
 | `Ctrl+Alt+Shift+P` | Move the pointer across all Mac displays, not only the one in the window (several displays, HEVC video; the Windows pointer stays at the window's center). Press again, release the keyboard, or switch windows to get the Windows pointer back |
-| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling); the old picture morphs into the new one. Needs High-Performance mode: when the Mac refuses it, the item is greyed out and the picture keeps the Mac's own shape. Not available with **Mac's main display** |
+| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Needs High-Performance mode, greyed out when the Mac refuses it; not available with **Mac's main display** |
 | **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
@@ -59,7 +59,13 @@ Launcher **Settings** (apply to new connections): **Mac display** (`Match window
 
 ## Linux (preview)
 
-`src/OrchardScreen.Linux` is a Linux app for x64 and arm64 with the same launcher, including **Nearby**. Its viewer's toolbar hides in full screen; `Ctrl+Alt+Shift+F` exits. It shows HEVC 4:4:4 video (software decode) with Mac audio through PulseAudio or PipeWire, and falls back to standard screen updates. Text and image clipboard sync, drag-and-drop file copy and **Match window** resizing (with the same transition and the same note when the Mac refuses High-Performance mode) work as on Windows, except that a Mac image needs a PNG version, which screenshots and most apps provide. Keys type the characters of the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet. Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
+An x64 and arm64 app with the same launcher and settings, except connection metrics. HEVC 4:4:4 video is decoded in software, Mac audio plays through PulseAudio or PipeWire, and clipboard sync, drag-and-drop file copy and **Match window** work as on Windows. Differences:
+
+- The viewer's toolbar hides in full screen: `Ctrl+Alt+Shift+F` exits and `Ctrl+Alt+Shift+M` opens the menu.
+- The picture always fits the window; **Actual size** and `Ctrl+Alt+Shift+P` are Windows-only.
+- A Mac image needs a PNG version, which screenshots and most apps provide.
+- Keys type the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet.
+- Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
 
 ## Development
 

@@ -82,7 +82,7 @@ public sealed partial class LauncherWindow : Window
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         VideoSwitch.IsChecked = settings.Video && VideoAvailable;
         VideoSwitch.IsEnabled = VideoAvailable;
-        if (!VideoAvailable) VideoDescription.Text = "Needs the FFmpeg libraries that come with OrchardScreen; they weren't found next to the app.";
+        if (!VideoAvailable) VideoDescription.Text = "The FFmpeg libraries bundled with OrchardScreen weren't found next to the app.";
         PicturesSwitch.IsChecked = picturesOn = settings.SaveScreenPictures;
         ShowLayout(settings.Layout);
         PasswordBox.TextChanged += (_, _) => OnFormEdited();
@@ -516,7 +516,7 @@ public sealed partial class LauncherWindow : Window
                     string name = accepted.DesktopName.Trim();
                     host = host with { Name = name.Length > 0 ? name : null };
                     HostStore.Remember(host);
-                    _ = SavePasswordAsync(host, submitted.RememberPassword ? password : null, submitted.ReplacedHost);
+                    SavePassword(host, submitted.RememberPassword ? password : null, submitted.ReplacedHost);
                     if (submitted.ReplacedHost is { } previous)
                     {
                         HostStore.Forget(previous);
@@ -562,13 +562,13 @@ public sealed partial class LauncherWindow : Window
         PasswordBox.SelectAll();
     }
 
-    // In the background, in order: the keyring may ask to be unlocked. If it doesn't save, the Recent card asks for
-    // the password next time.
-    private static async Task SavePasswordAsync(SavedHost host, string? password, SavedHost? replaced)
+    // In the background: the keyring may ask to be unlocked. Both changes are queued now, so they run in this order
+    // before any later one and quitting waits for both. If it doesn't save, the Recent card asks for the password
+    // next time.
+    private static void SavePassword(SavedHost host, string? password, SavedHost? replaced)
     {
-        if (password is not null) await CredentialStore.WriteAsync(host, password);
-        else await CredentialStore.DeleteAsync(host);
-        if (replaced is not null && replaced.Key != host.Key) await CredentialStore.DeleteAsync(replaced);
+        _ = password is not null ? CredentialStore.WriteAsync(host, password) : CredentialStore.DeleteAsync(host);
+        if (replaced is not null && replaced.Key != host.Key) _ = CredentialStore.DeleteAsync(replaced);
     }
 
     private void ShowDialogError(string message)

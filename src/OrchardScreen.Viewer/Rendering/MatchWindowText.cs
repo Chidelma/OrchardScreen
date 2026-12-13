@@ -9,7 +9,7 @@ internal static class MatchWindowText
     internal const string Label = "Match window";
     internal const string RefusedLabel = "Match window (needs High-Performance mode)";
     internal const string RefusedNotice =
-        "This Mac didn't allow High-Performance mode, so Match window can't change its screen size. The picture keeps the Mac's own shape.";
+        "Match window is unavailable: this Mac didn't allow High-Performance mode, so it keeps its own resolution.";
 
     internal static bool Refused(MediaSession media) => media is { State: MediaState.Unavailable, EndReason: MediaEndReason.NoPorts };
 }

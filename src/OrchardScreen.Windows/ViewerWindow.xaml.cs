@@ -52,6 +52,8 @@ public sealed partial class ViewerWindow : Window
     private const string PointerNotice = "The pointer moves across all Mac displays. Press Ctrl+Alt+Shift+P to release it.";
 
     internal SavedHost Host => host;
+    /// <summary>Closed, though the session may still be cleaning up.</summary>
+    internal bool IsClosed => closed;
 
     internal ViewerWindow(RfbSession session, SavedHost host, Settings settings, DesktopSize desktop, ViewerPlacement? placement)
     {
@@ -354,6 +356,7 @@ public sealed partial class ViewerWindow : Window
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
+            resizeTimer.Stop();
             transferTimer.Stop();
             StopPictures();
             try { await clipboard.SettleAsync(); }
@@ -364,6 +367,8 @@ public sealed partial class ViewerWindow : Window
 
     private void ShowEnded(string detail, bool signIn)
     {
+        // The session can still end while the closed window cleans up, and its AppWindow is gone.
+        if (closed) return;
         _ = connection.EndSession();
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();

@@ -42,13 +42,13 @@ internal static class TransferText
                 string reason = Reason(failed.Result);
                 return items.Count == 1 ? $"Couldn't copy “{failed.Name}” to the Mac{reason}."
                     : $"Copied {copied} of {items.Count} items. Couldn't copy “{failed.Name}”{reason}.";
-            case FileTransferOutcome.Cancelled: return "Copying to the Mac was cancelled.";
+            case FileTransferOutcome.Cancelled: return "File copy cancelled.";
             case FileTransferOutcome.NotAccepted: return "Nothing on the Mac accepted the files. Drop them on a Finder window or the desktop.";
             default: return null; // The ended overlay already explains a disconnect.
         }
     }
 
-    public const string Refused = "This Mac doesn't accept files copied from another computer.";
+    public const string Refused = "This Mac doesn't accept dropped files.";
 
     private static string Reason(UploadResult result) => result.Status switch
     {

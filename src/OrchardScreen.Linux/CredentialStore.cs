@@ -14,31 +14,38 @@ public static class CredentialStore
     /// <summary>False when <c>secret-tool</c> isn't installed (Debian and Ubuntu: libsecret-tools).</summary>
     public static bool IsAvailable { get; } = Find() is not null;
 
-    // Keyring calls run one at a time in the order made: a Forget made while a save still waits for the keyring
-    // to unlock must come after that save.
+    // Saves and deletes run one at a time in the order made: a Forget made while a save still waits for the keyring
+    // to unlock must come after that save. A read waits for the changes made before it, but nothing waits for a
+    // read, which may wait a minute for an unlock nobody answers.
     private static readonly Lock order = new();
-    private static Task last = Task.CompletedTask;
+    private static Task changes = Task.CompletedTask;
+
+    /// <summary>The saves and deletes not yet done. Quitting waits for them, so a Forget isn't lost.</summary>
+    public static Task Changes
+    {
+        get { lock (order) return changes; }
+    }
 
     private static string[] Attributes(SavedHost host) => ["application", "orchardscreen", "login", host.Key];
 
     public static async Task<string?> ReadAsync(SavedHost host)
     {
-        var (code, output) = await RunAsync(["lookup", .. Attributes(host)], input: null);
+        await Task.WhenAny(Changes);
+        var (code, output) = await RunNowAsync(["lookup", .. Attributes(host)], input: null);
         return code == 0 && output.Length > 0 ? output : null;
     }
 
     public static async Task<bool> WriteAsync(SavedHost host, string password) =>
-        (await RunAsync(["store", $"--label=OrchardScreen: {host.Login}", .. Attributes(host)], password)).Code == 0;
+        (await ChangeAsync(["store", $"--label=OrchardScreen: {host.Login}", .. Attributes(host)], password)).Code == 0;
 
-    public static Task DeleteAsync(SavedHost host) => RunAsync(["clear", .. Attributes(host)], input: null);
+    public static Task DeleteAsync(SavedHost host) => ChangeAsync(["clear", .. Attributes(host)], input: null);
 
-    private static Task<(int Code, string Output)> RunAsync(string[] arguments, string? input)
+    private static Task<(int Code, string Output)> ChangeAsync(string[] arguments, string? input)
     {
         lock (order)
         {
-            var previous = last;
-            var next = AfterAsync(previous, arguments, input);
-            last = next;
+            var next = AfterAsync(changes, arguments, input);
+            changes = next;
             return next;
         }
     }

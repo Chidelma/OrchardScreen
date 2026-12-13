@@ -42,7 +42,7 @@ public class TransferTextTests
         Assert.Equal("Copied 1 of 2 items. Couldn't copy “b” (Mac error -36).",
             TransferText.Describe(new("a", FileTransferOutcome.PartialFailure,
                 [Item("a", UploadStatus.Success), Item("b", UploadStatus.MacError, error: -36)])));
-        Assert.Equal("Copying to the Mac was cancelled.", TransferText.Describe(new("a", FileTransferOutcome.Cancelled, [])));
+        Assert.Equal("File copy cancelled.", TransferText.Describe(new("a", FileTransferOutcome.Cancelled, [])));
         Assert.Null(TransferText.Describe(new("a", FileTransferOutcome.Disconnected, [])));
     }
 }

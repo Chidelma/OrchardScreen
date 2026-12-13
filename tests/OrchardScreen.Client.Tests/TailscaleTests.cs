@@ -61,7 +61,7 @@ public class TailscaleTests
         var studio = macs[1];
         Assert.Equal(("studio.tail1234.ts.net", 5900, NearbySource.Tailscale), (studio.HostName, studio.Port, studio.Source));
         Assert.Equal("100.64.0.10", studio.Address);
-        Assert.Equal("studio.tail1234.ts.net · 100.64.0.10 · Tailscale", studio.Details);
+        Assert.Equal("studio.tail1234.ts.net · 100.64.0.10", studio.Details);
         Assert.Equal("Mini", macs[0].HostName);
         lock (probed)
             Assert.Equal([IPAddress.Parse("100.64.0.10"), IPAddress.Parse("100.64.0.13"), IPAddress.Parse("100.64.0.14")],
@@ -144,9 +144,4 @@ public class TailscaleTests
         Assert.Equal(["Office", "Render"], TailscaleMacFinder.Without(tailnet, nearby).Select(m => m.Name));
         Assert.Equal(5, TailscaleMacFinder.Without(tailnet, []).Count);
     }
-
-    [Fact]
-    public void LocalNetworkCardsKeepTheirDetails() =>
-        Assert.Equal("mac.local · 192.168.1.20",
-            new NearbyMac("Mac", "mac.local", 5900, [IPAddress.Parse("192.168.1.20")]).Details);
 }

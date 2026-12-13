@@ -38,10 +38,11 @@ public partial class App : Application
         launcher.Activate();
     }
 
-    /// <summary>Brings an open window for this Mac and account to the front.</summary>
+    /// <summary>Brings an open window for this Mac and account to the front. One that's closing, e.g. right after
+    /// Disconnect, stays in <see cref="viewers"/> until it has cleaned up, but doesn't count.</summary>
     public bool ActivateViewer(SavedHost host)
     {
-        var viewer = viewers.Find(v => v.Host.Key == host.Key);
+        var viewer = viewers.Find(v => v.Host.Key == host.Key && !v.IsClosed);
         if (viewer == null) return false;
         viewer.Activate();
         launcher?.Hide();
@@ -73,8 +74,10 @@ public partial class App : Application
         else if (viewers.Count == 0 && launcher is null) Quit();
     }
 
-    private void Quit()
+    private async void Quit()
     {
+        // A Forget or a password save may still wait for the keyring; each gives up after a minute.
+        await CredentialStore.Changes;
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.Shutdown();
     }
 }

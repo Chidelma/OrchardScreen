@@ -21,7 +21,10 @@ namespace OrchardScreen.Windows;
 public sealed partial class LauncherWindow : Window
 {
     private readonly ViewerConnection connection = new();
-    private bool savedPasswordShown, filling, dialogOpen, dialogConnecting, picturesOn;
+    private bool savedPasswordShown, dialogOpen, dialogConnecting, picturesOn;
+    // What the launcher itself last put in the address and user fields. WinUI raises TextChanged after the change,
+    // so a field that still holds this value wasn't edited by the user.
+    private (string Address, string User) filled = ("", "");
     private MacCard? menuCard;
     private LauncherForm form;
     private LauncherPage page = LauncherPage.All;
@@ -321,10 +324,7 @@ public sealed partial class LauncherWindow : Window
 
     private void Fill(SavedHost host, bool editing = false)
     {
-        filling = true;
-        AddressBox.Text = host.Address;
-        UserBox.Text = host.User;
-        filling = false;
+        SetLogin(host.Address, host.User);
         string? stored = CredentialStore.Read(host);
         PasswordBox.Password = stored ?? "";
         savedPasswordShown = stored != null;
@@ -334,19 +334,27 @@ public sealed partial class LauncherWindow : Window
 
     private void ClearForm()
     {
-        filling = true;
-        AddressBox.Text = UserBox.Text = "";
-        filling = false;
+        SetLogin("", "");
         PasswordBox.Password = "";
         savedPasswordShown = false;
         RememberBox.IsChecked = true;
         form = default;
     }
 
-    // A saved password belongs to one account on one Mac; don't send it anywhere else.
-    private void OnLoginChanged(object sender, TextChangedEventArgs e)
+    private void SetLogin(string address, string user)
     {
-        if (filling || !savedPasswordShown) return;
+        filled = (address, user);
+        AddressBox.Text = address;
+        UserBox.Text = user;
+    }
+
+    private void OnLoginChanged(object sender, TextChangedEventArgs e) => DropSavedPasswordIfEdited();
+
+    // A saved password belongs to one account on one Mac; don't send it anywhere else. Connect checks too, since
+    // TextChanged may come after an Enter typed right after an edit.
+    private void DropSavedPasswordIfEdited()
+    {
+        if ((AddressBox.Text, UserBox.Text) == filled || !savedPasswordShown) return;
         PasswordBox.Password = "";
         savedPasswordShown = false;
     }
@@ -391,10 +399,7 @@ public sealed partial class LauncherWindow : Window
         }
         if (card.Mac is not { } mac) return;
         ClearForm();
-        filling = true;
-        AddressBox.Text = mac.Address;
-        UserBox.Text = card.PrefillUser ?? "";
-        filling = false;
+        SetLogin(mac.Address, card.PrefillUser ?? "");
         form = new(null, false, mac.Name);
         ShowDialog(card.PrefillUser is null ? UserBox : PasswordBox);
     }
@@ -489,6 +494,7 @@ public sealed partial class LauncherWindow : Window
         args.Cancel = true;
         if (connection.IsConnecting || connection.Stopping.IsCancellationRequested) return;
         HideDialogError();
+        DropSavedPasswordIfEdited();
         if (!HostStore.TryParseAddress(AddressBox.Text, out string address, out int port))
         {
             ShowDialogError(AddressBox.Text.Trim().Length == 0 ? "Enter your Mac's address, such as mac-mini.local or 192.168.1.20."

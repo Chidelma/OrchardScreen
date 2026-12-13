@@ -8,7 +8,7 @@ namespace OrchardScreen.Viewer.Hosts;
 /// <summary>A Mac the user has connected to. Each app keeps passwords in its platform credential store.</summary>
 public sealed record SavedHost(string Host, int Port, string User, DateTimeOffset LastConnected, string? Name = null)
 {
-    [JsonIgnore] public string Address => Port == 5900 ? Host : $"{Host}:{Port}";
+    [JsonIgnore] public string Address => Port == 5900 ? Host : Host.Contains(':') ? $"[{Host}]:{Port}" : $"{Host}:{Port}";
     [JsonIgnore] public string DisplayName => string.IsNullOrEmpty(Name) ? Address : Name;
     [JsonIgnore] public string Login => $"{User}@{Address}";
     [JsonIgnore] public string Key => $"{User}@{Host}:{Port}";

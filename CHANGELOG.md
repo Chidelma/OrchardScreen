@@ -5,6 +5,12 @@
 - **New launcher**: A resizable window with **All Macs**, **Recent**, **Nearby** and **On Tailscale**, search, and a gallery or list layout. **All Macs** lists each Mac once, with a green dot when it's on the network now. Signing in moved to a dialog that stays open while it connects, so a wrong password or address can be fixed in place.
 - **Screen pictures**: A saved Mac's card shows its screen from your last session. While you're connected, a picture is saved every 30 seconds in the `pictures` folder next to the settings; turning off **Screen pictures** in Settings deletes them all, and **Forget** deletes that Mac's.
 - **Viewer toolbar**: The common controls are now buttons in the Windows title bar, and the full-screen bar can be pinned. The Linux viewer gets a toolbar, hidden in full screen.
+- **Fixes**:
+  - A login saved with an IPv6 address and a port other than 5900 kept its port when reopened or edited; before, it was turned into a different address on port 5900.
+  - Windows: **Edit** sometimes cleared the saved password it had just filled in.
+  - Connecting to a Mac right after disconnecting from it brought back the closing window instead of connecting, and could quit the app when that window finished closing.
+  - Linux: **Forget** right before quitting now still deletes the saved password from the keyring.
+  - Linux: the disconnected viewer's button says **Sign in…**, since it opens the sign-in dialog; it said **Reconnect**. Dialogs put the main button on the right.
 
 ## [0.3.0] - 2026-12-11
 

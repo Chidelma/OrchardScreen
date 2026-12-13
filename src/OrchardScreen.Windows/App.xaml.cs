@@ -28,10 +28,11 @@ public partial class App : Application
         launcher.Activate();
     }
 
-    /// <summary>Brings an open window for this Mac and account to the front.</summary>
+    /// <summary>Brings an open window for this Mac and account to the front. One that's closing, e.g. right after
+    /// Disconnect, stays in <see cref="viewers"/> until it has cleaned up, but doesn't count.</summary>
     public bool ActivateViewer(SavedHost host)
     {
-        var viewer = viewers.Find(v => v.Host.Key == host.Key);
+        var viewer = viewers.Find(v => v.Host.Key == host.Key && !v.IsClosed);
         if (viewer == null) return false;
         viewer.Activate();
         launcher?.AppWindow.Hide();

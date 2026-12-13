@@ -9,6 +9,19 @@ public class HostStoreTests
     private static readonly NearbyMac Card = new("Mac B", "mac-b.local", 5900, [IPAddress.Parse("192.168.1.20")]);
     private static readonly SavedHost OldAddress = new("192.168.1.20", 5900, "alice", DateTimeOffset.UnixEpoch, "Mac A");
 
+    // The launcher refills its address field from Address, so parsing it again must give the same host and port.
+    [Theory]
+    [InlineData("2001:db8::1", 5901)]
+    [InlineData("2001:db8::1", 5900)]
+    [InlineData("mac-mini.local", 5901)]
+    [InlineData("192.168.1.20", 5900)]
+    public void AddressParsesBackToTheSavedHost(string host, int port)
+    {
+        var saved = new SavedHost(host, port, "alice", DateTimeOffset.UnixEpoch);
+        Assert.True(HostStore.TryParseAddress(saved.Address, out string parsedHost, out int parsedPort));
+        Assert.Equal((host, port), (parsedHost, parsedPort));
+    }
+
     [Fact]
     public void ReassignedAddressCannotOpenASavedLogin()
     {

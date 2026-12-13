@@ -3,7 +3,8 @@ using Avalonia.Layout;
 
 namespace OrchardScreen.Linux;
 
-/// <summary>A small modal question with a primary action and Cancel, which is the default.</summary>
+/// <summary>A small modal question with Cancel, which is the default, and a primary action on the right as in the
+/// sign-in dialog.</summary>
 internal static class ConfirmDialog
 {
     public static Task<bool> Show(Window owner, string title, string message, string action)
@@ -33,7 +34,7 @@ internal static class ConfirmDialog
                     Orientation = Orientation.Horizontal,
                     HorizontalAlignment = HorizontalAlignment.Right,
                     Spacing = 8,
-                    Children = { confirm, cancel },
+                    Children = { cancel, confirm },
                 },
             },
         };

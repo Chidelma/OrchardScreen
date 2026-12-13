@@ -42,6 +42,8 @@ public sealed partial class ViewerWindow : Window
     private bool placingWindow;
 
     public SavedHost Host { get; }
+    /// <summary>Closing, though the session may still be cleaning up.</summary>
+    public bool IsClosed => closed;
 
     // For the XAML loader only.
     public ViewerWindow() : this(null!, new SavedHost("", 5900, "", default), new Settings(), null) { }
@@ -147,7 +149,7 @@ public sealed partial class ViewerWindow : Window
             }
             catch (Exception error)
             {
-                if (!token.IsCancellationRequested) Dispatch(() => ShowEnded(Errors.DescribeEnded(error, Host), signIn: false));
+                if (!token.IsCancellationRequested) Dispatch(() => ShowEnded(Errors.DescribeEnded(error, Host)));
             }
         });
     }
@@ -269,7 +271,7 @@ public sealed partial class ViewerWindow : Window
         catch (Exception error)
         {
             if (displaySession == session && !connection.Stopping.IsCancellationRequested)
-                ShowEnded(Errors.DescribeEnded(error, Host), signIn: false);
+                ShowEnded(Errors.DescribeEnded(error, Host));
         }
     }
 
@@ -315,13 +317,11 @@ public sealed partial class ViewerWindow : Window
         Notice.IsVisible = false;
     }
 
-    private void ShowEnded(string message, bool signIn)
+    private void ShowEnded(string message)
     {
         if (closed) return;
         _ = connection.EndSession();
         EndedText.Text = message;
-        SignInButton.IsVisible = true;
-        SignInButton.Content = signIn ? "Sign in again" : "Reconnect";
         Ended.IsVisible = true;
         SignInButton.Focus();
     }

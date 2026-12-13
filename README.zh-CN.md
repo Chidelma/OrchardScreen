@@ -50,18 +50,24 @@
 | 操作 / 选项 | 说明 |
 |---|---|
 | `Ctrl+Alt+Shift+F` | 切换全屏（全屏时鼠标移至顶部中央呼出或固定悬浮条） |
-| `Ctrl+Alt+Shift+M` | 打开会话菜单（缩放、剪贴板同步、修饰键映射） |
+| `Ctrl+Alt+Shift+M` | 打开会话菜单，包括缩放、剪贴板同步和修饰键映射 |
 | `Ctrl+Alt+Shift+G` | 释放或恢复键盘捕获，以便使用 `Alt+Tab` 等本地快捷键 |
 | `Ctrl+Alt+Shift+P` | 让鼠标在 Mac 的所有显示器间移动，不限于窗口里那块（Mac 有多块显示器且使用 HEVC 视频时；期间 Windows 鼠标停在窗口中央）。再按一次、释放键盘或切换窗口即恢复 Windows 鼠标 |
-| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina），旧画面会平滑过渡到新画面。需要高性能模式：Mac 拒绝高性能模式时该项变灰，画面保持 Mac 自身的比例。选 **Mac's main display** 时不可用 |
-| **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示 |
+| **Match window** | 随窗口大小动态调整 Mac 虚拟屏（Windows 缩放 ≥150% 时自动给 2× Retina）。需要高性能模式，Mac 拒绝时该项变灰；选 **Mac's main display** 时不可用 |
+| **Fit / Actual size** | 适应窗口缩放（默认）或按 1:1 物理像素显示（带滚动条） |
 | **Modifier keys** | 默认按物理位置映射（`Alt → Command, Win → Option`），可切换为按键帽映射 |
 
 启动器 **Settings**（对后续新连接生效）：**Mac display**（`Match window`、1080p、1080p Retina 2×、4K；或选 `Mac's main display`，不新建虚拟屏，直接显示 Mac 现有的主屏，适合 Mac 的显示器由其他软件管理的情况）、**HEVC video**（默认开）、**Color depth**（RFB 模式 32 位 / 16 位色）、**Save connection metrics**（默认关；打开后把每秒的计时数据写到 `%LOCALAPPDATA%\OrchardScreen\metrics\`，供提交问题时使用，**Copy last session summary** 可复制最近一次连接的文本摘要）。**Screen pictures**（默认开）立即生效：连接期间每 30 秒保存一张 Mac 屏幕的小图，最大 640 × 400，用于该 Mac 的卡片；关闭后会删除所有图片。系统音频输出至 Windows 默认播放设备。
 
 ## Linux（预览版）
 
-Linux x64 和 arm64 客户端使用与 Windows 相同的启动器，支持 **Nearby**。查看器工具栏在全屏时隐藏，按 `Ctrl+Alt+Shift+F` 退出全屏。HEVC 4:4:4 视频使用软件解码，Mac 音频通过 PulseAudio 或 PipeWire 播放，也支持标准屏幕更新。双向文字与图片剪贴板、拖放文件到 Mac、**Match window** 调整分辨率及其过渡动画与 Windows 一致；只是 Mac 上的图片需要带 PNG 格式，截图和大多数应用都会提供。按键输入 X 键盘布局基本层和 Shift 层的字符；死键按美式布局输入，暂不支持 AltGr 字符。要记住密码，可安装 `secret-tool`（Debian 和 Ubuntu 的包名为 `libsecret-tools`）。
+x64 和 arm64 客户端，启动器和设置与 Windows 相同（没有连接指标）。HEVC 4:4:4 视频使用软件解码，Mac 音频通过 PulseAudio 或 PipeWire 播放，剪贴板同步、拖放文件复制和 **Match window** 与 Windows 一致。差异如下：
+
+- 查看器工具栏在全屏时隐藏：按 `Ctrl+Alt+Shift+F` 退出全屏，按 `Ctrl+Alt+Shift+M` 打开菜单。
+- 画面始终适应窗口；**Actual size** 和 `Ctrl+Alt+Shift+P` 仅限 Windows。
+- Mac 上的图片需要带 PNG 格式，截图和大多数应用都会提供。
+- 按键输入 X 键盘布局基本层和 Shift 层的字符；死键按美式布局输入，暂不支持 AltGr 字符。
+- 要记住密码，可安装 `secret-tool`（Debian 和 Ubuntu 的包名为 `libsecret-tools`）。
 
 ## 开发与构建
 

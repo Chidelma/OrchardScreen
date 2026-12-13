@@ -210,7 +210,7 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="Mac display" />
-                  <TextBlock Text="Add a virtual display, or show the Mac's existing main display at its own resolution." Style="{StaticResource Description}" />
+                  <TextBlock Text="A virtual display, or the Mac's main display at its own resolution." Style="{StaticResource Description}" />
                 </StackPanel>
                 <ComboBox x:Name="ResolutionBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
                           AutomationProperties.Name="Mac display">
@@ -227,7 +227,7 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="HEVC video" />
-                  <TextBlock Text="Smoother motion. Falls back to standard screen updates when the Mac doesn't send video."
+                  <TextBlock Text="Smoother motion, and Mac audio. Falls back to standard screen updates when unavailable."
                              Style="{StaticResource Description}" />
                 </StackPanel>
                 <ToggleSwitch x:Name="VideoSwitch" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="HEVC video" />
@@ -237,7 +237,7 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="Color depth" />
-                  <TextBlock Text="Used when HEVC video is off or unavailable. 16-bit uses less bandwidth, but gradients may show banding."
+                  <TextBlock Text="Used without HEVC video. 16-bit uses less bandwidth but may show banding."
                              Style="{StaticResource Description}" />
                 </StackPanel>
                 <ComboBox x:Name="DepthBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170"
@@ -253,7 +253,7 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="Screen pictures" />
-                  <TextBlock Text="Shows each Mac's screen from its last session on its card. The pictures stay on this PC; turning this off deletes them."
+                  <TextBlock Text="Shows each Mac's last screen on its card. Stored on this PC; turning this off deletes them."
                              Style="{StaticResource Description}" />
                 </StackPanel>
                 <ToggleSwitch x:Name="PicturesSwitch" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="Screen pictures" />
@@ -265,7 +265,7 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center" Spacing="2">
                   <TextBlock Text="Save connection metrics" />
-                  <TextBlock Text="Records one sample per second on this PC for troubleshooting."
+                  <TextBlock Text="Records per-second stats on this PC for troubleshooting."
                              Style="{StaticResource Description}" />
                   <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
                     <HyperlinkButton Content="Open metrics folder" Padding="0" Click="OnOpenMetrics" />
@@ -322,8 +322,8 @@
                    Text="On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The ⓘ button next to it shows the Mac's address." />
         <TextBox x:Name="AddressBox" Header="Address" PlaceholderText="mac-mini.local, 192.168.1.20, or a Tailscale name"
                  TextChanged="OnLoginChanged" />
-        <TextBox x:Name="UserBox" Header="Mac username" PlaceholderText="Mac login name"
-                 Description="Your Mac login name, not your Apple Account." TextChanged="OnLoginChanged" />
+        <TextBox x:Name="UserBox" Header="Mac username"
+                 Description="macOS login name, not your Apple Account." TextChanged="OnLoginChanged" />
         <PasswordBox x:Name="PasswordBox" Header="Password" />
         <CheckBox x:Name="RememberBox" Content="Remember password" IsChecked="True" />
         <Grid x:Name="DialogBusy" ColumnDefinitions="Auto,*" ColumnSpacing="12" Visibility="Collapsed">
