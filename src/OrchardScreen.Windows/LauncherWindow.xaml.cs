@@ -7,23 +7,36 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
 using OrchardScreen.Client.Discovery;
 using OrchardScreen.Viewer.Diagnostics;
 using OrchardScreen.Viewer.Sessions;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.System;
 
 namespace OrchardScreen.Windows;
 
-/// <summary>Saved Macs as one-click cards, a form for a new one, and a settings page for new connections.</summary>
+/// <summary>The Macs as cards or rows, a sign-in dialog, and a settings page for new connections.</summary>
 public sealed partial class LauncherWindow : Window
 {
     private readonly ViewerConnection connection = new();
-    private bool savedPasswordShown, filling, focusFirstRecent;
-    private SavedHost? menuHost;
+    private bool savedPasswordShown, filling, dialogOpen, dialogConnecting, picturesOn;
+    private MacCard? menuCard;
     private LauncherForm form;
+    private LauncherPage page = LauncherPage.All;
+    private List<SavedHost> saved = [];
+    private List<NearbyMac> nearby = [], tailnet = [];
+    // The cards shown, by Id. A card element carries only its Id: a managed object set as XAML data doesn't come back
+    // from DataContext under NativeAOT.
+    private readonly Dictionary<string, MacCard> cards = [];
+    private Control? dialogFocus;
+    private ContentDialog? confirm; // The Forget question; WinUI shows one ContentDialog at a time.
+    private NavigationViewItem? lastPage;
+    // The card to focus once it's laid out: the most recent Mac at launch, so Enter reconnects, or the focused card
+    // after the cards were rebuilt.
+    private string? focusCardId;
+    private bool focusFirstCard = true;
     private readonly DiscoverySession discovery = new();
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
@@ -34,13 +47,20 @@ public sealed partial class LauncherWindow : Window
         NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        // A fixed-size dialog: the page is laid out for this width, and the list scrolls when it grows.
-        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsResizable = presenter.IsMaximizable = false;
-        PlaceAtCentre(width: 520, height: 680);
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            double scale = NativeWindow.Scale(this);
+            presenter.PreferredMinimumWidth = (int)(520 * scale);
+            presenter.PreferredMinimumHeight = (int)(440 * scale);
+        }
+        PlaceAtCentre(width: 1000, height: 680);
+        SizeChanged += (_, e) => FitWidth(e.Size.Width);
         LoadSettings();
-        ShowRecent();
+        saved = HostStore.Load();
+        Nav.SelectedItem = AllItem;
         ShowStarPrompt();
-        Activated += FocusFirstStep;
+        Activated += FocusAddWithoutSavedMacs;
+        LoginDialog.Opened += (_, _) => dialogFocus?.Focus(FocusState.Programmatic);
         discovery.Changed += (macs, tailnet) => DispatcherQueue.TryEnqueue(() => ShowNearby(macs, tailnet));
         AppWindow.Changed += async (_, args) =>
         {
@@ -55,38 +75,59 @@ public sealed partial class LauncherWindow : Window
         };
     }
 
+    // Each round rebuilds the cards only when a Mac came, went or moved, so a card under the pointer isn't replaced.
+    private void ShowNearby(IReadOnlyList<NearbyMac> macs, IReadOnlyList<NearbyMac> peers)
+    {
+        if (MacCatalog.SameMacs(macs, nearby) && MacCatalog.SameMacs(peers, tailnet)) return;
+        (nearby, tailnet) = ([.. macs], [.. peers]);
+        ShowCards();
+    }
+
     // A concrete List lets CsWinRT generate the list's WinRT wrapper at build time. Under NativeAOT an interface such
-    // as IReadOnlyList<T> has none, and the first nearby Mac would end the app with CLASS_E_CLASSNOTAVAILABLE.
-    private void ShowNearby(IReadOnlyList<NearbyMac> macs, IReadOnlyList<NearbyMac> tailnet)
+    // as IReadOnlyList<T> has none, and the first card would end the app with CLASS_E_CLASSNOTAVAILABLE.
+    private void ShowCards()
     {
-        NearbyList.ItemsSource = new List<NearbyMac>(macs);
-        NearbySection.Visibility = macs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TailscaleList.ItemsSource = new List<NearbyMac>(tailnet);
-        TailscaleSection.Visibility = tailnet.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OnNearbyClick(object sender, RoutedEventArgs e)
-    {
-        if (connection.IsConnecting) return;
-        var mac = (NearbyMac)((FrameworkElement)sender).DataContext;
-        var login = HostStore.SelectDiscoveryLogin(Recent, mac);
-        if (login.Open is { } saved)
+        bool searching = SearchBox.Text.Trim().Length > 0;
+        List<MacGroup> groups = MacCatalog.Groups(page, saved, nearby, tailnet, SearchBox.Text, DateTimeOffset.Now,
+            host => picturesOn ? ScreenPictures.Find(host) : null);
+        if (Content.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is FrameworkElement { Tag: string id } &&
+            cards.ContainsKey(id)) focusCardId = id;
+        if (focusFirstCard)
         {
-            Open(saved);
-            return;
+            focusFirstCard = false;
+            focusCardId = groups.SelectMany(g => g.Cards).FirstOrDefault(c => c.Host is not null)?.Id;
+            if (focusCardId is null) AddButton.Focus(FocusState.Programmatic);
         }
-        ClearForm();
-        filling = true;
-        AddressBox.Text = mac.Address;
-        UserBox.Text = login.PrefillUser ?? "";
-        filling = false;
-        form = new(null, false, mac.Name);
-        UpdateFormHeader();
-        if (login.PrefillUser is not null) PasswordBox.Focus(FocusState.Programmatic);
-        else UserBox.Focus(FocusState.Programmatic);
+        cards.Clear();
+        foreach (var card in groups.SelectMany(g => g.Cards)) cards[card.Id] = card;
+        GroupList.ItemsSource = groups;
+        PageTitle.Text = MacCatalog.Title(page);
+        EmptyText.Text = MacCatalog.Empty(page, searching);
+        EmptyText.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowCount(NearbyBadge, nearby.Count);
+        ShowCount(TailscaleBadge, tailnet.Count);
     }
 
-    private List<SavedHost> Recent => RecentList.ItemsSource as List<SavedHost> ?? [];
+    private static void ShowCount(InfoBadge badge, int count)
+    {
+        badge.Value = count;
+        badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The card's picture, read fresh so a picture saved by the last session shows.</summary>
+    public static ImageSource? Picture(string? path) => path is null ? null
+        : new BitmapImage { CreateOptions = BitmapCreateOptions.IgnoreImageCache, UriSource = new Uri(path) };
+
+    public static Visibility Shown(string text) => string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+
+    // A narrow window keeps the Add a Mac icon and a shorter search box, so the page title still fits.
+    private void FitWidth(double width)
+    {
+        bool narrow = width < 760;
+        SearchBox.Width = narrow ? 160 : 220;
+        AddText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        ToolTipService.SetToolTip(AddButton, narrow ? "Add a Mac" : null);
+    }
 
     private void PlaceAtCentre(double width, double height)
     {
@@ -103,6 +144,8 @@ public sealed partial class LauncherWindow : Window
         VideoSwitch.IsOn = settings.Video;
         DepthBox.SelectedIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
         MetricsSwitch.IsOn = settings.SaveMetrics;
+        PicturesSwitch.IsOn = picturesOn = settings.SaveScreenPictures;
+        ShowLayout(settings.Layout);
         ResolutionBox.SelectionChanged += (_, _) =>
         {
             if (ResolutionBox.SelectedIndex >= 0) Save(s => s with { Resolution = Resolutions[ResolutionBox.SelectedIndex] });
@@ -113,9 +156,63 @@ public sealed partial class LauncherWindow : Window
             Depth = DepthBox.SelectedIndex == 1 ? PixelDepth.Bits16 : PixelDepth.Bits32
         });
         MetricsSwitch.Toggled += (_, _) => Save(s => s with { SaveMetrics = MetricsSwitch.IsOn });
+        PicturesSwitch.Toggled += (_, _) => SavePictures(PicturesSwitch.IsOn);
+    }
+
+    private void SavePictures(bool on)
+    {
+        picturesOn = on;
+        Save(s => s with { SaveScreenPictures = on });
+        try { ScreenPictures.SetEnabled(on); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowError($"Couldn't delete the screen pictures. {error.Message}");
+        }
+        ShowCards();
     }
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));
+
+    private void OnLayout(object sender, RoutedEventArgs e)
+    {
+        var layout = ReferenceEquals(sender, ListButton) ? LauncherLayout.List : LauncherLayout.Gallery;
+        Save(s => s with { Layout = layout });
+        ShowLayout(layout);
+        ShowCards();
+    }
+
+    private void ShowLayout(LauncherLayout layout)
+    {
+        GalleryButton.IsChecked = layout == LauncherLayout.Gallery;
+        ListButton.IsChecked = layout == LauncherLayout.List;
+        GroupList.ItemTemplate = (DataTemplate)((Grid)Content).Resources[layout == LauncherLayout.List ? "ListGroup" : "GalleryGroup"];
+    }
+
+    private void OnSearch(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => ShowCards();
+
+    private void OnPaneToggle(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+
+    private void OnNavigate(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        bool settings = args.IsSettingsSelected, fromSettings = SettingsPage.Visibility == Visibility.Visible;
+        HomePage.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        SettingsPage.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        if (settings)
+        {
+            HideError();
+            return;
+        }
+        lastPage = (NavigationViewItem)args.SelectedItem;
+        page = Enum.Parse<LauncherPage>((string)lastPage.Tag);
+        focusFirstCard |= fromSettings;
+        ShowCards();
+    }
+
+    private void OnSettingsEscape(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        Nav.SelectedItem = lastPage ?? AllItem;
+    }
 
     // The launcher is created once per run, so each launch counts as one show.
     private void ShowStarPrompt()
@@ -183,85 +280,43 @@ public sealed partial class LauncherWindow : Window
         catch (COMException) { return false; }
     }
 
-    private void OnShowSettings(object sender, RoutedEventArgs e) => ShowSettings(true);
-    private void OnBack(TitleBar sender, object args) => ShowSettings(false);
-
-    private void OnBackKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    /// <summary>Back to the Macs, with the logins and pictures saved while the launcher was hidden.</summary>
+    public void ShowHome()
     {
-        args.Handled = true;
-        ShowSettings(false);
+        saved = HostStore.Load();
+        focusFirstCard = true;
+        if (SettingsPage.Visibility == Visibility.Visible) Nav.SelectedItem = lastPage ?? AllItem;
+        else ShowCards();
     }
 
-    private void ShowSettings(bool show)
+    // Focus waits for the window to show.
+    private void FocusAddWithoutSavedMacs(object sender, WindowActivatedEventArgs e)
     {
-        if (SettingsPage.Visibility == (show ? Visibility.Visible : Visibility.Collapsed)) return;
-        HomePage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        SettingsPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        SettingsButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        AppTitleBar.IsBackButtonVisible = show;
-        if (show)
-        {
-            HideError();
-            ResolutionBox.Focus(FocusState.Programmatic);
-        }
-        else FocusFirstStep();
+        Activated -= FocusAddWithoutSavedMacs;
+        if (!cards.Values.Any(c => c.Host is not null)) AddButton.Focus(FocusState.Programmatic);
     }
 
-    public void ShowHome() => ShowSettings(false);
-
-    private void FocusFirstStep(object sender, WindowActivatedEventArgs e)
+    private void OnCardLoaded(object sender, RoutedEventArgs e)
     {
-        Activated -= FocusFirstStep;
-        FocusFirstStep();
-    }
-
-    /// <summary>Enter reconnects to the most recent Mac; without one, typing starts in the form.</summary>
-    private void FocusFirstStep()
-    {
-        if (Recent.Count > 0)
-        {
-            // The cards may not exist yet on the first activation; the first one focuses itself once loaded.
-            if (FirstRecentCard() is { } card) card.Focus(FocusState.Programmatic);
-            else focusFirstRecent = true;
-            return;
-        }
-        Control target = AddressBox.Text.Length == 0 ? AddressBox
-            : UserBox.Text.Length == 0 ? UserBox
-            : PasswordBox.Password.Length == 0 ? PasswordBox : ConnectButton;
-        target.Focus(FocusState.Programmatic);
-    }
-
-    private Button? FirstRecentCard() =>
-        RecentList.ContainerFromIndex(0) is DependencyObject container && VisualTreeHelper.GetChildrenCount(container) > 0 &&
-        VisualTreeHelper.GetChild(container, 0) is Grid { Children: [Button card, ..] } ? card : null;
-
-    private void OnRecentLoaded(object sender, RoutedEventArgs e)
-    {
-        if (!focusFirstRecent || ((FrameworkElement)sender).DataContext is not SavedHost host || host != Recent.FirstOrDefault()) return;
-        focusFirstRecent = false;
+        if (focusCardId is null || (sender as FrameworkElement)?.Tag as string != focusCardId) return;
+        focusCardId = null;
         ((Control)sender).Focus(FocusState.Programmatic);
     }
 
-    /// <summary>Fills the form for a saved Mac, e.g. when its session asks the user to sign in again.</summary>
+    /// <summary>Opens the sign-in dialog for a saved Mac, e.g. when its session asks the user to sign in again.
+    /// A connection or dialog already in the launcher goes first; the launcher only comes to the front.</summary>
     public void Prefill(SavedHost host, bool focusPassword)
     {
-        ShowSettings(false);
+        ShowHome();
+        if (connection.IsConnecting || dialogOpen || confirm is not null) return;
         Fill(host);
         if (focusPassword)
         {
             PasswordBox.Password = "";
             savedPasswordShown = false;
-            PasswordBox.Focus(FocusState.Programmatic);
         }
-    }
-
-    private void ShowRecent()
-    {
-        var hosts = HostStore.Load();
-        RecentList.ItemsSource = hosts;
-        RecentSection.Visibility = hosts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Welcome.Visibility = hosts.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
-        UpdateFormHeader();
+        // The dialog needs the window shown, which happens after this call.
+        DispatcherQueue.TryEnqueue(() => ShowDialog(focusPassword ? PasswordBox : UserBox));
     }
 
     private void Fill(SavedHost host, bool editing = false)
@@ -270,12 +325,11 @@ public sealed partial class LauncherWindow : Window
         AddressBox.Text = host.Address;
         UserBox.Text = host.User;
         filling = false;
-        string? saved = CredentialStore.Read(host);
-        PasswordBox.Password = saved ?? "";
-        savedPasswordShown = saved != null;
-        RememberBox.IsChecked = saved != null;
+        string? stored = CredentialStore.Read(host);
+        PasswordBox.Password = stored ?? "";
+        savedPasswordShown = stored != null;
+        RememberBox.IsChecked = stored != null;
         form = new(host, editing);
-        UpdateFormHeader();
     }
 
     private void ClearForm()
@@ -287,21 +341,6 @@ public sealed partial class LauncherWindow : Window
         savedPasswordShown = false;
         RememberBox.IsChecked = true;
         form = default;
-        UpdateFormHeader();
-    }
-
-    private void OnClearForm(object sender, RoutedEventArgs e)
-    {
-        ClearForm();
-        AddressBox.Focus(FocusState.Programmatic);
-    }
-
-    // With no saved Macs the welcome text already introduces the form.
-    private void UpdateFormHeader()
-    {
-        FormHeader.Text = form.Header;
-        ClearFormButton.Visibility = form.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
-        FormHeaderRow.Visibility = form.IsEmpty && Recent.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // A saved password belongs to one account on one Mac; don't send it anywhere else.
@@ -312,71 +351,147 @@ public sealed partial class LauncherWindow : Window
         savedPasswordShown = false;
     }
 
-    private void OnRecentClick(object sender, RoutedEventArgs e)
+    private void OnAddMac(object sender, RoutedEventArgs e)
     {
         if (connection.IsConnecting) return;
-        var host = (SavedHost)((FrameworkElement)sender).DataContext;
-        Open(host);
+        ClearForm();
+        ShowDialog(AddressBox);
+    }
+
+    private async void ShowDialog(Control focus)
+    {
+        if (confirm is not null) return;
+        HideError();
+        LoginDialog.Title = form.Header;
+        DialogHint.Visibility = form.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        HideDialogError();
+        dialogFocus = focus;
+        if (dialogOpen)
+        {
+            focus.Focus(FocusState.Programmatic);
+            return;
+        }
+        dialogOpen = true;
+        try { await LoginDialog.ShowAsync(); }
+        finally { dialogOpen = false; }
+    }
+
+    private void OnCardClick(object sender, RoutedEventArgs e) => OpenCard(CardOf(sender));
+
+    private MacCard? CardOf(object? element) =>
+        (element as FrameworkElement)?.Tag is string id && cards.TryGetValue(id, out var card) ? card : null;
+
+    private void OpenCard(MacCard? card)
+    {
+        if (card is null || connection.IsConnecting) return;
+        if (card.Host is { } host)
+        {
+            Open(host);
+            return;
+        }
+        if (card.Mac is not { } mac) return;
+        ClearForm();
+        filling = true;
+        AddressBox.Text = mac.Address;
+        UserBox.Text = card.PrefillUser ?? "";
+        filling = false;
+        form = new(null, false, mac.Name);
+        ShowDialog(card.PrefillUser is null ? UserBox : PasswordBox);
     }
 
     private void Open(SavedHost host)
     {
         if (((App)Application.Current).ActivateViewer(host)) return;
         Fill(host);
-        if (PasswordBox.Password.Length > 0) OnConnect(this, new RoutedEventArgs());
-        else PasswordBox.Focus(FocusState.Programmatic);
+        if (PasswordBox.Password.Length == 0)
+        {
+            ShowDialog(PasswordBox);
+            return;
+        }
+        var now = host with { LastConnected = DateTimeOffset.Now };
+        _ = ConnectAsync(now, PasswordBox.Password, form.Submit(now, rememberPassword: true), fromDialog: false);
     }
 
-    private void OnRecentMore(object sender, RoutedEventArgs e)
+    private void OnCardMore(object sender, RoutedEventArgs e)
     {
         var button = (FrameworkElement)sender;
         ((FrameworkElement)button.Parent).ContextFlyout.ShowAt(button);
     }
 
-    // The menu opens from the card or its More button; both carry the card's Mac.
-    private void OnRecentMenuOpening(object sender, object e) =>
-        menuHost = (((FlyoutBase)sender).Target as FrameworkElement)?.DataContext as SavedHost;
+    // The menu opens from the card or its More button; both carry the card's Id.
+    private void OnCardMenuOpening(object sender, object e)
+    {
+        var menu = (MenuFlyout)sender;
+        menuCard = CardOf(menu.Target);
+        var savedLogin = menuCard?.Host is not null ? Visibility.Visible : Visibility.Collapsed;
+        menu.Items[1].Visibility = menu.Items[2].Visibility = savedLogin;
+    }
+
+    private void OnMenuConnect(object sender, RoutedEventArgs e)
+    {
+        if (menuCard is { } card) OpenCard(card);
+    }
 
     private void OnEdit(object sender, RoutedEventArgs e)
     {
-        if (menuHost is not { } host) return;
+        if (menuCard?.Host is not { } host || connection.IsConnecting) return;
         Fill(host, editing: true);
-        AddressBox.Focus(FocusState.Programmatic);
+        ShowDialog(AddressBox);
     }
 
     private async void OnForget(object sender, RoutedEventArgs e)
     {
-        if (menuHost is not { } host) return;
-        var confirm = new ContentDialog
+        if (menuCard?.Host is not { } host || connection.IsConnecting || dialogOpen || confirm is not null) return;
+        confirm = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             Title = $"Forget {host.DisplayName}?",
-            Content = $"This removes {host.Login} from Recent and deletes its saved password.",
+            Content = $"Removes {host.Login}, its saved password and its screen picture.",
             PrimaryButtonText = "Forget",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        try
+        {
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        }
+        finally { confirm = null; }
         HostStore.Forget(host);
         CredentialStore.Delete(host);
+        DeletePicture(host);
         if (form.Host?.Key == host.Key) ClearForm();
-        ShowRecent();
+        saved = HostStore.Load();
+        ShowCards();
     }
 
-    private void OnFieldKeyDown(object sender, KeyRoutedEventArgs e)
+    private void DeletePicture(SavedHost host)
     {
-        if (e.Key == VirtualKey.Enter) OnConnect(sender, new RoutedEventArgs());
+        try { ScreenPictures.Delete(host); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowError($"Couldn't delete the screen picture of {host.DisplayName}. {error.Message}");
+        }
     }
 
     private void OnCancel(object sender, RoutedEventArgs e) => connection.CancelConnect();
 
-    private async void OnConnect(object sender, RoutedEventArgs e)
+    private void OnDialogClosing(ContentDialog sender, ContentDialogClosingEventArgs args)
     {
+        if (!dialogConnecting) return;
+        // Cancel stops the connection and keeps what was typed, e.g. to fix a mistyped address.
+        args.Cancel = true;
+        connection.CancelConnect();
+    }
+
+    // The dialog stays open while it connects, so a wrong password can be retyped in place.
+    private void OnDialogConnect(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    {
+        args.Cancel = true;
         if (connection.IsConnecting || connection.Stopping.IsCancellationRequested) return;
-        HideError();
+        HideDialogError();
         if (!HostStore.TryParseAddress(AddressBox.Text, out string address, out int port))
         {
-            ShowError(AddressBox.Text.Trim().Length == 0 ? "Enter your Mac's address, such as mac-mini.local or 192.168.1.20."
+            ShowDialogError(AddressBox.Text.Trim().Length == 0 ? "Enter your Mac's address, such as mac-mini.local or 192.168.1.20."
                 : "Enter a valid address, such as mac-mini.local, 192.168.1.20, or mac-mini.local:5900.");
             AddressBox.Focus(FocusState.Programmatic);
             return;
@@ -384,17 +499,27 @@ public sealed partial class LauncherWindow : Window
         string user = UserBox.Text.Trim(), password = PasswordBox.Password;
         if (user.Length == 0 || password.Length == 0)
         {
-            ShowError(user.Length > 0 ? "Enter your password."
+            ShowDialogError(user.Length > 0 ? "Enter your password."
                 : password.Length > 0 ? "Enter your Mac username." : "Enter your Mac username and password.");
             (user.Length == 0 ? (Control)UserBox : PasswordBox).Focus(FocusState.Programmatic);
             return;
         }
 
         var host = new SavedHost(address, port, user, DateTimeOffset.Now);
-        if (((App)Application.Current).ActivateViewer(host)) return;
-        var submitted = form.Submit(host, RememberBox.IsChecked == true);
-        SetBusy(true, Recent.Find(h => h.Key == host.Key)?.DisplayName ?? host.Address);
-        Control next = ConnectButton;
+        if (((App)Application.Current).ActivateViewer(host))
+        {
+            LoginDialog.Hide();
+            return;
+        }
+        _ = ConnectAsync(host, password, form.Submit(host, RememberBox.IsChecked == true), fromDialog: true);
+    }
+
+    private async Task ConnectAsync(SavedHost host, string password, (bool RememberPassword, SavedHost? ReplacedHost) submitted,
+        bool fromDialog)
+    {
+        HideError();
+        SetBusy(true, fromDialog, saved.Find(h => h.Key == host.Key)?.DisplayName ?? host.Address);
+        Exception? failure = null;
         try
         {
             var settings = SettingsStore.Load();
@@ -414,30 +539,65 @@ public sealed partial class LauncherWindow : Window
                     {
                         HostStore.Forget(previous);
                         // Windows generic credential target names are case-insensitive.
-                        if (!StringComparer.OrdinalIgnoreCase.Equals(previous.Key, host.Key))
-                            CredentialStore.Delete(previous);
+                        if (!StringComparer.OrdinalIgnoreCase.Equals(previous.Key, host.Key)) CredentialStore.Delete(previous);
+                        if (previous.Key != host.Key) DeletePicture(previous);
                     }
-                    ShowRecent();
+                    saved = HostStore.Load();
+                    ShowCards();
                     ((App)Application.Current).OpenViewer(accepted, host, settings, desktop, placement);
+                    // Only once the viewer is open: if it can't start, the dialog shows why.
+                    if (fromDialog)
+                    {
+                        dialogConnecting = false;
+                        LoginDialog.Hide();
+                    }
                     Save(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now)));
                     // The hidden launcher keeps no typed password.
                     ClearForm();
                 });
         }
-        catch (Exception error)
+        catch (Exception error) { failure = error; }
+        if (connection.Stopping.IsCancellationRequested) return;
+        // The fields are enabled again before the error focuses the password.
+        SetBusy(false, fromDialog);
+        if (failure is not null) ShowFailure(failure, host);
+    }
+
+    // A wrong saved password opens the dialog, so it can be typed again. The error shows where the user is looking.
+    private void ShowFailure(Exception error, SavedHost host)
+    {
+        string message = Errors.Describe(error, host);
+        bool password = error is AuthenticationException;
+        if (!dialogOpen && !password)
         {
-            if (!connection.Stopping.IsCancellationRequested) ShowError(Errors.Describe(error, host));
-            if (error is AuthenticationException) next = PasswordBox;
+            ShowError(message);
+            return;
         }
-        finally
+        if (!dialogOpen)
         {
-            if (!connection.Stopping.IsCancellationRequested)
-            {
-                SetBusy(false);
-                next.Focus(FocusState.Programmatic);
-                if (next == PasswordBox) PasswordBox.SelectAll();
-            }
+            PasswordBox.Password = "";
+            savedPasswordShown = false;
+            ShowDialog(PasswordBox);
         }
+        ShowDialogError(message);
+        if (password)
+        {
+            PasswordBox.Focus(FocusState.Programmatic);
+            PasswordBox.SelectAll();
+        }
+    }
+
+    private void ShowDialogError(string message)
+    {
+        DialogError.Message = message;
+        DialogError.IsOpen = true;
+        DialogError.Visibility = Visibility.Visible;
+    }
+
+    private void HideDialogError()
+    {
+        DialogError.IsOpen = false;
+        DialogError.Visibility = Visibility.Collapsed;
     }
 
     private void ShowError(string message)
@@ -451,15 +611,23 @@ public sealed partial class LauncherWindow : Window
     private void HideError() => Error.IsOpen = false;
     private void OnErrorClosed(InfoBar sender, InfoBarClosedEventArgs args) => Error.Visibility = Visibility.Collapsed;
 
-    private void SetBusy(bool busy, string? name = null)
+    private void SetBusy(bool busy, bool fromDialog, string? name = null)
     {
-        Busy.IsActive = busy;
         if (busy) StarPrompt.IsOpen = false;
+        // No other Mac, Edit or Forget while one connects.
+        AddButton.IsEnabled = CardScroller.IsEnabled = !busy;
+        if (fromDialog)
+        {
+            dialogConnecting = busy;
+            DialogBusyText.Text = "Connecting…";
+            DialogBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled = !busy;
+            LoginDialog.IsPrimaryButtonEnabled = !busy;
+            return;
+        }
+        Busy.IsActive = busy;
         if (busy) ConnectingText.Text = $"Connecting to {name}…";
         Connecting.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        AddressBox.IsEnabled = UserBox.IsEnabled = PasswordBox.IsEnabled = RememberBox.IsEnabled =
-            ConnectButton.IsEnabled = ClearFormButton.IsEnabled = RecentList.IsEnabled = NearbyList.IsEnabled = TailscaleList.IsEnabled =
-            SettingsButton.IsEnabled = !busy;
         if (busy) CancelButton.Focus(FocusState.Programmatic);
     }
 }

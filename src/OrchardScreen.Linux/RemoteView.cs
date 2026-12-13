@@ -40,6 +40,8 @@ internal sealed class RemoteView : Control
     private Rectangle? dirty;
     private bool flushPosted;
     private WriteableBitmap? picture;
+    // Track completeness alongside the pixels. The reader can finish a frame before the UI flushes it.
+    private Framebuffer? completeStaging, completePicture;
     private WriteableBitmap? cursorBitmap;
     // Linux always fits the picture to the window.
     private const ScaleMode scale = ScaleMode.Fit;
@@ -228,7 +230,7 @@ internal sealed class RemoteView : Control
             (shown.Width, shown.Height));
     }
 
-    private void Copy(FrameUpdate update)
+    internal void Copy(FrameUpdate update)
     {
         var framebuffer = update.Framebuffer;
         lock (videoGate)
@@ -236,6 +238,7 @@ internal sealed class RemoteView : Control
         var source = framebuffer.Bgra.Span;
         lock (gate)
         {
+            completeStaging = framebuffer.IsComplete ? framebuffer : null;
             if (staging is null || stagingWidth != framebuffer.Width || stagingHeight != framebuffer.Height)
             {
                 staging = new byte[framebuffer.Width * framebuffer.Height * 4];
@@ -276,6 +279,7 @@ internal sealed class RemoteView : Control
                 for (int y = area.Y; y < area.Y + area.Height; y++)
                     Marshal.Copy(staging, (y * stagingWidth + area.X) * 4, buffer.Address + y * buffer.RowBytes + area.X * 4, area.Width * 4);
             }
+            completePicture = completeStaging;
             dirty = null;
         }
         InvalidateVisual();
@@ -341,6 +345,26 @@ internal sealed class RemoteView : Control
     }
 
     private bool WaitingForVideo { get { lock (videoGate) return feed is not null; } }
+
+    /// <summary>Copies the visible BGRA rows on the UI thread so the worker can shrink them after unlocking.</summary>
+    internal (int Width, int Height, byte[] Pixels)? CapturePicture()
+    {
+        var shown = Presentation;
+        var bitmap = shown.Video ? videoPicture : picture;
+        if (bitmap is null || !interactive || shown.Width <= 0 || shown.Height <= 0) return null;
+        // A new video size is known before the UI thread flushes its first frame into a bitmap of that size.
+        if (shown.Video && bitmap.PixelSize != new PixelSize(shown.Width, shown.Height)) return null;
+        if (!shown.Video && (WaitingForVideo || completePicture is not { IsComplete: true } ||
+            session is not null && session.Framebuffer != completePicture)) return null;
+        int x = shown.Video ? 0 : shown.Region.Pixels.X, y = shown.Video ? 0 : shown.Region.Pixels.Y;
+        using var locked = bitmap.Lock();
+        if (x < 0 || y < 0 || x + shown.Width > locked.Size.Width || y + shown.Height > locked.Size.Height) return null;
+        int stride = checked(shown.Width * 4);
+        byte[] pixels = GC.AllocateUninitializedArray<byte>(checked(stride * shown.Height));
+        for (int row = 0; row < shown.Height; row++)
+            Marshal.Copy(locked.Address + (y + row) * locked.RowBytes + x * 4, pixels, row * stride, stride);
+        return (shown.Width, shown.Height, pixels);
+    }
 
     private void DrawPicture(DrawingContext context, IImage bitmap, Rect source, PictureRect rect, double opacity)
     {

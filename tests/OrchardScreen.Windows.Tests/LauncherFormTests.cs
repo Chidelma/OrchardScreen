@@ -28,7 +28,7 @@ public class LauncherFormTests
         Assert.Equal("Sign in to Studio Mac", form.Header);
         Assert.Null(form.Submit(Original, rememberPassword: true).ReplacedHost);
         Assert.True(default(LauncherForm).IsEmpty);
-        Assert.Equal("New connection", default(LauncherForm).Header);
+        Assert.Equal("Add a Mac", default(LauncherForm).Header);
     }
 
     [Fact]

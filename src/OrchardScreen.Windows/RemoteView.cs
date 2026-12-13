@@ -269,6 +269,9 @@ public sealed partial class RemoteView : UserControl
         finally { Marshal.Release(panelNative); }
     }
 
+    internal Task<CapturedPicture?> CapturePictureAsync(CancellationToken timeout) =>
+        renderer?.CapturePictureAsync(timeout) ?? Task.FromResult<CapturedPicture?>(null);
+
     /// <summary>Match window is changing the Mac's resolution: the picture morphs into the new one when it arrives,
     /// unless Windows' animation effects are off.</summary>
     internal void ExpectResize() => renderer?.ExpectResize(animate: AnimationsEnabled());

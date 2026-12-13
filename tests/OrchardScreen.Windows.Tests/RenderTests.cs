@@ -175,6 +175,92 @@ public class RenderTests
     }
 
     [Fact]
+    public async Task CardPictureCropsLetterboxingAndKeepsBgraColorsAfterFailedReadback()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var readback = new PictureReadback();
+        var failed = new TaskCompletionSource<CapturedPicture?>();
+        readback.Begin(gpu, failed, () => throw new InvalidOperationException("GetBuffer failed"), new(0, 0, 2, 2));
+        Assert.True(failed.Task.IsCompleted);
+        Assert.Null(await failed.Task);
+        Assert.False(readback.Pending);
+
+        using var frame = SolidFrame(gpu, 4, 2, [17, 64, 192, 255]);
+        var view = Viewport.Create(new(1280, 960, 1, 1), 4, 2, ScaleMode.Fit, 0, 0);
+        var picture = await Capture(gpu, readback, frame, view);
+        Assert.Equal((640, 320), (picture.Width, picture.Height));
+        byte[] expected = [17, 64, 192, 255];
+        for (int i = 0; i < picture.Pixels.Length; i += 4)
+            Assert.True(picture.Pixels.AsSpan(i, 4).SequenceEqual(expected));
+    }
+
+    [Fact]
+    public async Task ActualSizeCardPictureKeepsOnlyThePannedPixels()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var readback = new PictureReadback();
+        using var frame = new CpuFrameSource(4, 3);
+        byte[] pixels = [.. Enumerable.Range(0, 12).SelectMany(i => new byte[] { (byte)i, 10, 20, 255 })];
+        using var batch = DirtyBatch.Copy(pixels, 4, new Rectangle[] { new(0, 0, 4, 3) });
+        frame.Remember(batch);
+        frame.Bind(gpu);
+        var view = Viewport.Create(new(2, 2, 1, 1), 4, 3, ScaleMode.Actual, 2, 1);
+        var picture = await Capture(gpu, readback, frame, view);
+        Assert.Equal((2, 2), (picture.Width, picture.Height));
+        Assert.Equal([6, 10, 20, 255, 7, 10, 20, 255, 10, 10, 20, 255, 11, 10, 20, 255], picture.Pixels);
+    }
+
+    [Fact]
+    public async Task DeviceLossCompletesPictureAndReachesRenderLoopRecovery()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var readback = new PictureReadback();
+        var request = new TaskCompletionSource<CapturedPicture?>();
+        Assert.Throws<SharpGen.Runtime.SharpGenException>(() =>
+            readback.Begin(gpu, request, () =>
+            {
+                Vortice.DXGI.ResultCode.DeviceRemoved.CheckError();
+                throw new InvalidOperationException();
+            }, new(0, 0, 1, 1)));
+        Assert.True(request.Task.IsCompleted);
+        Assert.Null(await request.Task);
+        Assert.False(readback.Pending);
+    }
+
+    [Fact]
+    public void ExpiredPictureDoesNotTouchTheBackBuffer()
+    {
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var readback = new PictureReadback();
+        var expired = new TaskCompletionSource<CapturedPicture?>();
+        expired.SetResult(null);
+        bool called = false;
+        readback.Begin(gpu, expired, () => { called = true; throw new InvalidOperationException(); }, new(0, 0, 1, 1));
+        Assert.False(called);
+        Assert.False(readback.Pending);
+    }
+
+    private static async Task<CapturedPicture> Capture(FrameRenderer gpu, PictureReadback readback,
+        CpuFrameSource frame, Viewport view)
+    {
+        var desc = new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)view.Surface.Width, (uint)view.Surface.Height,
+            mipLevels: 1, bindFlags: BindFlags.RenderTarget);
+        using var drawn = gpu.Device.CreateTexture2D(desc);
+        using (var target = gpu.Device.CreateRenderTargetView(drawn)) gpu.Draw(target, frame.View!, view);
+        var request = new TaskCompletionSource<CapturedPicture?>();
+        readback.Begin(gpu, request, () => drawn.QueryInterface<ID3D11Texture2D>(), PictureRect.Of(view));
+        Assert.True(readback.Pending);
+        gpu.Context.Flush(); // An offscreen target has no Present to submit the copy.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            readback.Poll(gpu);
+            return !readback.Pending;
+        }, TimeSpan.FromSeconds(2)));
+        Assert.True(request.Task.IsCompleted);
+        return Assert.IsType<CapturedPicture>(await request.Task);
+    }
+
+    [Fact]
     public void ResizeTransitionDrawsTheSnapshotAndFadesTheNewPictureOverIt()
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("Requires Windows D3D11 WARP.");

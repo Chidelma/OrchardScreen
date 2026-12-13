@@ -1,7 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using System.Runtime.InteropServices;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using OrchardScreen.Client;
 using OrchardScreen.Linux.Clipboard;
@@ -12,7 +15,8 @@ using OrchardScreen.Viewer.Sessions;
 
 namespace OrchardScreen.Linux;
 
-/// <summary>One Mac. Ctrl+Alt+Shift+M opens the session menu; Ctrl+Alt+Shift+F toggles full screen.</summary>
+/// <summary>One Mac. A toolbar holds the common commands, as in Screen Sharing, and hides in full screen;
+/// Ctrl+Alt+Shift+M opens the session menu and Ctrl+Alt+Shift+F toggles full screen.</summary>
 public sealed partial class ViewerWindow : Window
 {
     private readonly ViewerConnection connection;
@@ -23,9 +27,12 @@ public sealed partial class ViewerWindow : Window
         clipboardItem = new() { Header = "Sync clipboard", ToggleType = MenuItemToggleType.CheckBox },
         matchItem = new() { Header = "Match window", ToggleType = MenuItemToggleType.CheckBox },
         disconnectItem = new() { Header = "Disconnect" };
-    private bool closed;
+    private bool closed, clipboardChanging;
     private readonly LinuxClipboardSync clipboard;
     private readonly DispatcherTimer noticeTimer = new(), transferTimer = new();
+    private ScreenPictures.Writer? pictureWriter;
+    // The launcher's card picture: soon after the screen shows, then every half minute.
+    private readonly DispatcherTimer pictureTimer = new() { Interval = TimeSpan.FromSeconds(5) };
 
     // Match window: the Mac's virtual display follows the window, one request at a time, after the size settles.
     private readonly DispatcherTimer resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(275) };
@@ -45,6 +52,9 @@ public sealed partial class ViewerWindow : Window
         connection = new(session);
         Host = host;
         Title = $"{host.DisplayName} — OrchardScreen";
+        ToolbarTitle.Text = host.DisplayName;
+        ToolbarSubtitle.Text = host.Login;
+        pictureTimer.Tick += (_, _) => _ = SavePictureAsync();
         Remote.Modifiers = settings.Modifiers;
         // The right button belongs to the Mac, so the menu opens only from the shortcut.
         BuildMenu();
@@ -63,7 +73,11 @@ public sealed partial class ViewerWindow : Window
         Remote.TransferChanged += ShowTransfer;
         Remote.TransferCompleted += result => { if (TransferText.Describe(result) is { } text) ShowNotice(text, seconds: 5); };
         Remote.DropRefused += () => ShowNotice(TransferText.Refused, seconds: 4);
-        Closing += (_, _) => closed = true;
+        Closing += (_, _) =>
+        {
+            closed = true;
+            StopPictures();
+        };
         Closed += async (_, _) =>
         {
             // Keeps the Mac's last copy pasteable after the window closes.
@@ -81,7 +95,7 @@ public sealed partial class ViewerWindow : Window
             placingWindow = true;
             WindowStartupLocation = WindowStartupLocation.Manual;
             Position = initial.Position;
-            (Width, Height) = (initial.Client.Width, initial.Client.Height);
+            (Width, Height) = (initial.Client.Width, initial.Client.Height + Toolbar.Height);
             Opened += (_, _) =>
             {
                 placingWindow = false;
@@ -95,7 +109,12 @@ public sealed partial class ViewerWindow : Window
             SendResize();
         };
         Remote.SizeChanged += (_, _) => ScheduleResize();
-        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) ScheduleResize(); };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property != WindowStateProperty) return;
+            Toolbar.IsVisible = WindowState != WindowState.FullScreen;
+            ScheduleResize();
+        };
         UpdateMenu();
     }
 
@@ -104,6 +123,7 @@ public sealed partial class ViewerWindow : Window
         var scope = connection.Scope!;
         scope.Detach = () =>
         {
+            StopPictures();
             DetachDisplay();
             clipboard.Detach();
             return Remote.Detach();
@@ -111,6 +131,10 @@ public sealed partial class ViewerWindow : Window
         Remote.Attach(session);
         clipboard.Attach(session);
         (matchItem.IsEnabled, matchItem.Header) = (true, MatchWindowText.Label);
+        UpdateMenu();
+        pictureWriter = ScreenPictures.Start(Host);
+        pictureTimer.Interval = TimeSpan.FromSeconds(5);
+        if (pictureWriter is not null) pictureTimer.Start();
         AttachDisplay(session, desktop, fitFirstLayout: !matchItem.IsChecked);
         void Dispatch(Action update) => Dispatcher.UIThread.Post(() => { if (connection.Current == session) update(); });
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), null,
@@ -149,7 +173,7 @@ public sealed partial class ViewerWindow : Window
         if ((Screens.ScreenFromWindow(this) ?? Screens.Primary) is not { } screen) return;
         var area = screen.WorkingArea;
         double scale = Math.Min(1, Math.Min(area.Width * 0.9 / width, area.Height * 0.9 / height));
-        (Width, Height) = (width * scale / screen.Scaling, height * scale / screen.Scaling);
+        (Width, Height) = (width * scale / screen.Scaling, height * scale / screen.Scaling + (Toolbar.IsVisible ? Toolbar.Height : 0));
     }
 
     // The same order as the Windows viewer: the session's layout confirms each request, and media decides which
@@ -212,6 +236,7 @@ public sealed partial class ViewerWindow : Window
         bool refused = MatchWindowText.Refused(media);
         if (refused != matchItem.IsEnabled) return;
         (matchItem.IsEnabled, matchItem.Header) = (!refused, refused ? MatchWindowText.RefusedLabel : MatchWindowText.Label);
+        UpdateMenu();
         if (!refused) ScheduleResize();
         else
         {
@@ -251,6 +276,7 @@ public sealed partial class ViewerWindow : Window
     private void ToggleMatch()
     {
         if (matchItem.IsChecked) resolution.ResetRequest();
+        UpdateMenu();
         ScheduleResize();
     }
 
@@ -344,19 +370,103 @@ public sealed partial class ViewerWindow : Window
         labelsItem.IsChecked = Remote.Modifiers == ModifierLayout.Labels;
         fullScreenItem.Header = WindowState == WindowState.FullScreen ? "Exit full screen" : "Full screen";
         clipboardItem.IsChecked = clipboard.Enabled;
+        // The toolbar shows the menu's state, which stays the one source of truth.
+        (MatchButton.IsChecked, MatchButton.IsEnabled, MatchButton.IsVisible) = (matchItem.IsChecked, matchItem.IsEnabled, matchItem.IsVisible);
+        ToolTip.SetTip(MatchButton, matchItem.IsEnabled ? "Resize the Mac's display to match this window" : "Needs High-Performance mode");
+        ClipboardButton.IsChecked = clipboard.Enabled;
+        ClipboardButton.IsEnabled = clipboardItem.IsEnabled = !clipboardChanging;
     }
 
+    private void OnMatchButton(object? sender, RoutedEventArgs e)
+    {
+        matchItem.IsChecked = MatchButton.IsChecked == true;
+        ToggleMatch();
+        Remote.Focus();
+    }
+
+    private void OnClipboardButton(object? sender, RoutedEventArgs e)
+    {
+        ToggleClipboard();
+        Remote.Focus();
+    }
+
+    private void OnFullScreenButton(object? sender, RoutedEventArgs e)
+    {
+        ToggleFullScreen();
+        Remote.Focus();
+    }
+
+    private void OnMoreButton(object? sender, RoutedEventArgs e)
+    {
+        UpdateMenu();
+        menu.ShowAt(MoreButton);
+    }
+
+    private void OnDisconnectButton(object? sender, RoutedEventArgs e) => Disconnect();
+
+    private void StopPictures()
+    {
+        pictureTimer.Stop();
+        pictureWriter?.Dispose();
+        pictureWriter = null;
+    }
+
+    private async Task SavePictureAsync()
+    {
+        if (pictureWriter is not { } writer) return;
+        pictureTimer.Stop();
+        try
+        {
+            if (!writer.CanCapture()) return;
+            if (Remote.CapturePicture() is { } picture)
+                await Task.Run(() => writer.Save(EncodePng(picture)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        finally
+        {
+            if (writer == pictureWriter && writer.IsActive)
+            {
+                pictureTimer.Interval = TimeSpan.FromSeconds(30);
+                pictureTimer.Start();
+            }
+        }
+    }
+
+    internal static byte[] EncodePng((int Width, int Height, byte[] Pixels) picture)
+    {
+        var (width, height, pixels) = ScreenPictures.Shrink(picture.Pixels, picture.Width, picture.Height, picture.Width * 4);
+        using var bitmap = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96),
+            Avalonia.Platform.PixelFormat.Bgra8888, AlphaFormat.Opaque);
+        using (var target = bitmap.Lock())
+        {
+            for (int y = 0; y < height; y++)
+                Marshal.Copy(pixels, y * width * 4, target.Address + y * target.RowBytes, width * 4);
+        }
+        using var png = new MemoryStream();
+        bitmap.Save(png, PngBitmapEncoderOptions.Default);
+        return png.ToArray();
+    }
+
+    // Until the Mac answers, Enabled still shows the old state, so a second click would ask for the same change.
     private async void ToggleClipboard()
     {
-        bool enable = !clipboard.Enabled;
+        if (clipboardChanging) return;
+        clipboardChanging = true;
+        UpdateMenu();
         // The preference saves the choice once the Mac accepted it.
-        try { await clipboard.SetEnabledAsync(enable); }
+        try { await clipboard.SetEnabledAsync(!clipboard.Enabled); }
         catch (Exception error) { ShowNotice($"Clipboard: {error.Message}", seconds: 4); }
+        finally { clipboardChanging = false; }
         UpdateMenu();
     }
 
-    private void ToggleFullScreen() =>
-        WindowState = WindowState == WindowState.FullScreen ? WindowState.Normal : WindowState.FullScreen;
+    // The toolbar hides in full screen, and Escape and F11 go to the Mac, so the way out is shown once.
+    private void ToggleFullScreen()
+    {
+        bool enter = WindowState != WindowState.FullScreen;
+        WindowState = enter ? WindowState.FullScreen : WindowState.Normal;
+        if (enter) ShowNotice("Ctrl+Alt+Shift+F exits full screen", seconds: 4);
+    }
 
     private static void Save(Func<Settings, Settings> change) => SettingsStore.Save(change(SettingsStore.Load()));
 

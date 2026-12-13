@@ -10,6 +10,7 @@ using OrchardScreen.Viewer.Clipboard;
 namespace OrchardScreen.Linux.Tests;
 
 /// <summary>Runs Avalonia's headless clipboard on its own UI thread; the test thread plays the clipboard worker.</summary>
+[Collection("Avalonia headless")]
 public sealed class LinuxClipboardTests : IDisposable
 {
     private readonly HeadlessUnitTestSession ui = HeadlessUnitTestSession.StartNew(typeof(LinuxClipboardTests));
