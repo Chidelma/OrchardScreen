@@ -69,6 +69,16 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 - Keys type the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet.
 - Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
 
+## Security
+
+| Layer | Mechanism |
+|---|---|
+| Login | macOS native Screen Sharing auth (security type 33): 4096-bit SRP-6a with PBKDF2-SHA-512 mutual proof. Legacy VNC password auth is never used, and your password is never sent over the network |
+| TCP session | Apple's encrypted record layer (AES-128-CBC with sequence numbers and SHA-1 integrity checks) protects screen updates, input, clipboard sync, file transfers and media key exchange |
+| Video & audio | High-Performance UDP streams use SRTP / SRTCP (AES-256-CTR with HMAC-SHA1-80 tags and replay protection), keyed over the encrypted TCP session |
+
+There is no outer TLS layer or host key pinning: the initial handshake and `ServerInit` metadata (such as desktop name and initial size) are unencrypted, and Apple's TCP record layer predates modern AEAD ciphers. Do not expose port 5900 directly to the internet; on untrusted networks such as hotel Wi-Fi, connect over **Tailscale**, **WireGuard** or another VPN.
+
 ## Development
 
 Install the **.NET 11 SDK**. On Linux, fetch the pinned libraries for this machine, run the tests, then launch the app (use `linux-arm64` on ARM):

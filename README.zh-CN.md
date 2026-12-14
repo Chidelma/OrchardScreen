@@ -69,6 +69,16 @@ x64 和 arm64 客户端，启动器和设置与 Windows 相同（没有连接指
 - 按键输入 X 键盘布局基本层和 Shift 层的字符；死键按美式布局输入，暂不支持 AltGr 字符。
 - 要记住密码，可安装 `secret-tool`（Debian 和 Ubuntu 的包名为 `libsecret-tools`）。
 
+## 安全与加密
+
+| 环节 | 机制 |
+|---|---|
+| 登录认证 | 仅使用 macOS 原生屏幕共享认证（security type 33）：4096 位 SRP-6a + PBKDF2-SHA-512 双向证明。不会降级到传统 VNC 密码认证，密码不经网络发送 |
+| TCP 会话 | 认证后启用 Apple 加密记录层（AES-128-CBC，附带序列号与 SHA-1 完整性校验），保护画面更新、键鼠输入、剪贴板同步、文件传输与媒体密钥交换 |
+| 音视频流 | 高性能模式的 UDP 视频与音频流使用 SRTP / SRTCP（AES-256-CTR + HMAC-SHA1-80 认证标签与防重放保护），密钥经已加密的 TCP 会话协商 |
+
+协议没有外层 TLS，也不做主机公钥校验：连接初期握手和 `ServerInit` 元数据（如桌面名和初始尺寸）为明文，且 Apple 的 TCP 记录层使用的是较旧的 CBC + SHA-1 方案而非现代 AEAD。请勿将 5900 端口直接暴露到公网；在酒店 Wi-Fi 等不可信网络上，请通过 **Tailscale**、**WireGuard** 或其他 VPN 连接。
+
 ## 开发与构建
 
 需安装 **.NET 11 SDK**。在 Linux 上下载当前架构的 FFmpeg，运行测试并启动客户端（ARM 机器使用 `linux-arm64`）：
