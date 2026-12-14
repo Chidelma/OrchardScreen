@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="orchardscreen-cli" />
+    <InternalsVisibleTo Include="OrchardScreen" />
+    <InternalsVisibleTo Include="OrchardScreen.Desktop" />
+    <InternalsVisibleTo Include="OrchardScreen.Desktop.Tests" />
+  </ItemGroup>
+</Project>

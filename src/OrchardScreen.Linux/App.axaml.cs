@@ -2,7 +2,8 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Display;
+using OrchardScreen.Desktop.Resources;
 
 namespace OrchardScreen.Linux;
 
@@ -13,7 +14,20 @@ public partial class App : Application
     private readonly List<ViewerWindow> viewers = [];
     private LauncherWindow? launcher;
 
-    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+        Resources["StringTextFlyoutCutText"] = Strings.CommonCut;
+        Resources["StringTextFlyoutCopyText"] = Strings.CommonCopy;
+        Resources["StringTextFlyoutPasteText"] = Strings.CommonPaste;
+        Resources["StringScrollBarScrollHere"] = Strings.CommonScrollHere;
+        Resources["StringScrollBarTop"] = Strings.CommonScrollTop;
+        Resources["StringScrollBarBottom"] = Strings.CommonScrollBottom;
+        Resources["StringScrollBarPageUp"] = Strings.CommonPageUp;
+        Resources["StringScrollBarPageDown"] = Strings.CommonPageDown;
+        Resources["StringScrollBarScrollUp"] = Strings.CommonScrollUp;
+        Resources["StringScrollBarScrollDown"] = Strings.CommonScrollDown;
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
@@ -38,10 +52,11 @@ public partial class App : Application
         launcher.Activate();
     }
 
-    /// <summary>Brings an open window for this Mac and account to the front.</summary>
+    /// <summary>Brings an open window for this Mac and account to the front. One that's closing, e.g. right after
+    /// Disconnect, stays in <see cref="viewers"/> until it has cleaned up, but doesn't count.</summary>
     public bool ActivateViewer(SavedHost host)
     {
-        var viewer = viewers.Find(v => v.Host.Key == host.Key);
+        var viewer = viewers.Find(v => v.Host.Key == host.Key && !v.IsClosed);
         if (viewer == null) return false;
         viewer.Activate();
         launcher?.Hide();
@@ -73,8 +88,10 @@ public partial class App : Application
         else if (viewers.Count == 0 && launcher is null) Quit();
     }
 
-    private void Quit()
+    private async void Quit()
     {
+        // A Forget or a password save may still wait for the keyring; each gives up after a minute.
+        await CredentialStore.Changes;
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.Shutdown();
     }
 }

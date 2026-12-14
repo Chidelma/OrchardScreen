@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
 
 namespace OrchardScreen.Media.Video;
 
@@ -13,7 +12,7 @@ internal sealed class VideoFeed : IDisposable
     private readonly (int Width, int Height) initialSize;
     private readonly MediaSession media;
     private readonly Action changed;
-    private readonly MetricsRecorder? metrics;
+    private readonly IMediaMetrics? metrics;
     private readonly DecoderBackend backend;
     private string? softwareFallback;
     private readonly Lock gate = new();
@@ -25,7 +24,7 @@ internal sealed class VideoFeed : IDisposable
 
     internal MediaSession Media => media;
 
-    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, MetricsRecorder? metrics = null,
+    public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, IMediaMetrics? metrics = null,
         DecoderBackend backend = DecoderBackend.Auto)
     {
         this.initialSize = initialSize;

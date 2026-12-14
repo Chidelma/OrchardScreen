@@ -1,0 +1,727 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="AudioStopped" xml:space="preserve">
+    <value>Mac audio stopped: {0}</value>
+    <comment>Playback failure notice. {0} is the audio device or decoder error message.</comment>
+  </data>
+  <data name="AudioStream" xml:space="preserve">
+    <value>Mac audio</value>
+    <comment>Name of the audio stream in the local volume mixer.</comment>
+  </data>
+  <data name="ClipboardError" xml:space="preserve">
+    <value>Clipboard: {0}</value>
+    <comment>Clipboard sync failure. {0} is the error message.</comment>
+  </data>
+  <data name="ClipboardFiles" xml:space="preserve">
+    <value>Clipboard not synced: files can't be copied — drag them into the viewer instead.</value>
+    <comment>Notice when files are copied on the local computer.</comment>
+  </data>
+  <data name="ClipboardImageLimit" xml:space="preserve">
+    <value>Clipboard not synced: image is {0:0.#} MB (limit {1} MB).</value>
+    <comment>{0} is the image size in MB, rounded up. {1} is the size limit in MB.</comment>
+  </data>
+  <data name="ClipboardTextLimit" xml:space="preserve">
+    <value>Clipboard not synced: text is {0:0.#} MB (limit {1} MB).</value>
+    <comment>{0} is the text size in MB, rounded up. {1} is the size limit in MB.</comment>
+  </data>
+  <data name="ClipboardTiffOnly" xml:space="preserve">
+    <value>Clipboard not synced: the Mac offered this image only as TIFF.</value>
+    <comment>Linux clipboard notice when a PNG version is required.</comment>
+  </data>
+  <data name="CommonCancel" xml:space="preserve">
+    <value>Cancel</value>
+    <comment>Button to dismiss a dialog, cancel a connection attempt or stop a file transfer.</comment>
+  </data>
+  <data name="CommonClose" xml:space="preserve">
+    <value>Close</value>
+    <comment>Button to dismiss an error or close a disconnected viewer.</comment>
+  </data>
+  <data name="CommonConnect" xml:space="preserve">
+    <value>Connect</value>
+    <comment>Menu item and sign-in button to connect to the Mac.</comment>
+  </data>
+  <data name="CommonCopy" xml:space="preserve">
+    <value>Copy</value>
+    <comment>Text box context menu command to copy selected text.</comment>
+  </data>
+  <data name="CommonCut" xml:space="preserve">
+    <value>Cut</value>
+    <comment>Text box context menu command to cut selected text.</comment>
+  </data>
+  <data name="CommonForget" xml:space="preserve">
+    <value>Forget</value>
+    <comment>Menu item and confirmation button to remove a saved Mac.</comment>
+  </data>
+  <data name="CommonPaste" xml:space="preserve">
+    <value>Paste</value>
+    <comment>Text box context menu command to paste text.</comment>
+  </data>
+  <data name="ErrorConnect" xml:space="preserve">
+    <value>Couldn't connect to {0}. ({1}: {2})</value>
+    <comment>{0} is the Mac's address, {1} the exception type and {2} the error message.</comment>
+  </data>
+  <data name="ErrorConnectionEnded" xml:space="preserve">
+    <value>The connection to {0} ended.</value>
+    <comment>{0} is the Mac's address. Shown during a connection attempt.</comment>
+  </data>
+  <data name="ErrorCredentials" xml:space="preserve">
+    <value>Incorrect username or password. Use your Mac login name, not your Apple Account.</value>
+    <comment>Mac sign-in failed.</comment>
+  </data>
+  <data name="ErrorDisconnected" xml:space="preserve">
+    <value>The connection to {0} ended. The Mac may have gone to sleep, lost its network, or stopped Screen Sharing.</value>
+    <comment>{0} is the Mac's address. Shown after a working session disconnects.</comment>
+  </data>
+  <data name="ErrorSignInUnavailable" xml:space="preserve">
+    <value>{0} doesn't offer macOS Screen Sharing sign-in. Check that Screen Sharing is on, and that no other VNC server uses this port.</value>
+    <comment>{0} is the Mac's address.</comment>
+  </data>
+  <data name="ErrorTimeout" xml:space="preserve">
+    <value>{0} didn't respond. Check that the Mac is awake and on your network or Tailscale.</value>
+    <comment>Connection timeout. {0} is the Mac's address.</comment>
+  </data>
+  <data name="ErrorUnexpectedEnd" xml:space="preserve">
+    <value>The session with {0} ended unexpectedly. ({1}: {2})</value>
+    <comment>{0} is the Mac's address, {1} the exception type and {2} the error message.</comment>
+  </data>
+  <data name="ErrorUnreachable" xml:space="preserve">
+    <value>Couldn't reach {0}. Check the address, and that Screen Sharing is on in System Settings &gt; General &gt; Sharing.</value>
+    <comment>{0} is the Mac's address. Use macOS names for the settings path.</comment>
+  </data>
+  <data name="LauncherAdd" xml:space="preserve">
+    <value>Add a Mac</value>
+    <comment>Button and dialog title for a new login.</comment>
+  </data>
+  <data name="LauncherAddress" xml:space="preserve">
+    <value>Address</value>
+    <comment>Column header for the network address of the Mac.</comment>
+  </data>
+  <data name="LauncherAll" xml:space="preserve">
+    <value>All Macs</value>
+    <comment>Navigation item and page title.</comment>
+  </data>
+  <data name="LauncherAllEmpty" xml:space="preserve">
+    <value>Turn on Screen Sharing on your Mac (System Settings &gt; General &gt; Sharing), or click Add a Mac.</value>
+    <comment>Empty All Macs page. Add a Mac is a button.</comment>
+  </data>
+  <data name="LauncherAvailable" xml:space="preserve">
+    <value>On the network now</value>
+    <comment>Tooltip for the green dot next to a Mac.</comment>
+  </data>
+  <data name="LauncherDeletePictureError" xml:space="preserve">
+    <value>Couldn't delete the screen picture of {0}. {1}</value>
+    <comment>{0} is the Mac's display name. {1} is the system error message.</comment>
+  </data>
+  <data name="LauncherDeletePicturesError" xml:space="preserve">
+    <value>Couldn't delete the screen pictures. {0}</value>
+    <comment>{0} is the system error message.</comment>
+  </data>
+  <data name="LauncherEdit" xml:space="preserve">
+    <value>Edit</value>
+    <comment>Menu item to edit a saved Mac login.</comment>
+  </data>
+  <data name="LauncherForgetMessage" xml:space="preserve">
+    <value>Removes {0}, its saved password and its screen picture.</value>
+    <comment>Confirmation dialog body. {0} is the login in user@address form.</comment>
+  </data>
+  <data name="LauncherForgetTitle" xml:space="preserve">
+    <value>Forget {0}?</value>
+    <comment>Confirmation dialog title. {0} is the Mac's display name.</comment>
+  </data>
+  <data name="LauncherGallery" xml:space="preserve">
+    <value>Gallery</value>
+    <comment>Button to show Macs as a grid of cards.</comment>
+  </data>
+  <data name="LauncherLastConnected" xml:space="preserve">
+    <value>Last connected</value>
+    <comment>Column header for the last connection time.</comment>
+  </data>
+  <data name="LauncherList" xml:space="preserve">
+    <value>List</value>
+    <comment>Button to show Macs in a list.</comment>
+  </data>
+  <data name="LauncherMore" xml:space="preserve">
+    <value>More options</value>
+    <comment>Button that opens a Mac's context menu.</comment>
+  </data>
+  <data name="LauncherName" xml:space="preserve">
+    <value>Name</value>
+    <comment>Mac name column header.</comment>
+  </data>
+  <data name="LauncherNearby" xml:space="preserve">
+    <value>Nearby</value>
+    <comment>Navigation item, page title and group of Macs on the local network.</comment>
+  </data>
+  <data name="LauncherNearbyEmpty" xml:space="preserve">
+    <value>No Macs with Screen Sharing found on this network.</value>
+    <comment>Empty Nearby page.</comment>
+  </data>
+  <data name="LauncherNoMatches" xml:space="preserve">
+    <value>No Macs match your search.</value>
+    <comment>Empty search results.</comment>
+  </data>
+  <data name="LauncherRecent" xml:space="preserve">
+    <value>Recent</value>
+    <comment>Navigation item, page title and group of Macs previously connected to.</comment>
+  </data>
+  <data name="LauncherRecentEmpty" xml:space="preserve">
+    <value>Macs you connect to appear here.</value>
+    <comment>Empty Recent page.</comment>
+  </data>
+  <data name="LauncherSearch" xml:space="preserve">
+    <value>Search Macs</value>
+    <comment>Placeholder and accessible name for the search box.</comment>
+  </data>
+  <data name="LauncherStar" xml:space="preserve">
+    <value>Star on GitHub</value>
+    <comment>Button to star the OrchardScreen repository.</comment>
+  </data>
+  <data name="LauncherStarPrompt" xml:space="preserve">
+    <value>Finding OrchardScreen useful? A star on GitHub helps others find it.</value>
+    <comment>Message beside the GitHub star button.</comment>
+  </data>
+  <data name="LauncherStatus" xml:space="preserve">
+    <value>{0} · {1}</value>
+    <comment>Mac card subtitle. {0} is the username and {1} is the last connection date or time.</comment>
+  </data>
+  <data name="LauncherTailscale" xml:space="preserve">
+    <value>On Tailscale</value>
+    <comment>Navigation item, page title and group of Macs found on Tailscale.</comment>
+  </data>
+  <data name="LauncherTailscaleEmpty" xml:space="preserve">
+    <value>No Macs with Screen Sharing found on Tailscale. Macs also on this network show under Nearby.</value>
+    <comment>Empty On Tailscale page. Nearby is a navigation label.</comment>
+  </data>
+  <data name="LauncherToday" xml:space="preserve">
+    <value>Today, {0}</value>
+    <comment>Last connection date. {0} is a localized short time.</comment>
+  </data>
+  <data name="LauncherYesterday" xml:space="preserve">
+    <value>Yesterday</value>
+    <comment>Last connection date.</comment>
+  </data>
+  <data name="LoginAddress" xml:space="preserve">
+    <value>Address</value>
+    <comment>Label for the hostname or IP address of the Mac.</comment>
+  </data>
+  <data name="LoginAddressInvalid" xml:space="preserve">
+    <value>Enter a valid address, such as mac-mini.local, 192.168.1.20, or mac-mini.local:5900.</value>
+    <comment>Invalid address. Keep the example addresses.</comment>
+  </data>
+  <data name="LoginAddressPlaceholder" xml:space="preserve">
+    <value>mac-mini.local, 192.168.1.20, or a Tailscale name</value>
+    <comment>Address field placeholder. Keep the example addresses.</comment>
+  </data>
+  <data name="LoginAddressRequired" xml:space="preserve">
+    <value>Enter your Mac's address, such as mac-mini.local or 192.168.1.20.</value>
+    <comment>Empty address. Keep the example addresses.</comment>
+  </data>
+  <data name="LoginConnecting" xml:space="preserve">
+    <value>Connecting…</value>
+    <comment>Progress in the sign-in dialog.</comment>
+  </data>
+  <data name="LoginConnectingTo" xml:space="preserve">
+    <value>Connecting to {0}…</value>
+    <comment>Connection progress. {0} is the Mac's name or address.</comment>
+  </data>
+  <data name="LoginCredentialsRequired" xml:space="preserve">
+    <value>Enter your Mac username and password.</value>
+    <comment>Both fields are empty.</comment>
+  </data>
+  <data name="LoginEdit" xml:space="preserve">
+    <value>Edit {0}</value>
+    <comment>Edit dialog title. {0} is the Mac's display name.</comment>
+  </data>
+  <data name="LoginHintLinux" xml:space="preserve">
+    <value>On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The (i) button next to it shows the Mac's address.</value>
+    <comment>Linux sign-in dialog. (i) represents the Mac's info button.</comment>
+  </data>
+  <data name="LoginHintWindows" xml:space="preserve">
+    <value>On your Mac, turn on Screen Sharing in System Settings &gt; General &gt; Sharing. The ⓘ button next to it shows the Mac's address.</value>
+    <comment>Windows sign-in dialog. The symbol represents the Mac's info button.</comment>
+  </data>
+  <data name="LoginPassword" xml:space="preserve">
+    <value>Password</value>
+    <comment>Password field label.</comment>
+  </data>
+  <data name="LoginPasswordRequired" xml:space="preserve">
+    <value>Enter your password.</value>
+    <comment>Missing password.</comment>
+  </data>
+  <data name="LoginRemember" xml:space="preserve">
+    <value>Remember password</value>
+    <comment>Checkbox to save the Mac password locally.</comment>
+  </data>
+  <data name="LoginSignIn" xml:space="preserve">
+    <value>Sign in to {0}</value>
+    <comment>Sign-in dialog title. {0} is the Mac's display name.</comment>
+  </data>
+  <data name="LoginUsername" xml:space="preserve">
+    <value>Mac username</value>
+    <comment>Username field label.</comment>
+  </data>
+  <data name="LoginUsernameDescription" xml:space="preserve">
+    <value>macOS login name, not your Apple Account.</value>
+    <comment>Hint beneath the username field.</comment>
+  </data>
+  <data name="LoginUsernameRequired" xml:space="preserve">
+    <value>Enter your Mac username.</value>
+    <comment>Missing username.</comment>
+  </data>
+  <data name="SettingsAbout" xml:space="preserve">
+    <value>About</value>
+    <comment>Section heading for version and product information.</comment>
+  </data>
+  <data name="SettingsAboutDescription" xml:space="preserve">
+    <value>Open-source client for macOS Screen Sharing. MIT license.</value>
+    <comment>Product description in About section.</comment>
+  </data>
+  <data name="SettingsColor16" xml:space="preserve">
+    <value>16-bit color</value>
+    <comment>Color depth option.</comment>
+  </data>
+  <data name="SettingsColorDepth" xml:space="preserve">
+    <value>Color depth</value>
+    <comment>Color depth selector for standard screen updates.</comment>
+  </data>
+  <data name="SettingsColorDepthDescription" xml:space="preserve">
+    <value>Used without HEVC video. 16-bit uses less bandwidth but may show banding.</value>
+    <comment>Hint for color depth selector.</comment>
+  </data>
+  <data name="SettingsCopied" xml:space="preserve">
+    <value>Copied</value>
+    <comment>Copy summary button feedback.</comment>
+  </data>
+  <data name="SettingsCopyFailed" xml:space="preserve">
+    <value>Couldn't copy. Try again</value>
+    <comment>Copy summary button feedback.</comment>
+  </data>
+  <data name="SettingsCopySummary" xml:space="preserve">
+    <value>Copy last session summary</value>
+    <comment>Button to copy the latest session metrics.</comment>
+  </data>
+  <data name="SettingsDiagnostics" xml:space="preserve">
+    <value>Diagnostics</value>
+    <comment>Section heading for connection metrics.</comment>
+  </data>
+  <data name="SettingsDisplay" xml:space="preserve">
+    <value>Display</value>
+    <comment>Section heading for Mac display and video options.</comment>
+  </data>
+  <data name="SettingsFullColor" xml:space="preserve">
+    <value>Full color (32-bit)</value>
+    <comment>Color depth option.</comment>
+  </data>
+  <data name="SettingsFullHd" xml:space="preserve">
+    <value>1920 × 1080 (Full HD)</value>
+    <comment>Virtual display resolution choice.</comment>
+  </data>
+  <data name="SettingsLanguage" xml:space="preserve">
+    <value>Language</value>
+    <comment>Interface language selector.</comment>
+  </data>
+  <data name="SettingsLanguageRestart" xml:space="preserve">
+    <value>Restart OrchardScreen to apply.</value>
+    <comment>Hint beneath the interface language setting.</comment>
+  </data>
+  <data name="SettingsLanguageSystem" xml:space="preserve">
+    <value>System default</value>
+    <comment>Language option that follows the operating system.</comment>
+  </data>
+  <data name="SettingsLauncher" xml:space="preserve">
+    <value>Launcher</value>
+    <comment>Section heading for settings of the window that lists Macs.</comment>
+  </data>
+  <data name="SettingsMacDisplay" xml:space="preserve">
+    <value>Mac display</value>
+    <comment>Selector for the remote display and resolution.</comment>
+  </data>
+  <data name="SettingsMacDisplayDescription" xml:space="preserve">
+    <value>A virtual display, or the Mac's main display at its own resolution.</value>
+    <comment>Hint for the remote display selector.</comment>
+  </data>
+  <data name="SettingsMainDisplay" xml:space="preserve">
+    <value>Mac's main display</value>
+    <comment>Remote display choice using the existing main display.</comment>
+  </data>
+  <data name="SettingsMatchWindow" xml:space="preserve">
+    <value>Match window</value>
+    <comment>Display choice that follows the size of the viewer window.</comment>
+  </data>
+  <data name="SettingsNewConnections" xml:space="preserve">
+    <value>Applies to new connections.</value>
+    <comment>Hint below the Display section heading.</comment>
+  </data>
+  <data name="SettingsNoSessions" xml:space="preserve">
+    <value>No recorded sessions</value>
+    <comment>Copy summary button feedback.</comment>
+  </data>
+  <data name="SettingsOpenMetrics" xml:space="preserve">
+    <value>Open metrics folder</value>
+    <comment>Link to local metrics folder.</comment>
+  </data>
+  <data name="SettingsPictures" xml:space="preserve">
+    <value>Screen pictures</value>
+    <comment>Switch to save screenshots on the Mac cards.</comment>
+  </data>
+  <data name="SettingsPicturesDescription" xml:space="preserve">
+    <value>Shows each Mac's last screen on its card. Stored on this PC; turning this off deletes them.</value>
+    <comment>Hint for screen pictures switch.</comment>
+  </data>
+  <data name="SettingsReadFailed" xml:space="preserve">
+    <value>Couldn't read metrics</value>
+    <comment>Copy summary button feedback.</comment>
+  </data>
+  <data name="SettingsReportIssue" xml:space="preserve">
+    <value>Report an issue</value>
+    <comment>Link to open a GitHub issue.</comment>
+  </data>
+  <data name="SettingsRetina" xml:space="preserve">
+    <value>1920 × 1080 (Retina 2×)</value>
+    <comment>Virtual display resolution choice at double pixel density.</comment>
+  </data>
+  <data name="SettingsSaveMetrics" xml:space="preserve">
+    <value>Save connection metrics</value>
+    <comment>Switch to record performance data.</comment>
+  </data>
+  <data name="SettingsSaveMetricsDescription" xml:space="preserve">
+    <value>Records per-second stats on this PC for troubleshooting.</value>
+    <comment>Hint for metrics switch.</comment>
+  </data>
+  <data name="SettingsTitle" xml:space="preserve">
+    <value>Settings</value>
+    <comment>Settings page title and navigation button.</comment>
+  </data>
+  <data name="SettingsUltraHd" xml:space="preserve">
+    <value>3840 × 2160 (4K)</value>
+    <comment>Virtual display resolution choice.</comment>
+  </data>
+  <data name="SettingsVideo" xml:space="preserve">
+    <value>HEVC video</value>
+    <comment>Switch to enable video streaming from the Mac.</comment>
+  </data>
+  <data name="SettingsVideoDescription" xml:space="preserve">
+    <value>Smoother motion, and Mac audio. Falls back to standard screen updates when unavailable.</value>
+    <comment>Hint for HEVC video switch.</comment>
+  </data>
+  <data name="SettingsVideoUnavailable" xml:space="preserve">
+    <value>The FFmpeg libraries bundled with OrchardScreen weren't found next to the app.</value>
+    <comment>Replaces the HEVC hint when video is unavailable.</comment>
+  </data>
+  <data name="TransferBytes" xml:space="preserve">
+    <value>{0} bytes</value>
+    <comment>File copy progress size. {0} is a byte count other than one.</comment>
+  </data>
+  <data name="TransferCancelled" xml:space="preserve">
+    <value>File copy cancelled.</value>
+    <comment>Notice after cancelling a file transfer.</comment>
+  </data>
+  <data name="TransferCopiedMany" xml:space="preserve">
+    <value>Copied {0} items to the Mac.</value>
+    <comment>{0} is the number of files and folders copied.</comment>
+  </data>
+  <data name="TransferCopiedOne" xml:space="preserve">
+    <value>Copied “{0}” to the Mac.</value>
+    <comment>{0} is the file or folder name.</comment>
+  </data>
+  <data name="TransferCopyToMac" xml:space="preserve">
+    <value>Copy to Mac</value>
+    <comment>Drag-and-drop caption over the remote display.</comment>
+  </data>
+  <data name="TransferCopyingMany" xml:space="preserve">
+    <value>Copying {0} items to the Mac</value>
+    <comment>Progress title. {0} is the number of files and folders.</comment>
+  </data>
+  <data name="TransferCopyingOne" xml:space="preserve">
+    <value>Copying “{0}” to the Mac</value>
+    <comment>Progress title. {0} is the file or folder name.</comment>
+  </data>
+  <data name="TransferFailed" xml:space="preserve">
+    <value>Couldn't copy “{0}” to the Mac.</value>
+    <comment>{0} is the file or folder name.</comment>
+  </data>
+  <data name="TransferFailedLocal" xml:space="preserve">
+    <value>Couldn't copy “{0}” to the Mac because it couldn't be read on this PC.</value>
+    <comment>{0} is the file or folder name.</comment>
+  </data>
+  <data name="TransferFailedMac" xml:space="preserve">
+    <value>Couldn't copy “{0}” to the Mac (Mac error {1}).</value>
+    <comment>{0} is the file or folder name. {1} is the Mac error code.</comment>
+  </data>
+  <data name="TransferFailedTimeout" xml:space="preserve">
+    <value>Couldn't copy “{0}” to the Mac because the Mac stopped responding.</value>
+    <comment>{0} is the file or folder name.</comment>
+  </data>
+  <data name="TransferItem" xml:space="preserve">
+    <value>item {0} of {1}</value>
+    <comment>Progress. {0} is the current item number, {1} is the total item count.</comment>
+  </data>
+  <data name="TransferNotAccepted" xml:space="preserve">
+    <value>Nothing on the Mac accepted the files. Drop them on a Finder window or the desktop.</value>
+    <comment>Notice after a drop outside a valid destination.</comment>
+  </data>
+  <data name="TransferOneByte" xml:space="preserve">
+    <value>1 byte</value>
+    <comment>File copy progress size, singular.</comment>
+  </data>
+  <data name="TransferPartial" xml:space="preserve">
+    <value>Copied {0} of {1} items. Couldn't copy “{2}”.</value>
+    <comment>{0} is the number copied, {1} the total item count and {2} the first failed file or folder name.</comment>
+  </data>
+  <data name="TransferPartialLocal" xml:space="preserve">
+    <value>Copied {0} of {1} items. Couldn't copy “{2}” because it couldn't be read on this PC.</value>
+    <comment>{0} is the number copied, {1} the total item count and {2} the first failed file or folder name.</comment>
+  </data>
+  <data name="TransferPartialMac" xml:space="preserve">
+    <value>Copied {0} of {1} items. Couldn't copy “{2}” (Mac error {3}).</value>
+    <comment>{0} is the number copied, {1} the total item count and {2} the first failed file or folder name. {3} is the Mac error code.</comment>
+  </data>
+  <data name="TransferPartialTimeout" xml:space="preserve">
+    <value>Copied {0} of {1} items. Couldn't copy “{2}” because the Mac stopped responding.</value>
+    <comment>{0} is the number copied, {1} the total item count and {2} the first failed file or folder name.</comment>
+  </data>
+  <data name="TransferPreparing" xml:space="preserve">
+    <value>Preparing…</value>
+    <comment>File copy progress before the total size is known.</comment>
+  </data>
+  <data name="TransferProgress" xml:space="preserve">
+    <value>{0} of {1}</value>
+    <comment>{0} is the amount sent, {1} is the total size. Both include units.</comment>
+  </data>
+  <data name="TransferRefused" xml:space="preserve">
+    <value>This Mac doesn't accept dropped files.</value>
+    <comment>Notice when file transfer is unavailable.</comment>
+  </data>
+  <data name="TransferRenamed" xml:space="preserve">
+    <value>Copied “{0}” to the Mac as “{1}”.</value>
+    <comment>{0} is the original file or folder name, {1} the new name on the Mac.</comment>
+  </data>
+  <data name="TransferWaiting" xml:space="preserve">
+    <value>{0} more waiting</value>
+    <comment>{0} is the number of queued batches of files.</comment>
+  </data>
+  <data name="ViewerActualSize" xml:space="preserve">
+    <value>Actual size</value>
+    <comment>Show the picture at its original pixel size.</comment>
+  </data>
+  <data name="ViewerActualSizeTip" xml:space="preserve">
+    <value>1:1 physical pixels</value>
+    <comment>Actual size button tooltip. Each Mac pixel occupies one local pixel.</comment>
+  </data>
+  <data name="ViewerDisconnect" xml:space="preserve">
+    <value>Disconnect</value>
+    <comment>Command to end the current Mac session.</comment>
+  </data>
+  <data name="ViewerDisconnected" xml:space="preserve">
+    <value>Disconnected</value>
+    <comment>Title shown after a session ends.</comment>
+  </data>
+  <data name="ViewerExitFullScreen" xml:space="preserve">
+    <value>Exit full screen</value>
+    <comment>Command and accessible name for leaving full screen.</comment>
+  </data>
+  <data name="ViewerExitFullScreenHint" xml:space="preserve">
+    <value>Ctrl+Alt+Shift+F exits full screen</value>
+    <comment>Hint shown after entering full screen. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerExitFullScreenTip" xml:space="preserve">
+    <value>Exit full screen (Ctrl+Alt+Shift+F)</value>
+    <comment>Exit full screen button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerFit" xml:space="preserve">
+    <value>Fit</value>
+    <comment>Short button label. Scale the picture to fit the viewer window.</comment>
+  </data>
+  <data name="ViewerFitWindow" xml:space="preserve">
+    <value>Fit to window</value>
+    <comment>Scale the picture locally to fit the viewer window.</comment>
+  </data>
+  <data name="ViewerFullScreen" xml:space="preserve">
+    <value>Full screen</value>
+    <comment>Command and accessible name for entering full screen.</comment>
+  </data>
+  <data name="ViewerFullScreenTip" xml:space="preserve">
+    <value>Full screen (Ctrl+Alt+Shift+F)</value>
+    <comment>Enter full screen button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerKeyboardReleased" xml:space="preserve">
+    <value>Keyboard released</value>
+    <comment>Subtitle when keystrokes go to the local computer.</comment>
+  </data>
+  <data name="ViewerKeyboardReleasedNotice" xml:space="preserve">
+    <value>Keyboard released. Click the screen or press Ctrl+Alt+Shift+G to resume.</value>
+    <comment>Notice when the Mac stops receiving keystrokes. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerLinuxKeysByLabel" xml:space="preserve">
+    <value>Alt → Option, Super → Command</value>
+    <comment>Map Linux modifier keys to Mac keys by label.</comment>
+  </data>
+  <data name="ViewerLinuxKeysByPosition" xml:space="preserve">
+    <value>Alt → Command, Super → Option</value>
+    <comment>Map Linux modifier keys to Mac keys by position.</comment>
+  </data>
+  <data name="ViewerMatchWindow" xml:space="preserve">
+    <value>Match window</value>
+    <comment>Change the Mac display resolution to match the viewer window.</comment>
+  </data>
+  <data name="ViewerMatchWindowRefused" xml:space="preserve">
+    <value>Match window (needs High-Performance mode)</value>
+    <comment>Disabled Match window menu item. Use the macOS name for High-Performance mode.</comment>
+  </data>
+  <data name="ViewerMatchWindowRefusedNotice" xml:space="preserve">
+    <value>Match window is unavailable: this Mac didn't allow High-Performance mode, so it keeps its own resolution.</value>
+    <comment>Notice explaining the disabled Match window setting.</comment>
+  </data>
+  <data name="ViewerMatchWindowRefusedTip" xml:space="preserve">
+    <value>Needs High-Performance mode</value>
+    <comment>Disabled Match window button tooltip. Use the macOS name for High-Performance mode.</comment>
+  </data>
+  <data name="ViewerMatchWindowTip" xml:space="preserve">
+    <value>Resize the Mac's display to match this window</value>
+    <comment>Match window button tooltip.</comment>
+  </data>
+  <data name="ViewerMetricsSaveFailed" xml:space="preserve">
+    <value>Couldn't save connection metrics: {0}</value>
+    <comment>Notice. {0} is the error message from the metrics recorder.</comment>
+  </data>
+  <data name="ViewerModifierKeys" xml:space="preserve">
+    <value>Modifier keys</value>
+    <comment>Submenu for choosing how local modifier keys map to Mac keys.</comment>
+  </data>
+  <data name="ViewerMoreOptions" xml:space="preserve">
+    <value>More options</value>
+    <comment>Accessible name for the button that opens the session menu.</comment>
+  </data>
+  <data name="ViewerMoreOptionsTip" xml:space="preserve">
+    <value>More options (Ctrl+Alt+Shift+M)</value>
+    <comment>Session menu button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerMovePointer" xml:space="preserve">
+    <value>Move pointer across displays</value>
+    <comment>Menu command to let the pointer move between Mac displays.</comment>
+  </data>
+  <data name="ViewerNewConnection" xml:space="preserve">
+    <value>New connection…</value>
+    <comment>Menu item that opens the launcher for another connection.</comment>
+  </data>
+  <data name="ViewerPasswordRejected" xml:space="preserve">
+    <value>Your saved password wasn't accepted. Sign in again to update it.</value>
+    <comment>Notice after reconnecting with a saved password fails.</comment>
+  </data>
+  <data name="ViewerPinBar" xml:space="preserve">
+    <value>Pin bar</value>
+    <comment>Keep the full-screen toolbar visible.</comment>
+  </data>
+  <data name="ViewerPointerActive" xml:space="preserve">
+    <value>Pointer across displays (Ctrl+Alt+Shift+P)</value>
+    <comment>Subtitle while the pointer can move between Mac displays. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerPointerNeedsDisplays" xml:space="preserve">
+    <value>The Mac has only one display.</value>
+    <comment>Notice when the user tries to move across Mac displays.</comment>
+  </data>
+  <data name="ViewerPointerNeedsVideo" xml:space="preserve">
+    <value>Moving the pointer across displays needs HEVC video.</value>
+    <comment>Notice when the user tries to move across Mac displays without HEVC video.</comment>
+  </data>
+  <data name="ViewerPointerNotice" xml:space="preserve">
+    <value>The pointer moves across all Mac displays. Press Ctrl+Alt+Shift+P to release it.</value>
+    <comment>Notice when the pointer can move between Mac displays. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerPointerOneDisplay" xml:space="preserve">
+    <value>Pointer released: the Mac now has one display.</value>
+    <comment>Notice when pointer control across displays ends after the display layout changes.</comment>
+  </data>
+  <data name="ViewerPointerVideoStopped" xml:space="preserve">
+    <value>Pointer released: HEVC video stopped.</value>
+    <comment>Notice when video stops during pointer control across displays.</comment>
+  </data>
+  <data name="ViewerReconnect" xml:space="preserve">
+    <value>Reconnect</value>
+    <comment>Button to connect to the same Mac again.</comment>
+  </data>
+  <data name="ViewerReconnecting" xml:space="preserve">
+    <value>Reconnecting to {0}…</value>
+    <comment>Progress title. {0} is the Mac's display name.</comment>
+  </data>
+  <data name="ViewerReleaseKeyboard" xml:space="preserve">
+    <value>Release keyboard</value>
+    <comment>Send keystrokes to the local computer again.</comment>
+  </data>
+  <data name="ViewerReleaseKeyboardTip" xml:space="preserve">
+    <value>Release keyboard (Ctrl+Alt+Shift+G)</value>
+    <comment>Release keyboard button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerResumeKeyboard" xml:space="preserve">
+    <value>Resume keyboard</value>
+    <comment>Resume sending keystrokes to the Mac.</comment>
+  </data>
+  <data name="ViewerResumeKeyboardTip" xml:space="preserve">
+    <value>Resume keyboard (Ctrl+Alt+Shift+G)</value>
+    <comment>Resume keyboard button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerSignIn" xml:space="preserve">
+    <value>Sign in…</value>
+    <comment>Button to return to the launcher and sign in to the Mac again.</comment>
+  </data>
+  <data name="ViewerSyncClipboard" xml:space="preserve">
+    <value>Sync clipboard</value>
+    <comment>Command to synchronize the local and Mac clipboards.</comment>
+  </data>
+  <data name="ViewerUnpinBar" xml:space="preserve">
+    <value>Unpin bar</value>
+    <comment>Let the full-screen toolbar hide automatically.</comment>
+  </data>
+  <data name="ViewerWindowsKeysByLabel" xml:space="preserve">
+    <value>By key label (Alt → Option, Win → Command)</value>
+    <comment>Map modifier keys by label. Win is the Windows key.</comment>
+  </data>
+  <data name="ViewerWindowsKeysByPosition" xml:space="preserve">
+    <value>By position (Alt → Command, Win → Option)</value>
+    <comment>Map modifier keys by position. Win is the Windows key.</comment>
+  </data>
+  <data name="AudioOutputStopped" xml:space="preserve">
+    <value>The audio output stopped.</value>
+    <comment>Detail after 'Mac audio stopped:' when this computer's playback device stops.</comment>
+  </data>
+  <data name="AudioOpenFailed" xml:space="preserve">
+    <value>Couldn't open the audio output: {0}.</value>
+    <comment>Detail after 'Mac audio stopped:'. {0} is the PulseAudio error text.</comment>
+  </data>
+  <data name="AudioWriteFailed" xml:space="preserve">
+    <value>Writing audio failed: {0}.</value>
+    <comment>Detail after 'Mac audio stopped:'. {0} is the PulseAudio error text.</comment>
+  </data>
+  <data name="CommonScrollHere" xml:space="preserve">
+    <value>Scroll Here</value>
+    <comment>Scroll bar context menu.</comment>
+  </data>
+  <data name="CommonScrollTop" xml:space="preserve">
+    <value>Top</value>
+    <comment>Scroll bar context menu: scroll to the top.</comment>
+  </data>
+  <data name="CommonScrollBottom" xml:space="preserve">
+    <value>Bottom</value>
+    <comment>Scroll bar context menu: scroll to the bottom.</comment>
+  </data>
+  <data name="CommonPageUp" xml:space="preserve">
+    <value>Page Up</value>
+    <comment>Scroll bar context menu.</comment>
+  </data>
+  <data name="CommonPageDown" xml:space="preserve">
+    <value>Page Down</value>
+    <comment>Scroll bar context menu.</comment>
+  </data>
+  <data name="CommonScrollUp" xml:space="preserve">
+    <value>Scroll Up</value>
+    <comment>Scroll bar context menu.</comment>
+  </data>
+  <data name="CommonScrollDown" xml:space="preserve">
+    <value>Scroll Down</value>
+    <comment>Scroll bar context menu.</comment>
+  </data>
+</root>

@@ -1,4 +1,4 @@
-using OrchardScreen.Viewer.Diagnostics;
+using OrchardScreen.Diagnostics;
 
 namespace OrchardScreen.Cli;
 

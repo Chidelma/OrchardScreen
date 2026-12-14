@@ -1,6 +1,6 @@
 using Avalonia;
 using OrchardScreen.Linux;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Display;
 
 namespace OrchardScreen.Linux.Tests;
 

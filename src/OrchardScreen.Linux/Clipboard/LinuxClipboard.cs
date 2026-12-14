@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 
 namespace OrchardScreen.Linux.Clipboard;
 
@@ -10,7 +10,7 @@ namespace OrchardScreen.Linux.Clipboard;
 /// sequence number or change event, so this keeps its own: <see cref="Refresh"/> reads the clipboard, and counts a
 /// new copy when the content differs or another app took the clipboard over. Every method except the lazy render
 /// path runs on the clipboard worker; Avalonia's clipboard is used on the UI thread, which never waits for the worker.</summary>
-internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread = null) : IWindowsClipboard
+internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread = null) : ILocalClipboard
 {
     private readonly IUiThread ui = uiThread ?? AvaloniaUiThread.Instance;
     internal static readonly DataFormat<byte[]> OwnerFormat = DataFormat.CreateBytesApplicationFormat("dev.orchardscreen.owner");
@@ -62,14 +62,14 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
 
     /// <summary>The copy as the shared state pushes it, with the same classes as Windows: a password manager's copy
     /// is secret, and copied files are unsupported, so the Mac gets the reminder to drag them instead.</summary>
-    public WindowsSnapshot? Read(uint expectedSequence)
+    public LocalSnapshot? Read(uint expectedSequence)
     {
         if (Sequence != expectedSequence || Owned) return null;
         var snapshot = OnUi(() => Snapshot(expectedSequence));
         return Sequence == expectedSequence ? snapshot : null;
     }
 
-    private async Task<WindowsSnapshot?> Snapshot(uint sequence)
+    private async Task<LocalSnapshot?> Snapshot(uint sequence)
     {
         using var data = await clipboard.TryGetDataAsync();
         if (data is null) return new(sequence, ClipboardClass.Empty);
@@ -114,7 +114,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
         return value.Task;
     }
 
-    public bool Render(ClipboardFlavor format, WindowsContent content)
+    public bool Render(ClipboardFlavor format, LocalContent content)
     {
         if (format == ClipboardFlavor.Dib) return true; // Linux apps take PNG; there is no DIB to offer.
         var value = Value(format, content);
@@ -128,7 +128,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
         return true;
     }
 
-    public bool RenderAll(ClipboardFlavor formats, WindowsContent content)
+    public bool RenderAll(ClipboardFlavor formats, LocalContent content)
     {
         MacClipboardTransfer? transfer;
         lock (gate) transfer = owned ? published : null;
@@ -164,7 +164,7 @@ internal sealed class LinuxClipboard(IClipboard clipboard, IUiThread? uiThread =
     }
 
     /// <summary>The value a Linux app receives: text with Linux line endings, or the PNG bytes.</summary>
-    private static object? Value(ClipboardFlavor format, WindowsContent content) => format switch
+    private static object? Value(ClipboardFlavor format, LocalContent content) => format switch
     {
         ClipboardFlavor.Text => content.Text?.Replace("\r\n", "\n"),
         ClipboardFlavor.Png => content.Bitmap?.Png,

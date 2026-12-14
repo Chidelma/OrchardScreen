@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$data = Join-Path $PSScriptRoot '../tests/OrchardScreen.Windows.Tests/Data'
+$data = Join-Path $PSScriptRoot '../tests/Fixtures/Media'
 $colors = "geq=lum='if(eq(N,0),16,if(eq(N,1),235,if(eq(N,2),81,145)))':cb='if(lt(N,2),128,if(eq(N,2),90,54))':cr='if(lt(N,2),128,if(eq(N,2),240,34))'"
 $gray = "geq=lum='64+N*40':cb=128:cr=128"
 
@@ -69,6 +69,6 @@ for index in range(22):
     if index >= 2:
         output += struct.pack('<H', size) + packet
     offset += size
-Path('tests/OrchardScreen.Windows.Tests/Data/eld-stereo.bin').write_bytes(output)
+Path('tests/Fixtures/Media/eld-stereo.bin').write_bytes(output)
 PY
 #>

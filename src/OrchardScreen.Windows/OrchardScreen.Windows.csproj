@@ -7,7 +7,9 @@
     <WindowsPackageType>None</WindowsPackageType>
     <!-- Ship the Windows App Runtime beside the exe, so it runs without installing the runtime. -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <SatelliteResourceLanguages>en-US;zh-CN</SatelliteResourceLanguages>
+    <!-- Managed satellites use neutral names (zh-Hans, ja); the App SDK's native .mui folders use regional ones. -->
+    <SatelliteResourceLanguages>en;zh-Hans;ja;en-US;zh-CN;ja-JP</SatelliteResourceLanguages>
+    <WindowsMuiLanguages>en-US;zh-CN;ja-JP</WindowsMuiLanguages>
     <Platforms>x64;ARM64</Platforms>
     <!-- x64 by default; pass -r win-arm64 -p:Platform=ARM64 for a native ARM64 build. -->
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
@@ -25,16 +27,17 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
   </ItemGroup>
   <ItemGroup>
-    <Using Include="OrchardScreen.Viewer" />
-    <Using Include="OrchardScreen.Viewer.Hosts" />
+    <Using Include="OrchardScreen.Desktop" />
+    <Using Include="OrchardScreen.Desktop.Hosts" />
     <Using Include="OrchardScreen.Media" />
     <Using Include="OrchardScreen.Media.Audio" />
     <Using Include="OrchardScreen.Media.Video" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
-    <ProjectReference Include="..\OrchardScreen.Client\OrchardScreen.Client.csproj" />
-    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+    <ProjectReference Include="../OrchardScreen.Desktop/OrchardScreen.Desktop.csproj" />
+    <ProjectReference Include="../OrchardScreen.Diagnostics/OrchardScreen.Diagnostics.csproj" />
     <ProjectReference Include="../OrchardScreen.Media/OrchardScreen.Media.csproj" />
   </ItemGroup>
   <ItemGroup>
@@ -54,7 +57,7 @@
   <!-- App SDK self-contained targets copy native MUI files independently of managed satellites. -->
   <Target Name="FilterPublishedMuiLanguages" AfterTargets="ComputeFilesToPublish">
     <ItemGroup>
-      <_PublishLanguage Include="$(SatelliteResourceLanguages)" />
+      <_PublishLanguage Include="$(WindowsMuiLanguages)" />
       <_PublishLanguage Update="@(_PublishLanguage)" Language="%(_PublishLanguage.Identity)" />
       <_ExcludedMui Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Extension)' == '.mui'"
                     Language="$([System.IO.Path]::GetDirectoryName('%(ResolvedFileToPublish.RelativePath)'))" />

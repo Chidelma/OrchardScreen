@@ -1,6 +1,5 @@
 using System.Threading.Channels;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
 
 namespace OrchardScreen.Media.Audio;
 
@@ -12,7 +11,7 @@ internal sealed class SessionAudio : IAsyncDisposable
     private readonly Channel<MediaSession> announced = Channel.CreateUnbounded<MediaSession>();
     private readonly Task worker;
 
-    private readonly MetricsRecorder? metrics;
+    private readonly IMediaMetrics? metrics;
     private readonly AudioOutputFactory open;
     private readonly Func<short[], int, int, long> write;
     private readonly Lock playbackLock = new();
@@ -23,7 +22,7 @@ internal sealed class SessionAudio : IAsyncDisposable
     private bool lowLatency;
     private string? unavailableReason;
 
-    internal SessionAudio(RfbSession session, Action<string> report, MetricsRecorder? metrics,
+    internal SessionAudio(RfbSession session, Action<Exception> report, IMediaMetrics? metrics,
         AudioOutputFactory open, Func<short[], int, int, long>? write = null)
     {
         this.session = session;
@@ -44,7 +43,7 @@ internal sealed class SessionAudio : IAsyncDisposable
         lock (playbackLock) announced.Writer.TryWrite(media);
     }
 
-    private async Task Play(Action<string> report)
+    private async Task Play(Action<Exception> report)
     {
         try
         {
@@ -57,7 +56,7 @@ internal sealed class SessionAudio : IAsyncDisposable
                 try { await PlayStream(media).ConfigureAwait(false); }
                 catch (Exception error)
                 {
-                    if (!stop.IsCancellationRequested) report($"Mac audio stopped: {error.Message}");
+                    if (!stop.IsCancellationRequested) report(error);
                 }
             }
         }

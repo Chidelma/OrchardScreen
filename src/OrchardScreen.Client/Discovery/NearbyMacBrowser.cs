@@ -28,14 +28,7 @@ public sealed record NearbyMac(string Name, string HostName, int Port, IReadOnly
         }
     }
 
-    public string Details
-    {
-        get
-        {
-            string details = Addresses.Count > 0 && Address != HostName ? $"{HostName} · {Address}" : HostName;
-            return Source == NearbySource.Tailscale ? $"{details} · Tailscale" : details;
-        }
-    }
+    public string Details => Addresses.Count > 0 && Address != HostName ? $"{HostName} · {Address}" : HostName;
 }
 
 public static class NearbyMacBrowser

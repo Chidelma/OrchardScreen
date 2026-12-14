@@ -37,7 +37,7 @@ jobs:
         run: ./scripts/fetch-ffmpeg.ps1 -Runtime ${{ matrix.rid }}
       - run: dotnet test
         env:
-          ORCHARDSCREEN_REQUIRE_FFMPEG: ${{ runner.os == 'Linux' && '1' || '' }}
+          ORCHARDSCREEN_REQUIRE_FFMPEG: ${{ runner.os != 'macOS' && '1' || '' }}
       - if: matrix.rid == 'linux-x64'
         run: |
           node --test scripts/repo-guard.test.mjs

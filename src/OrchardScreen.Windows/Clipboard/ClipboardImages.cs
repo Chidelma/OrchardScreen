@@ -1,7 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 using Windows.Graphics.Imaging;
 
 namespace OrchardScreen.Windows.Clipboard;

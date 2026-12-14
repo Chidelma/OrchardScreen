@@ -80,6 +80,54 @@ function* links(prose) {
   }
 }
 
+function hasUiWords(text) {
+  return /\p{L}/u.test(text.replace(/\bOrchardScreen\b/g, ''));
+}
+
+function xamlText(source, violation) {
+  const xml = source.replace(/<!--[\s\S]*?-->/g, comment => ' '.repeat(comment.length));
+  function literal(value) {
+    const text = value.trim().replace(/&#(x[\da-fA-F]+|\d+);/g, (_, code) =>
+      String.fromCodePoint(code.startsWith('x') ? parseInt(code.slice(1), 16) : Number(code)));
+    return !/^\{(?!\}).*\}$/s.test(text) && hasUiWords(text.replace(/&(?:amp|quot|apos|lt|gt);/g, ''));
+  }
+  const attribute = /(?<=\s)(Text|Content|Header|Title|PlaceholderText|Description|Message|PrimaryButtonText|CloseButtonText|ToolTipService\.ToolTip|ToolTip\.Tip|AutomationProperties\.Name|DragUIOverride\.Caption)\s*=\s*(["'])(.*?)\2/gs;
+  for (const match of xml.matchAll(attribute)) {
+    if (literal(match[3])) violation(match.index);
+  }
+  const element = /<(?:\w+:)?(?:\w*Button|\w*Item|CheckBox|ToggleSwitch|Label|ToolTip|TextBox|SelectableTextBlock|TextBlock|Run)(?=[\s>])[^>]*>([^<]+)/g;
+  for (const match of xml.matchAll(element)) {
+    if (literal(match[1])) violation(match.index);
+  }
+}
+
+function csharpText(source, violation) {
+  const call = /\b(?:ShowNotice|notice|ShowError|ShowDialogError|ShowEnded|StopDesktopPointer|ConfirmDialog\.Show|SetToolTip|SetTip)\s*\(/;
+  const property = /\b(?:Text|Content|Header|Title|Message|Caption|PrimaryButtonText|CloseButtonText)\s*=(?!=|>)/;
+  // Quotes inside an interpolation, e.g. $"{when.ToString("t")}", belong to the expression.
+  const interpolated = /\$@?"(?:\\.|[^"\\{\n]|\{\{|\{[^{}\n]*\})*"/;
+  const token = new RegExp([/\/\/[^\n]*|\/\*[\s\S]*?\*\//, interpolated, /"(?:\\.|[^"\\\n])*"/, call, property, /[(),;]/]
+    .map(pattern => pattern.source).join('|'), 'g');
+  // Only direct arguments count. A nested call may contain e.g. a diagnostic or a format pattern.
+  const calls = [];
+  let assigning = false;
+  for (const match of source.matchAll(token)) {
+    const part = match[0];
+    if (part.startsWith('/')) continue;
+    if (part.endsWith('"')) {
+      if (assigning || calls.at(-1)) {
+        // A host name, version or formatted count can be the whole label.
+        const text = part.replace(/\{[^{}]*\}|\\(?:u[\da-fA-F]{4}|.)/g, '');
+        if (hasUiWords(text)) violation(match.index);
+      }
+      continue;
+    }
+    if (part.endsWith('(')) calls.push(part !== '(');
+    if (part === ')') calls.pop();
+    assigning = part.endsWith('=');
+  }
+}
+
 function sourceChecks(file, source, report) {
   if (!self.has(file)) {
     source.split('\n').forEach((line, index) => {
@@ -90,6 +138,9 @@ function sourceChecks(file, source, report) {
     });
   }
   if (!/^(src|tests)\//.test(file)) return;
+  const literal = offset => report(source.slice(0, offset).split('\n').length, 'literal UI text; use Strings resources');
+  if (/^src\/OrchardScreen\.(?:Windows\/.*\.xaml|Linux\/.*\.axaml)$/.test(file)) xamlText(source, literal);
+  if (/^src\/OrchardScreen\.(?:Windows|Linux|Desktop)\/.*\.cs$/.test(file)) csharpText(source, literal);
   const violation = offset => report(source.slice(0, offset).split('\n').length, 'password argument or direct password output');
   for (const option of source.matchAll(/["']--password["']/gi)) violation(option.index);
 

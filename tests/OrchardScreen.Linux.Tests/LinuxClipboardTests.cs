@@ -5,11 +5,12 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using OrchardScreen.Client;
 using OrchardScreen.Linux.Clipboard;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 
 namespace OrchardScreen.Linux.Tests;
 
 /// <summary>Runs Avalonia's headless clipboard on its own UI thread; the test thread plays the clipboard worker.</summary>
+[Collection("Avalonia headless")]
 public sealed class LinuxClipboardTests : IDisposable
 {
     private readonly HeadlessUnitTestSession ui = HeadlessUnitTestSession.StartNew(typeof(LinuxClipboardTests));
@@ -59,7 +60,7 @@ public sealed class LinuxClipboardTests : IDisposable
         linux.RenderRequested = flavor => Task.Run(() =>
         {
             Interlocked.Increment(ref renders);
-            linux.Render(flavor, new WindowsContent("one\r\ntwo", null));
+            linux.Render(flavor, new LocalContent("one\r\ntwo", null));
         });
         linux.Refresh();
         uint before = linux.Sequence;
@@ -143,7 +144,7 @@ public sealed class LinuxClipboardTests : IDisposable
         Assert.True(linux.Publish(ClipboardFlavor.Text, concealed: false, linux.Sequence));
 
         Assert.Null(OnUi(() => clipboard.TryGetTextAsync(), ct));
-        Assert.False(linux.Render(ClipboardFlavor.Png, new WindowsContent("text only", null)));
+        Assert.False(linux.Render(ClipboardFlavor.Png, new LocalContent("text only", null)));
     }
 
     [Fact(Timeout = 10000)]

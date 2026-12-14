@@ -1,0 +1,10 @@
+<Project>
+  <!-- NativeAOT compiles in only package satellites (AssetType=resources); a ProjectReference's satellites, such as
+       OrchardScreen.Desktop's translations, would be left as loose files the native binary never loads. -->
+  <Target Name="CompileReferencedSatellites" AfterTargets="_ComputeIlcCompileInputs" Condition="'$(PublishAot)' == 'true'">
+    <ItemGroup>
+      <IlcSatelliteAssembly Include="@(ResolvedFileToPublish)"
+        Condition="'%(Extension)' == '.dll' and $([System.String]::Copy('%(Filename)').EndsWith('.resources')) and '%(ResolvedFileToPublish.AssetType)' != 'resources'" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -51,6 +51,98 @@ test('rejects tracked references and credentials in code, with file and line onl
     assert.ok(errors.some(e => e.startsWith(file + ':1:')), file);
 });
 
+test('desktop markup keeps display text in resources, including element content', t => {
+  const win = 'src/OrchardScreen.Windows/Views/Launcher.xaml';
+  const linux = 'src/OrchardScreen.Linux/App.axaml';
+  const attributes = ['Text', 'Content', 'Header', 'Title', 'PlaceholderText', 'Description', 'Message',
+    'PrimaryButtonText', 'CloseButtonText', 'ToolTipService.ToolTip', 'ToolTip.Tip', 'AutomationProperties.Name',
+    'DragUIOverride.Caption'];
+  const { root } = fixture(t, {
+    [win]: attributes.map(name => '<Control ' + name + '="Close" />').join('\n'),
+    [linux]: ['<Run>名前</Run>', '<TextBlock FontSize="12">Last connected</TextBlock>',
+      '<ComboBoxItem>Fit</ComboBoxItem>', "<Button Content = 'OK' />"].join('\n'),
+  });
+  const errors = checkRepo(root);
+  assert.equal(errors.length, attributes.length + 4, errors.join('\n'));
+  assert.ok(errors.includes(win + ':2: literal UI text; use Strings resources'));
+  assert.ok(errors.includes(linux + ':4: literal UI text; use Strings resources'));
+  writeFileSync(join(root, win), [
+    '<Window Title="OrchardScreen">', '<!-- <Run>Example</Run> -->',
+    '<NavigationViewItem Tag="All" Content="{x:Bind res:Strings.LauncherAll}" />',
+    '<MenuFlyoutItem Text="{x:Bind res:Strings.CommonCancel}" Tag="Recent" KeyboardAcceleratorTextOverride="Ctrl+X" />',
+    '<TextBlock Text="&#x2026;" />', '</Window>',
+  ].join('\n'));
+  writeFileSync(join(root, linux), '<Button Content="{x:Static res:Strings.CommonCancel}"><TextBlock Text="{Binding Title}" /></Button>');
+  assert.deepEqual(checkRepo(root), []);
+});
+
+test('desktop controls reject literal element text in XAML and AXAML', t => {
+  const files = ['src/OrchardScreen.Windows/Launcher.xaml', 'src/OrchardScreen.Linux/Launcher.axaml'];
+  const controls = [
+    '<Button>Disconnect</Button>', '<ToggleButton>Fit</ToggleButton>', '<HyperlinkButton>Help</HyperlinkButton>',
+    '<CheckBox>Remember</CheckBox>', '<RadioButton>Default</RadioButton>', '<MenuItem>Edit</MenuItem>',
+    '<MenuFlyoutItem>Forget</MenuFlyoutItem>', '<NavigationViewItem>Nearby</NavigationViewItem>',
+    '<ListBoxItem>Recent</ListBoxItem>', '<SelectableTextBlock>Disconnected</SelectableTextBlock>',
+  ];
+  const { root } = fixture(t, Object.fromEntries(files.map(file => [file, controls.join('\n')])));
+  const errors = checkRepo(root);
+  for (const file of files) assert.equal(errors.filter(e => e.startsWith(file + ':')).length, controls.length);
+});
+
+test('UI literals include one-word labels, both conditional branches and clipboard notices', t => {
+  const file = 'src/OrchardScreen.Linux/Viewer/ViewerWindow.axaml.cs';
+  const { root } = fixture(t, {
+    [file]: [
+      'disconnectItem = new() { Header = "Disconnect" };',
+      'DialogBusyText.Text = "Connecting…";',
+      'CloseButton.Content = reconnecting ? "Cancel" : "Close";',
+      'notice("Clipboard not synced: the Mac offered this image only as TIFF.");',
+      'ToolTip.SetTip(item, "Fit");',
+      'ShowNotice($"Copied {count}");',
+    ].join('\n'),
+  });
+  assert.deepEqual(checkRepo(root), [1, 2, 3, 3, 4, 5, 6].map(line => file + ':' + line + ': literal UI text; use Strings resources'));
+  writeFileSync(join(root, file), [
+    'Title = $"{host.DisplayName} — OrchardScreen";',
+    'VersionText.Text = $"OrchardScreen {typeof(App).Assembly.GetName().Version}";',
+    'NearbyCount.Text = count > 0 ? $"{nearby.Count:N0}" : "";',
+    'box.Text = $"{when.ToString("t", culture)}";',
+    'box.Text = "{0:N0} / {1:N0}";', 'notice($"({error.Message})");',
+    'item.InputGesture = KeyGesture.Parse("Ctrl+Alt+Shift+F");',
+    'Trace.WriteLine("Clipboard not synced");', 'item.Tag = "All";',
+  ].join('\n'));
+  assert.deepEqual(checkRepo(root), []);
+});
+
+test('desktop UI calls and property assignments flag direct English phrases', t => {
+  const win = 'src/OrchardScreen.Windows/Viewer/ViewerWindow.xaml.cs';
+  const linux = 'src/OrchardScreen.Linux/Views/Dialog.cs';
+  const viewer = 'src/OrchardScreen.Desktop/Launcher/LauncherForm.cs';
+  const calls = ['ShowNotice', 'ShowError', 'ShowDialogError', 'ShowEnded', 'Remote.StopDesktopPointer'];
+  const properties = ['box.Text', 'box.Content', 'box.Header', 'box.Title', 'box.Message', 'drag.Caption',
+    'PrimaryButtonText', 'CloseButtonText'];
+  const { root } = fixture(t, {
+    [win]: calls.map(name => name + '($"Could not connect to {name}");').join('\n'),
+    [linux]: ['ConfirmDialog.Show(this, Strings.Title,\n "Delete this Mac?", Strings.CommonForget);',
+      'ToolTip.SetTip(item, narrow ? "Add a Mac" : null);', 'ToolTipService.SetToolTip(item, "Copy summary");'].join('\n'),
+    [viewer]: properties.map(name => name + ' = "Last connected";').join('\n'),
+    'src/OrchardScreen.Cli/App.cs': 'ShowError("Connection failed");',
+    'src/OrchardScreen.Diagnostics/MetricsFormatter.cs': 'summary.Text = "Video latency";',
+    'tests/OrchardScreen.Windows.Tests/Form.cs': 'box.Text = "Example text";',
+  });
+  const errors = checkRepo(root);
+  assert.equal(errors.length, calls.length + properties.length + 3, errors.join('\n'));
+  assert.ok(errors.includes(linux + ':2: literal UI text; use Strings resources'));
+  writeFileSync(join(root, win), [
+    '// ShowError("Connection failed");', 'ShowNotice(Errors.Describe("internal failure"));',
+    'if (box.Text == "example value") ShowNotice(Strings.ViewerCopied);',
+    'Trace.WriteLine("Connection failed");', 'box.Title = "OrchardScreen";',
+  ].join('\n'));
+  writeFileSync(join(root, linux), 'ToolTip.SetTip(item, Strings.ViewerFit);');
+  writeFileSync(join(root, viewer), 'new Button { Content = Strings.CommonCancel, Tag = "internal tag" };');
+  assert.deepEqual(checkRepo(root), []);
+});
+
 test('relative Markdown, HTML, imports and duplicate heading anchors', t => {
   const { root } = fixture(t, {
     'CLAUDE.md': '@rules.md', 'rules.md': '# 标题!\n# 标题!\n## The `API` (v2)\nSetext\n---',

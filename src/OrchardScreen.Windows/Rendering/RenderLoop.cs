@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Diagnostics;
+using OrchardScreen.Desktop.Rendering;
 using SharpGen.Runtime;
 using Vortice.DXGI;
 using Vortice.Direct3D;
@@ -36,6 +36,7 @@ internal sealed class RenderLoop : IDisposable
     private List<VideoFeed>? endedFeeds;
     private MediaSession? video;
     private Action<MediaState>? stateChanged;
+    private Framebuffer? completeFramebuffer;
     private FrameSourceSelection sources; // guarded by inbox, snapshotted with pending
     private SurfaceSize surface;
     private ScaleMode mode;
@@ -82,15 +83,18 @@ internal sealed class RenderLoop : IDisposable
     }
 
     /// <summary>A card-sized copy of the next fully drawn picture. Null when the loop closes first.</summary>
-    public Task<CapturedPicture?> CapturePictureAsync()
+    public async Task<CapturedPicture?> CapturePictureAsync(CancellationToken timeout)
     {
+        var request = new TaskCompletionSource<CapturedPicture?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = timeout.Register(() => request.TrySetResult(null));
         lock (inbox)
         {
-            if (closed) return Task.FromResult<CapturedPicture?>(null);
-            pictureRequest ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (closed) return null;
+            pictureRequest?.TrySetResult(null);
+            pictureRequest = request;
             changed.Set();
-            return pictureRequest.Task;
         }
+        return await request.Task.ConfigureAwait(false);
     }
 
     private TaskCompletionSource<CapturedPicture?>? TakePictureRequest()
@@ -111,6 +115,7 @@ internal sealed class RenderLoop : IDisposable
             if ((width, height) != (next.Width, next.Height) || desktop.FramebufferRegion.DisplayId != next.FramebufferRegion.DisplayId)
             {
                 dimensions++;
+                completeFramebuffer = null;
                 foreach (var batch in pending) batch.Dispose();
                 pending.Clear();
             }
@@ -172,6 +177,7 @@ internal sealed class RenderLoop : IDisposable
             else
             {
                 sources = video is { State: not MediaState.Failed } ? new(fb) : sources.FramebufferUpdated(fb, fb.IsComplete);
+                completeFramebuffer = fb.IsComplete ? fb : null;
                 pending.Add(batch);
                 changed.Set();
             }
@@ -234,7 +240,7 @@ internal sealed class RenderLoop : IDisposable
     }
 
     private readonly record struct FrameSnapshot(
-        List<DirtyBatch> Batches, FrameSourceSelection Sources, VideoFeed? Feed, List<VideoFeed>? Ended,
+        List<DirtyBatch> Batches, Framebuffer? CompleteFramebuffer, FrameSourceSelection Sources, VideoFeed? Feed, List<VideoFeed>? Ended,
         SurfaceSize Surface, int Width, int Height, DisplayLayout Desktop,
         ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions);
 
@@ -243,7 +249,7 @@ internal sealed class RenderLoop : IDisposable
         lock (inbox)
         {
             if (closed) return null;
-            var frame = new FrameSnapshot(pending, sources, feed, endedFeeds,
+            var frame = new FrameSnapshot(pending, completeFramebuffer, sources, feed, endedFeeds,
                 surface, width, height, desktop, mode, panX, panY, layout, dimensions);
             pending = [];
             endedFeeds = null;
@@ -278,6 +284,7 @@ internal sealed class RenderLoop : IDisposable
         private CpuFrameSource? source;
         private VideoCanvas? canvas;
         private readonly PictureSnapshot snapshot = new();
+        private readonly PictureReadback readback = new();
         // Whether the framebuffer texture has received pixels since its size last changed.
         private bool sourceFresh;
         private PresentationRegion? videoRegion; // Where the presented video canvas sits on the Mac.
@@ -317,8 +324,7 @@ internal sealed class RenderLoop : IDisposable
                 }
                 PresentIfReady(frame);
             }
-            catch (SharpGenException ex) when (gpu is not null &&
-                (IsDeviceLost(ex.ResultCode.Code) || gpu.Device.DeviceRemovedReason.Failure))
+            catch (SharpGenException ex) when (gpu is not null && IsDeviceLost(gpu, ex))
             {
                 ReleaseDevice(reset: true, consumedVideo, snapshot?.Feed?.Media);
                 holdLastPresent = hasPermit = needsPresent = false;
@@ -334,17 +340,21 @@ internal sealed class RenderLoop : IDisposable
 
         private bool WaitForWork()
         {
-            if (!needsPresent) return WaitHandle.WaitAny(work) != 0;
-            if (hasPermit) return true;
-            // Keep consuming patches while DXGI is busy. A timeout only checks device health.
-            int signal;
-            do
+            // Present submits the copy; the short timeout polls it even on an idle desktop.
+            while (true)
             {
-                signal = WaitHandle.WaitAny(display!, 500);
-                if (signal == WaitHandle.WaitTimeout) gpu!.Device.DeviceRemovedReason.CheckError();
-            } while (signal == WaitHandle.WaitTimeout);
-            hasPermit = signal == 1;
-            return signal != 0;
+                if (readback.Pending) readback.Poll(gpu!);
+                if (needsPresent && hasPermit) return true;
+                int timeout = readback.Pending ? 16 : needsPresent ? 500 : Timeout.Infinite;
+                int signal = WaitHandle.WaitAny(needsPresent ? display! : work, timeout);
+                if (signal == WaitHandle.WaitTimeout)
+                {
+                    if (!readback.Pending) gpu!.Device.DeviceRemovedReason.CheckError();
+                    continue;
+                }
+                if (needsPresent) hasPermit = signal == 1;
+                return signal != 0;
+            }
         }
 
         private void RememberPatches(FrameSnapshot frame)
@@ -458,13 +468,11 @@ internal sealed class RenderLoop : IDisposable
             if (!owner.transition.HasSnapshot) snapshot.Dispose();
             if (snapshot.View is null) step = step with { Stage = TransitionStage.None };
             DrawFrame(step, presentedCanvas, view);
-            // Only a settled picture: a transition still shows the old one.
-            if (step.Stage == TransitionStage.None && ready && owner.TakePictureRequest() is { } request)
-            {
-                using var back = target!.Chain.GetBuffer<ID3D11Texture2D>(0);
-                try { request.TrySetResult(PictureReadback.Read(gpu!, back, PictureRect.Of(view))); }
-                catch { request.TrySetResult(null); throw; }
-            }
+            // Completeness belongs to the batch we just drew. A later update may already be in the inbox.
+            if (step.Stage == TransitionStage.None && ready && !readback.Pending &&
+                (presentedCanvas is not null || frame.CompleteFramebuffer is { IsComplete: true } complete &&
+                    complete == owner.session.Framebuffer) && owner.TakePictureRequest() is { } request)
+                readback.Begin(gpu!, request, () => target!.Chain.GetBuffer<ID3D11Texture2D>(0), PictureRect.Of(view));
             if (step.Capture)
             {
                 using var back = target!.Chain.GetBuffer<ID3D11Texture2D>(0);
@@ -518,6 +526,7 @@ internal sealed class RenderLoop : IDisposable
 
         private void ReleaseDevice(bool reset, bool consumedVideo, MediaSession? rendering = null)
         {
+            readback.Dispose();
             owner.Publish(0);
             target?.Dispose();
             target = null;
@@ -548,7 +557,9 @@ internal sealed class RenderLoop : IDisposable
         stopVideo("The graphics device was reset.", MediaEndReason.GraphicsDeviceReset);
     }
 
-    private static bool IsDeviceLost(int hr) => (uint)hr is 0x887A0005 or 0x887A0006 or 0x887A0007 or 0x887A0020;
+    internal static bool IsDeviceLost(FrameRenderer gpu, Exception error) =>
+        error is SharpGenException ex && ((uint)ex.ResultCode.Code is 0x887A0005 or 0x887A0006 or 0x887A0007 or 0x887A0020 ||
+            gpu.Device.DeviceRemovedReason.Failure);
 
     public void Dispose()
     {

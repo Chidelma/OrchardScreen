@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using OrchardScreen.Windows.Clipboard;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 using OrchardScreen.Client;
 using System.ComponentModel;
 
