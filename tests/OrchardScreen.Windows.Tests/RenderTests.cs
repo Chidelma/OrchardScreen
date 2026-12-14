@@ -1,5 +1,5 @@
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Rendering;
 using OrchardScreen.Windows.Rendering;
 using Vortice.DXGI;
 using Vortice.Direct3D11;

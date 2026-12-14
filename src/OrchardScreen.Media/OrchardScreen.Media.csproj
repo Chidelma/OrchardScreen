@@ -6,7 +6,9 @@
     <PackageReference Include="FFmpeg.AutoGen" Version="8.0.0.1" />
     <PackageReference Include="NAudio.Core" Version="3.3.0" />
     <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
-    <ProjectReference Include="../OrchardScreen.Viewer/OrchardScreen.Viewer.csproj" />
+    <InternalsVisibleTo Include="OrchardScreen.Desktop" />
+    <InternalsVisibleTo Include="OrchardScreen.Desktop.Tests" />
+    <InternalsVisibleTo Include="OrchardScreen.Media.Tests" />
     <InternalsVisibleTo Include="OrchardScreen" />
     <InternalsVisibleTo Include="orchardscreen" />
     <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />

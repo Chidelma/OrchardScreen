@@ -1,5 +1,5 @@
 using Avalonia.Input;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 
 namespace OrchardScreen.Linux.Clipboard;
 

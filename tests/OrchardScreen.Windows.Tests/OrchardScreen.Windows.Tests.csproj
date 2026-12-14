@@ -16,16 +16,14 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" PrivateAssets="all" />
     <ProjectReference Include="../../src/OrchardScreen.Windows/OrchardScreen.Windows.csproj" />
     <Compile Include="../OrchardScreen.Client.Tests/SrtpSender.cs" Link="Fixtures/SrtpSender.cs" />
-    <Compile Include="../OrchardScreen.Client.Tests/StalledPeer.cs" Link="Fixtures/StalledPeer.cs" />
     <Using Include="Xunit" />
-    <Using Include="OrchardScreen.Viewer" />
-    <Using Include="OrchardScreen.Viewer.Hosts" />
+    <Using Include="OrchardScreen.Desktop" />
+    <Using Include="OrchardScreen.Desktop.Hosts" />
     <Using Include="OrchardScreen.Media" />
     <Using Include="OrchardScreen.Media.Audio" />
     <Using Include="OrchardScreen.Media.Video" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Data/eld-stereo.bin" />
-    <None Update="Data/strips444*.h265" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Fixtures/Media/strips444*.h265" Link="Data/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

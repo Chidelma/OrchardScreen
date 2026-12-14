@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <NeutralLanguage>en</NeutralLanguage>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Public so WinUI x:Bind and Avalonia x:Static in the app assemblies can reach it. -->
+    <EmbeddedResource Update="Resources/Strings.resx" StronglyTypedLanguage="CSharp" StronglyTypedClassName="Strings"
+                      StronglyTypedNamespace="OrchardScreen.Desktop.Resources" PublicClass="true"
+                      StronglyTypedFileName="$(IntermediateOutputPath)Strings.Designer.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <ProjectReference Include="../OrchardScreen.Client/OrchardScreen.Client.csproj" />
+    <ProjectReference Include="../OrchardScreen.Diagnostics/OrchardScreen.Diagnostics.csproj" />
+    <ProjectReference Include="../OrchardScreen.Media/OrchardScreen.Media.csproj" />
+    <InternalsVisibleTo Include="OrchardScreen" />
+    <InternalsVisibleTo Include="orchardscreen" />
+    <InternalsVisibleTo Include="OrchardScreen.Linux.Tests" />
+    <InternalsVisibleTo Include="OrchardScreen.Windows.Tests" />
+    <InternalsVisibleTo Include="OrchardScreen.Desktop.Tests" />
+  </ItemGroup>
+</Project>

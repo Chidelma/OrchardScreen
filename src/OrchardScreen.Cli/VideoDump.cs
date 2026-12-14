@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Diagnostics;
+using OrchardScreen.Diagnostics;
 
 namespace OrchardScreen.Cli;
 

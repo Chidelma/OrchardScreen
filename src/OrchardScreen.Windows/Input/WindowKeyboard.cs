@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using OrchardScreen.Viewer.Input;
+using OrchardScreen.Desktop.Input;
 
 namespace OrchardScreen.Windows.Input;
 

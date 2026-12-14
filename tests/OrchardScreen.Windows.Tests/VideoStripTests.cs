@@ -5,7 +5,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using OrchardScreen.Client.Tests;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Rendering;
 using OrchardScreen.Windows.Rendering;
 using Vortice.Direct3D;
 

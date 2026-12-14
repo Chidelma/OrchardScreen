@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
-using OrchardScreen.Viewer.Resources;
+using OrchardScreen.Desktop.Resources;
 
 using OrchardScreen.Media.Audio;
 

@@ -1,0 +1,171 @@
+<Window x:Class="OrchardScreen.Windows.ViewerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:res="using:OrchardScreen.Desktop.Resources"
+    xmlns:local="using:OrchardScreen.Windows">
+  <Grid x:Name="Root" RowDefinitions="Auto,*" Background="Black" KeyboardAcceleratorPlacementMode="Hidden">
+    <!-- While the screen has focus its keyboard hook handles these; otherwise they land here. -->
+    <Grid.KeyboardAccelerators>
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="F" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="M" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="G" Invoked="OnShortcut" />
+      <KeyboardAccelerator Modifiers="Control,Menu,Shift" Key="P" Invoked="OnShortcut" />
+    </Grid.KeyboardAccelerators>
+    <Grid.Resources>
+      <MenuFlyout x:Key="SessionMenu" x:Name="SessionMenu" Placement="BottomEdgeAlignedRight"
+                  Opened="OnMenuOpened" Closed="OnMenuClosed">
+        <MenuFlyoutItem x:Name="FullScreenItem" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+F"
+                        Click="OnToggleFullScreen">
+          <MenuFlyoutItem.Icon><FontIcon x:Name="FullScreenIcon" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutItem x:Name="ReleaseItem" KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+G" Click="OnReleaseKeyboard">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE765;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutItem x:Name="PointerItem" Visibility="Collapsed"
+                        KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+P" Click="OnDesktopPointer">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE962;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutSeparator />
+        <ToggleMenuFlyoutItem x:Name="MatchItem" Click="OnMatchWindow" />
+        <RadioMenuFlyoutItem x:Name="FitItem" GroupName="Scale" IsChecked="True" Click="OnScale" />
+        <RadioMenuFlyoutItem x:Name="ActualItem" GroupName="Scale" Click="OnScale" />
+        <MenuFlyoutSeparator />
+        <ToggleMenuFlyoutItem x:Name="ClipboardItem" Click="OnSyncClipboard">
+          <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE77F;" /></ToggleMenuFlyoutItem.Icon>
+        </ToggleMenuFlyoutItem>
+        <MenuFlyoutSubItem x:Name="ModifierKeysItem">
+          <RadioMenuFlyoutItem x:Name="PositionalItem" GroupName="Keys" IsChecked="True" Click="OnKeys" />
+          <RadioMenuFlyoutItem x:Name="LabelsItem" GroupName="Keys" Click="OnKeys" />
+        </MenuFlyoutSubItem>
+        <MenuFlyoutSeparator />
+        <MenuFlyoutItem x:Name="NewConnectionItem" Click="OnNewConnection">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+        <MenuFlyoutItem x:Name="DisconnectItem" Click="OnDisconnect">
+          <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8CD;" /></MenuFlyoutItem.Icon>
+        </MenuFlyoutItem>
+      </MenuFlyout>
+    </Grid.Resources>
+
+    <TitleBar x:Name="ViewerTitleBar" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+      <TitleBar.IconSource>
+        <BitmapIconSource UriSource="ms-appx:///Assets/TitleBarIcon.png" ShowAsMonochrome="False" />
+      </TitleBar.IconSource>
+      <TitleBar.RightHeader>
+        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,4,0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
+            <ToggleButton x:Name="FitButton" Content="{x:Bind res:Strings.ViewerFit}" Height="32" Padding="12,0" CornerRadius="4,0,0,4" Click="OnScaleButton"
+                          ToolTipService.ToolTip="{x:Bind res:Strings.ViewerFitWindow}" />
+            <ToggleButton x:Name="ActualButton" Content="{x:Bind res:Strings.ViewerActualSize}" Height="32" Padding="12,0" CornerRadius="0,4,4,0" Click="OnScaleButton"
+                          ToolTipService.ToolTip="{x:Bind res:Strings.ViewerActualSizeTip}" />
+          </StackPanel>
+          <!-- Fit and Actual size scale the picture here; Match window resizes the Mac's display. -->
+          <AppBarSeparator Padding="0" Height="32" />
+          <ToggleButton x:Name="MatchButton" Content="{x:Bind res:Strings.ViewerMatchWindow}" Height="32" Padding="12,0" Click="OnMatchButton" />
+          <ToggleButton x:Name="ClipboardButton" Height="32" Width="40" Padding="0" Click="OnClipboardButton"
+                        ToolTipService.ToolTip="{x:Bind res:Strings.ViewerSyncClipboard}" AutomationProperties.Name="{x:Bind res:Strings.ViewerSyncClipboard}">
+            <FontIcon Glyph="&#xE77F;" FontSize="14" />
+          </ToggleButton>
+          <AppBarSeparator Padding="0" Height="32" />
+          <!-- An action, not a switch: it stands out only while the keyboard is released. -->
+          <Button x:Name="KeyboardButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Click="OnKeyboardButton"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerReleaseKeyboardTip}" AutomationProperties.Name="{x:Bind res:Strings.ViewerReleaseKeyboard}">
+            <FontIcon Glyph="&#xE765;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource SubtleButtonStyle}" Height="32"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerFullScreenTip}"
+                  AutomationProperties.Name="{x:Bind res:Strings.ViewerFullScreen}" Click="OnToggleFullScreen">
+            <FontIcon Glyph="&#xE740;" FontSize="14" />
+          </Button>
+          <Button x:Name="MenuButton" Style="{StaticResource SubtleButtonStyle}" Height="32"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerMoreOptionsTip}"
+                  AutomationProperties.Name="{x:Bind res:Strings.ViewerMoreOptions}" Click="OnShowMenu">
+            <FontIcon Glyph="&#xE712;" FontSize="14" />
+          </Button>
+        </StackPanel>
+      </TitleBar.RightHeader>
+    </TitleBar>
+
+    <local:RemoteView x:Name="Remote" Grid.Row="1" />
+
+    <!-- Full screen: rest the pointer at the top centre to show these controls. The transparent
+         padding keeps the pointer inside the bar on its way down from the screen edge. -->
+    <Grid x:Name="FullScreenBar" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
+          Padding="0,8,0,8" Background="Transparent" PointerExited="OnBarExited" PointerEntered="OnBarEntered">
+      <Border Padding="4" CornerRadius="20" BorderThickness="1"
+              BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+              Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <ToggleButton x:Name="PinButton" Width="36" Height="32" Padding="0" CornerRadius="16" Click="OnPinBar"
+                        ToolTipService.ToolTip="{x:Bind res:Strings.ViewerPinBar}" AutomationProperties.Name="{x:Bind res:Strings.ViewerPinBar}">
+            <FontIcon Glyph="&#xE718;" FontSize="14" />
+          </ToggleButton>
+          <TextBlock x:Name="FullScreenTitle" VerticalAlignment="Center" Margin="4,0,8,0" MaxWidth="320" TextTrimming="CharacterEllipsis"
+                     Style="{StaticResource BodyStrongTextBlockStyle}" />
+          <TextBlock x:Name="BarHint" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"
+                     Text="{x:Bind res:Strings.ViewerExitFullScreenHint}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+          <AppBarSeparator Padding="0" Height="24" />
+          <ToggleButton x:Name="BarClipboardButton" Width="36" Height="32" Padding="0" CornerRadius="16" Click="OnClipboardButton"
+                        ToolTipService.ToolTip="{x:Bind res:Strings.ViewerSyncClipboard}" AutomationProperties.Name="{x:Bind res:Strings.ViewerSyncClipboard}">
+            <FontIcon Glyph="&#xE77F;" FontSize="14" />
+          </ToggleButton>
+          <AppBarSeparator Padding="0" Height="24" />
+          <Button Style="{StaticResource SubtleButtonStyle}" Width="36" Height="32" Padding="0" CornerRadius="16"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerExitFullScreenTip}"
+                  AutomationProperties.Name="{x:Bind res:Strings.ViewerExitFullScreen}" Click="OnToggleFullScreen">
+            <FontIcon Glyph="&#xE73F;" FontSize="14" />
+          </Button>
+          <Button x:Name="BarMenuButton" Style="{StaticResource SubtleButtonStyle}" Width="36" Height="32" Padding="0" CornerRadius="16"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerMoreOptionsTip}"
+                  AutomationProperties.Name="{x:Bind res:Strings.ViewerMoreOptions}" Click="OnShowMenu">
+            <FontIcon Glyph="&#xE712;" FontSize="14" />
+          </Button>
+          <AppBarSeparator Padding="0" Height="24" />
+          <Button Style="{StaticResource SubtleButtonStyle}" Width="36" Height="32" Padding="0" CornerRadius="16"
+                  ToolTipService.ToolTip="{x:Bind res:Strings.ViewerDisconnect}" AutomationProperties.Name="{x:Bind res:Strings.ViewerDisconnect}" Click="OnDisconnect">
+            <FontIcon Glyph="&#xE8CD;" FontSize="14" />
+          </Button>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Short notices, e.g. after the keyboard is released. -->
+    <Border x:Name="Notice" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False" MaxWidth="520" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Margin="0,0,0,24" Padding="16,8" CornerRadius="8" BorderThickness="1"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+      <TextBlock x:Name="NoticeText" TextWrapping="Wrap" />
+    </Border>
+
+    <!-- Files dropped on the screen, while they copy to the Mac. -->
+    <Border x:Name="TransferCard" Grid.Row="1" Visibility="Collapsed" Width="340" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+            Margin="0,0,24,24" Padding="16,12" CornerRadius="8" BorderThickness="1"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="4">
+        <TextBlock x:Name="TransferTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="TransferDetail" Grid.Row="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   TextTrimming="CharacterEllipsis" />
+        <ProgressBar x:Name="TransferProgress" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,6,0,0" IsIndeterminate="True" />
+        <Button x:Name="TransferCancel" Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center" Content="{x:Bind res:Strings.CommonCancel}"
+                Click="OnCancelTransfer" />
+      </Grid>
+    </Border>
+
+    <!-- Shown when the session ends; the last image stays visible behind it. -->
+    <Grid x:Name="EndedOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99000000">
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MinWidth="320" MaxWidth="420"
+                  Padding="24" CornerRadius="8" BorderThickness="1"
+                  BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                  Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+        <TextBlock x:Name="EndedTitle" Text="{x:Bind res:Strings.ViewerDisconnected}" Style="{StaticResource SubtitleTextBlockStyle}" />
+        <TextBlock x:Name="EndedDetail" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,8,0,0">
+          <ProgressRing x:Name="ReconnectBusy" IsActive="False" Width="20" Height="20" />
+          <Button x:Name="CloseButton" Content="{x:Bind res:Strings.CommonClose}" Click="OnClose" />
+          <Button x:Name="ReconnectButton" Style="{StaticResource AccentButtonStyle}" Click="OnReconnect" />
+        </StackPanel>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

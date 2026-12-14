@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Windows.Globalization;
-using OrchardScreen.Viewer.Localization;
+using OrchardScreen.Desktop.Localization;
 
 namespace OrchardScreen.Windows;
 

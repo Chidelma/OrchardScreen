@@ -1,6 +1,6 @@
 using Avalonia.Input;
 using OrchardScreen.Linux;
-using OrchardScreen.Viewer.Input;
+using OrchardScreen.Desktop.Input;
 
 namespace OrchardScreen.Linux.Tests;
 

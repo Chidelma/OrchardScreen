@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- Keep the viewer connected if saving launcher usage fails after the window opens
+- Keep Match Window responsive when the Mac acknowledges a resize without reporting a new size
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

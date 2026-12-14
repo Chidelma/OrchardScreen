@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Display;
 
 namespace OrchardScreen.Windows;
 

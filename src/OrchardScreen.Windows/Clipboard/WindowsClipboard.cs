@@ -1,11 +1,11 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
-using OrchardScreen.Viewer.Clipboard;
+using OrchardScreen.Desktop.Clipboard;
 
 namespace OrchardScreen.Windows.Clipboard;
 
-internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
+internal sealed class WindowsClipboard(nint hwnd) : ILocalClipboard
 {
     private const uint UnicodeText = 13, Dib = 8, DibV5 = 17, FileDrop = 15;
     private readonly uint png = Register("PNG");
@@ -23,7 +23,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
     private sealed class NotRendered : Exception;
 
     // Classify and copy the native bytes under the same OpenClipboard lock.
-    public WindowsSnapshot? Read(uint expectedSequence)
+    public LocalSnapshot? Read(uint expectedSequence)
     {
         if (!OpenClipboard(hwnd)) return null;
         try
@@ -37,7 +37,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
         finally { CloseClipboard(); }
     }
 
-    private WindowsSnapshot? Snapshot(uint sequence)
+    private LocalSnapshot? Snapshot(uint sequence)
     {
         if (IsClipboardFormatAvailable(exclude) && !IsClipboardFormatAvailable(historyItem))
             return new(sequence, ClipboardClass.Secret);
@@ -128,7 +128,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
     }
 
     // WM_RENDERFORMAT is sent with the requesting process already holding the clipboard.
-    public bool Render(ClipboardFlavor format, WindowsContent content)
+    public bool Render(ClipboardFlavor format, LocalContent content)
     {
         if (!Owned) return false;
         switch (format)
@@ -142,7 +142,7 @@ internal sealed class WindowsClipboard(nint hwnd) : IWindowsClipboard
         return true;
     }
 
-    public bool RenderAll(ClipboardFlavor formats, WindowsContent content)
+    public bool RenderAll(ClipboardFlavor formats, LocalContent content)
     {
         if (!OpenClipboard(hwnd)) return false;
         try

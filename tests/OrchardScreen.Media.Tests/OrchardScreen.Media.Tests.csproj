@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" PrivateAssets="all" />
+    <ProjectReference Include="../../src/OrchardScreen.Media/OrchardScreen.Media.csproj" />
+    <Compile Include="../OrchardScreen.Client.Tests/SrtpSender.cs" Link="Fixtures/SrtpSender.cs" />
+    <EmbeddedResource Include="../Fixtures/Media/eld-stereo.bin" LogicalName="OrchardScreen.Media.Tests.Data.eld-stereo.bin" />
+    <Using Include="Xunit" />
+    <None Include="../Fixtures/Media/strips444.h265" Link="Data/strips444.h265" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <None Include="../../third_party/ffmpeg/$(NETCoreSdkRuntimeIdentifier)/lib*.so*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <None Include="../../third_party/ffmpeg/$(NETCoreSdkRuntimeIdentifier)/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

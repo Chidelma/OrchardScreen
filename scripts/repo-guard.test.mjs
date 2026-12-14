@@ -90,7 +90,7 @@ test('desktop controls reject literal element text in XAML and AXAML', t => {
 });
 
 test('UI literals include one-word labels, both conditional branches and clipboard notices', t => {
-  const file = 'src/OrchardScreen.Linux/ViewerWindow.axaml.cs';
+  const file = 'src/OrchardScreen.Linux/Viewer/ViewerWindow.axaml.cs';
   const { root } = fixture(t, {
     [file]: [
       'disconnectItem = new() { Header = "Disconnect" };',
@@ -115,9 +115,9 @@ test('UI literals include one-word labels, both conditional branches and clipboa
 });
 
 test('desktop UI calls and property assignments flag direct English phrases', t => {
-  const win = 'src/OrchardScreen.Windows/Viewer.xaml.cs';
+  const win = 'src/OrchardScreen.Windows/Viewer/ViewerWindow.xaml.cs';
   const linux = 'src/OrchardScreen.Linux/Views/Dialog.cs';
-  const viewer = 'src/OrchardScreen.Viewer/Hosts/LauncherForm.cs';
+  const viewer = 'src/OrchardScreen.Desktop/Launcher/LauncherForm.cs';
   const calls = ['ShowNotice', 'ShowError', 'ShowDialogError', 'ShowEnded', 'Remote.StopDesktopPointer'];
   const properties = ['box.Text', 'box.Content', 'box.Header', 'box.Title', 'box.Message', 'drag.Caption',
     'PrimaryButtonText', 'CloseButtonText'];
@@ -127,7 +127,7 @@ test('desktop UI calls and property assignments flag direct English phrases', t 
       'ToolTip.SetTip(item, narrow ? "Add a Mac" : null);', 'ToolTipService.SetToolTip(item, "Copy summary");'].join('\n'),
     [viewer]: properties.map(name => name + ' = "Last connected";').join('\n'),
     'src/OrchardScreen.Cli/App.cs': 'ShowError("Connection failed");',
-    'src/OrchardScreen.Viewer/Diagnostics/MetricsFormatter.cs': 'summary.Text = "Video latency";',
+    'src/OrchardScreen.Diagnostics/MetricsFormatter.cs': 'summary.Text = "Video latency";',
     'tests/OrchardScreen.Windows.Tests/Form.cs': 'box.Text = "Example text";',
   });
   const errors = checkRepo(root);

@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Rendering;
 using Vortice.Direct3D11;
 
 namespace OrchardScreen.Windows.Rendering;

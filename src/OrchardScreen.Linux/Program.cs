@@ -1,5 +1,5 @@
 using Avalonia;
-using OrchardScreen.Viewer.Localization;
+using OrchardScreen.Desktop.Localization;
 
 namespace OrchardScreen.Linux;
 

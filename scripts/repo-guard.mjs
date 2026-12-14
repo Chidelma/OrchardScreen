@@ -140,7 +140,7 @@ function sourceChecks(file, source, report) {
   if (!/^(src|tests)\//.test(file)) return;
   const literal = offset => report(source.slice(0, offset).split('\n').length, 'literal UI text; use Strings resources');
   if (/^src\/OrchardScreen\.(?:Windows\/.*\.xaml|Linux\/.*\.axaml)$/.test(file)) xamlText(source, literal);
-  if (/^src\/OrchardScreen\.(?:Windows\/|Linux\/|Viewer\/(?!Diagnostics\/)).*\.cs$/.test(file)) csharpText(source, literal);
+  if (/^src\/OrchardScreen\.(?:Windows|Linux|Desktop)\/.*\.cs$/.test(file)) csharpText(source, literal);
   const violation = offset => report(source.slice(0, offset).split('\n').length, 'password argument or direct password output');
   for (const option of source.matchAll(/["']--password["']/gi)) violation(option.index);
 

@@ -1,4 +1,4 @@
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Rendering;
 using Vortice.Direct3D11;
 using Vortice.Mathematics;
 

@@ -1,4 +1,4 @@
-using OrchardScreen.Viewer.Hosts;
+using OrchardScreen.Desktop.Hosts;
 
 namespace OrchardScreen.Linux.Tests;
 

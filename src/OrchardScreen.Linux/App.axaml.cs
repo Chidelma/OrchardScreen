@@ -2,8 +2,8 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using OrchardScreen.Client;
-using OrchardScreen.Viewer.Rendering;
-using OrchardScreen.Viewer.Resources;
+using OrchardScreen.Desktop.Display;
+using OrchardScreen.Desktop.Resources;
 
 namespace OrchardScreen.Linux;
 

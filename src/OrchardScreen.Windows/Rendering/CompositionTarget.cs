@@ -1,6 +1,6 @@
 using System.Numerics;
 using Microsoft.Win32.SafeHandles;
-using OrchardScreen.Viewer.Rendering;
+using OrchardScreen.Desktop.Rendering;
 using Vortice.DXGI;
 using Vortice.Direct3D11;
 
