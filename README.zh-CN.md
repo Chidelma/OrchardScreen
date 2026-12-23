@@ -24,6 +24,12 @@
 
 <!-- 截图或演示动图准备好后放在这里 -->
 
+## 项目状态
+
+OrchardScreen 正在积极开发中，尚未发布 1.0 版本。Linux 客户端为预览版。
+
+本仓库是 [shenxianovo/OrchardScreen](https://github.com/shenxianovo/OrchardScreen) 的复刻（fork），项目最初始于该仓库。本页的徽章和下载链接均指向该仓库。由本复刻构建的最新版本是 [v0.4.1](https://github.com/Chidelma/OrchardScreen/releases/tag/v0.4.1)（2026-12-14）。版本变更见[更新日志](CHANGELOG.md)（英文）。
+
 ## 下载与运行
 
 1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
@@ -40,7 +46,7 @@
 | Mac | 开启「屏幕共享」。高性能模式需 Apple Silicon + macOS 14+；旧设备或旧系统自动回退到标准 RFB |
 | 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB。**附近**使用局域网内的多播 DNS（UDP 5353） |
 
-当前预览版未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
+Windows 版本未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
 
 ## Windows 使用说明
 
@@ -79,6 +85,8 @@ x64 和 arm64 客户端，启动器和设置与 Windows 相同（没有连接指
 
 协议没有外层 TLS，也不做主机公钥校验：连接初期握手和 `ServerInit` 元数据（如桌面名和初始尺寸）为明文，且 Apple 的 TCP 记录层使用的是较旧的 CBC + SHA-1 方案而非现代 AEAD。请勿将 5900 端口直接暴露到公网；在酒店 Wi-Fi 等不可信网络上，请通过 **Tailscale**、**WireGuard** 或其他 VPN 连接。
 
+如需报告安全问题，请参阅 [SECURITY.md](SECURITY.md)（英文）。
+
 ## 开发与构建
 
 需安装 **.NET 11 SDK**。在 Linux 上下载当前架构的 FFmpeg，运行测试并启动客户端（ARM 机器使用 `linux-arm64`）：
@@ -98,6 +106,8 @@ dotnet test --project tests/OrchardScreen.Windows.Tests -r win-x64 -p:Platform=x
 ```
 
 两个下载脚本都会对照 `scripts/ffmpeg.sha256` 校验压缩包，并确认包内构建脚本与当前工作树一致，再安装到 `third_party/ffmpeg/<rid>/`。要从源码重新编译 FFmpeg，在 Ubuntu 22.04 上运行 `scripts/build-ffmpeg.sh <rid> <空输出目录>`。脚本开头列出了所需软件包，Linux 目标需要在相同架构的主机上构建。
+
+各项目的职责与相互关系见 [docs/architecture.md](docs/architecture.md)（英文）。提交更改前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
 
 协议参考：[RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md)。
 
