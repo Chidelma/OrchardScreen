@@ -5,7 +5,7 @@ namespace OrchardScreen.Desktop.Tests;
 [Collection(nameof(ScreenPicturesTests))]
 public sealed class ScreenPicturesTests : IDisposable
 {
-    private static readonly SavedHost Mini = new("mac-mini.local", 5900, "falco", DateTimeOffset.UnixEpoch);
+    private static readonly SavedHost Mini = new("mac-mini.local", 5900, "dana", DateTimeOffset.UnixEpoch);
     private readonly string folder = Path.Combine(Path.GetTempPath(), $"orchardscreen-pictures-{Guid.NewGuid():N}");
     private readonly string original = ScreenPictures.Folder;
 
@@ -53,8 +53,8 @@ public sealed class ScreenPicturesTests : IDisposable
         writer.Save([1, 2, 3]);
 
         string path = Assert.IsType<string>(ScreenPictures.Find(Mini));
-        Assert.DoesNotContain("falco", path);
-        Assert.Null(ScreenPictures.Find(Mini with { User = "FALCO" }));
+        Assert.DoesNotContain("dana", path);
+        Assert.Null(ScreenPictures.Find(Mini with { User = "DANA" }));
         Assert.Equal([1, 2, 3], File.ReadAllBytes(path));
 
         ScreenPictures.Delete(Mini);
@@ -162,7 +162,7 @@ public sealed class ScreenPicturesTests : IDisposable
     [Fact]
     public void ForgetInvalidatesAllWritersForJustThatLogin()
     {
-        var other = Mini with { User = "FALCO" };
+        var other = Mini with { User = "DANA" };
         using var first = new ScreenPictures.Writer(Mini);
         using var second = new ScreenPictures.Writer(Mini with { Name = "renamed" });
         using var third = new ScreenPictures.Writer(other);

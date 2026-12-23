@@ -126,7 +126,7 @@ public class TailscaleTests
         var tailnet = new[]
         {
             Tailnet("Studio", "studio.tail1234.ts.net", "100.64.0.10"),
-            Tailnet("Falcos-Mac-Mini-2", "falcos-mac-mini-2.tail1234.ts.net", "100.64.0.11"),
+            Tailnet("Dens-Mac-Mini-2", "dens-mac-mini-2.tail1234.ts.net", "100.64.0.11"),
             Tailnet("Laptop", "laptop.tail1234.ts.net", "100.64.0.12"),
             Tailnet("Office", "office.tail1234.ts.net", "100.64.0.13"),
             Tailnet("Render", "render.tail1234.ts.net", "100.64.0.14"),
@@ -134,12 +134,12 @@ public class TailscaleTests
         var nearby = new[]
         {
             new NearbyMac("Studio Mac", "Studio.local", 5900, [IPAddress.Parse("192.168.1.20")]),
-            new NearbyMac("Falco’s Mac Mini", "Falcos-Mac-Mini-2.TAIL1234.ts.net.", 5900, [IPAddress.Parse("192.168.1.21")]),
+            new NearbyMac("Dana’s Mac Mini", "Dens-Mac-Mini-2.TAIL1234.ts.net.", 5900, [IPAddress.Parse("192.168.1.21")]),
             new NearbyMac("Desk", "desk.local", 5900, [IPAddress.Parse("100.64.0.12")]),
             new NearbyMac("Render Farm", "render.office.example", 5900, [IPAddress.Parse("192.168.1.22")]),
         };
 
-        // Studio is the same Mac by its local host name, Falco's by its full name, and Laptop by a shared address.
+        // Studio is the same Mac by its local host name, Dana's by its full name, and Laptop by a shared address.
         // render.office.example is no local name, so it says nothing about Tailscale's render.
         Assert.Equal(["Office", "Render"], TailscaleMacFinder.Without(tailnet, nearby).Select(m => m.Name));
         Assert.Equal(5, TailscaleMacFinder.Without(tailnet, []).Count);

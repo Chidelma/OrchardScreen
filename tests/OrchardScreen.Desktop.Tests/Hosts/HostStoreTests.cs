@@ -34,9 +34,9 @@ public class HostStoreTests
     public void AddressMatchOpensTheLoginWhenTheMacAtItHasTheSameName()
     {
         // Live: a login saved by connecting to a Tailscale card's address never opened from that card again.
-        var card = new NearbyMac("shenxianovoのMac mini", "mac-mini.tail1ea7e9.ts.net", 5900,
-            [IPAddress.Parse("100.117.238.101")], NearbySource.Tailscale);
-        var saved = new SavedHost("100.117.238.101", 5900, "shenxianovo", DateTimeOffset.UnixEpoch, "shenxianovoのMac mini");
+        var card = new NearbyMac("shenxianovoのMac mini", "mac-mini.tail1234.ts.net", 5900,
+            [IPAddress.Parse("100.64.0.20")], NearbySource.Tailscale);
+        var saved = new SavedHost("100.64.0.20", 5900, "shenxianovo", DateTimeOffset.UnixEpoch, "shenxianovoのMac mini");
         var login = HostStore.SelectDiscoveryLogin([saved], card);
         Assert.Equal(saved, login.Open);
         Assert.Null(login.PrefillUser);

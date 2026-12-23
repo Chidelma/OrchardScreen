@@ -7,8 +7,8 @@ namespace OrchardScreen.Desktop.Tests;
 public class MacCatalogTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 11, 15, 0, 0, TimeSpan.Zero);
-    private static readonly SavedHost Mini = new("mac-mini.local", 5900, "falco", Now.AddHours(-2), "Mac mini");
-    private static readonly SavedHost Studio = new("studio.local", 5900, "falco", Now.AddDays(-3), "Studio Mac");
+    private static readonly SavedHost Mini = new("mac-mini.local", 5900, "dana", Now.AddHours(-2), "Mac mini");
+    private static readonly SavedHost Studio = new("studio.local", 5900, "dana", Now.AddDays(-3), "Studio Mac");
     private static readonly NearbyMac MiniNearby = new("Mac mini", "mac-mini.local", 5900, [IPAddress.Parse("192.168.8.20")]);
     private static readonly NearbyMac Air = new("MacBook Air", "air.local", 5900, [IPAddress.Parse("192.168.8.52")]);
     private static readonly NearbyMac Travel = new("mac-travel", "mac-travel.tail1234.ts.net", 5900,
@@ -52,13 +52,13 @@ public class MacCatalogTests
     public void ACardOfTheMacsOtherNetworkPrefillsTheUser()
     {
         // Saved by its LAN address; found again on Tailscale under the same name.
-        var byAddress = new SavedHost("192.168.8.20", 5900, "falco", Now.AddHours(-1), "Mac mini");
+        var byAddress = new SavedHost("192.168.8.20", 5900, "dana", Now.AddHours(-1), "Mac mini");
         var onTailnet = new NearbyMac("Mac mini", "mac-mini.tail1234.ts.net", 5900, [IPAddress.Parse("100.100.1.3")], NearbySource.Tailscale);
 
         var card = MacCatalog.Groups(LauncherPage.Tailscale, [byAddress], [], [onTailnet], "", Now, NoPicture)[0].Cards[0];
 
         Assert.Null(card.Host);
-        Assert.Equal("falco", card.PrefillUser);
+        Assert.Equal("dana", card.PrefillUser);
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public class MacCatalogTests
         Assert.True(recent[0].Available);
         Assert.False(recent[1].Available);
         // Discovery adds only the dot, so the line doesn't jump when a round finishes.
-        Assert.All(recent, card => Assert.StartsWith("falco · ", card.Status));
+        Assert.All(recent, card => Assert.StartsWith("dana · ", card.Status));
     }
 
     [Fact]
