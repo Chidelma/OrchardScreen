@@ -24,6 +24,12 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC on Win
 
 <!-- Add screenshot or demo GIF here -->
 
+## Status
+
+OrchardScreen is in active development and has not reached version 1.0. The Linux app is a preview.
+
+This repository is a fork of [shenxianovo/OrchardScreen](https://github.com/shenxianovo/OrchardScreen), where the project started. The badges and download links on this page point to that repository. The newest release built from this fork is [v0.4.1](https://github.com/Chidelma/OrchardScreen/releases/tag/v0.4.1) (2026-12-14). Changes are listed in the [changelog](CHANGELOG.md).
+
 ## Download
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
@@ -40,7 +46,7 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC on Win
 | Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
 | Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB. **Nearby** uses multicast DNS (UDP 5353) on the local network |
 
-Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
+The Windows builds are unsigned: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
 
 ## Windows usage
 
@@ -79,6 +85,8 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 
 There is no outer TLS layer or host key pinning: the initial handshake and `ServerInit` metadata (such as desktop name and initial size) are unencrypted, and Apple's TCP record layer predates modern AEAD ciphers. Do not expose port 5900 directly to the internet; on untrusted networks such as hotel Wi-Fi, connect over **Tailscale**, **WireGuard** or another VPN.
 
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
 ## Development
 
 Install the **.NET 11 SDK**. On Linux, fetch the pinned libraries for this machine, run the tests, then launch the app (use `linux-arm64` on ARM):
@@ -97,7 +105,13 @@ dotnet build src/OrchardScreen.Windows -r win-x64 -p:Platform=x64
 dotnet test --project tests/OrchardScreen.Windows.Tests -r win-x64 -p:Platform=x64
 ```
 
+Then start `OrchardScreen.exe` from the build output under `src/OrchardScreen.Windows/bin/`.
+
+On a Mac, `dotnet test` runs the shared tests without FFmpeg. The apps themselves run only on Windows and Linux.
+
 Both fetch scripts verify the archive against `scripts/ffmpeg.sha256` and the bundled recipe against the checkout before installing in `third_party/ffmpeg/<rid>/`. To rebuild FFmpeg from source, run `scripts/build-ffmpeg.sh <rid> <empty-output-dir>` on Ubuntu 22.04. The recipe lists the required packages. Linux builds require a matching host architecture.
+
+The projects and how they fit together are described in [docs/architecture.md](docs/architecture.md). To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Protocol: [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) + [Apple VNC High-Performance Extension](https://github.com/renegadelink/iShareScreen/blob/main/docs/apple_vnc_rfc.md).
 
