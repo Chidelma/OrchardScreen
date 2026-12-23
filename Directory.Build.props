@@ -5,7 +5,7 @@
     <Product>OrchardScreen</Product>
     <AssemblyTitle>OrchardScreen</AssemblyTitle>
     <Company>shenxianovo</Company>
-    <Authors>shenxianovo</Authors>
+    <Authors>shenxianovo;The OrchardScreen Contributors</Authors>
     <Copyright>© 2026 shenxianovo</Copyright>
     <Description>Windows and Linux client for macOS Screen Sharing</Description>
     <TargetFramework>net11.0</TargetFramework>
